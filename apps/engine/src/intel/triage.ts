@@ -18,6 +18,7 @@ import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { ref, msFromTs } from '../util/time';
 import { recentHeadlines, sessionsForMarket } from './common';
+import { strategyEnabled } from '../trade/account';
 import { byUnique } from '../util/rows';
 
 const log = logger('triage');
@@ -217,7 +218,8 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         forecasts: [],
       });
       for (const s of sessionsForMarket(ctx, m.conditionId)) {
-        if (s.risk.strategy === 'value') continue;
+        // a reflex signal can only become a reaction trade
+        if (!strategyEnabled(s.risk.strategy, 'reaction')) continue;
         followups.push(task('decide', `decide:${signalRef}:${s.id}`, { signalRef, sessionId: s.id.toString(), mode: 'reflex' }, { sessionId: s.id, priority: 100 }));
       }
     }

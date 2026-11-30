@@ -135,6 +135,25 @@ export const config = {
     maxSessionBankrollUsd: num('MIDAS_LIVE_MAX_BANKROLL_USD', 500),
   },
 
+  // Structural arbitrage (intel/arb.ts → trade/basket.ts). Paper sessions
+  // execute baskets; live sessions are alerted (multi-leg live fills are manual).
+  arb: {
+    execute: bool('MIDAS_ARB_EXECUTE', true),
+    everyMin: num('MIDAS_ARB_EVERY_MIN', 2),
+    // beyond the watched events, scan this many of the busiest multi-outcome events (0 = watched only)
+    universe: num('MIDAS_ARB_UNIVERSE', 25),
+    maxLegs: num('MIDAS_ARB_MAX_LEGS', 40),
+    // locked profit per $1 of payout a basket must clear after fees
+    minProfitPerSet: num('MIDAS_ARB_MIN_PROFIT', 0.005),
+    // annual return the locked capital must beat until resolution
+    hurdleApr: num('MIDAS_ARB_HURDLE_APR', 0.15),
+    // horizon assumed when an event has no end date, and days added for the resolution process
+    defaultDays: num('MIDAS_ARB_DEFAULT_DAYS', 90),
+    resolutionLagDays: num('MIDAS_ARB_RESOLUTION_LAG_DAYS', 2),
+    // share of a session's gross-exposure budget baskets may occupy (arb-only sessions use all of it)
+    grossShare: num('MIDAS_ARB_GROSS_SHARE', 0.5),
+  },
+
   // Bidirectional connectors. Everything inbound becomes a SpacetimeDB reducer
   // call, so the UI, Telegram, webhooks and agents share one audit trail.
   connectors: {

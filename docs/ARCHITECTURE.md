@@ -176,12 +176,50 @@ Task kinds: `triage`, `swarm`, `deliberate`, `decide`, `reflect`, `calibrate`,
 Portfolio loop: mark to the bid, settle resolutions, exits, daily-loss pause,
 drawdown kill switch, equity curve.
 
+The playbooks that read a signal are a registry (`trade/strategies.ts`): each
+is a pure function from (signal, fresh quote, limits) to a candidate with its
+blockers, so a new strategy is one entry and inherits every gate above. A
+session's `strategy` setting picks which run: `reaction`, `value`, `arb`, or
+`both` (all of them).
+
+## Structural arbitrage (no forecast)
+
+The best-evidenced edge needs no model. In an event whose outcomes are
+mutually exclusive, one NO share of each of *k* outcomes pays at least *k − 1*;
+if they are also exhaustive, one YES share of each pays exactly 1. When the
+asks plus taker fees sum to less than that, the basket is bought whole.
+
+1. **Find** (`intel/arb.ts`, every `MIDAS_ARB_EVERY_MIN`): watched events plus
+   the busiest multi-outcome events of every venue that implements
+   `Venue.outcomeGroup` — the adapter vouches for `mutuallyExclusive` and
+   `exhaustive`, and leaves a group out rather than guess. On Polymarket only
+   neg-risk events qualify; augmented events and events with a paused outcome
+   are exclusive but not exhaustive, so they only ever get NO baskets. Quotes
+   screen an event for free; only candidates have their books fetched.
+2. **Plan** (`core/arb.ts` `planBasket`): walk every leg's book at once and buy
+   sets while the marginal set still clears a profit floor plus the time value
+   of the capital locked until resolution (`MIDAS_ARB_HURDLE_APR`).
+3. **Gate and size** (`trade/basket.ts`, under the same per-session lock as
+   `decide`): halt, session status, circuit breakers, cash, gross exposure (a
+   configurable share of it), and a cap on what the basket would lose *if its
+   structure proved false* — the whole cost for a YES basket, $1 a set for a
+   NO basket — held inside the per-position limit.
+4. **Execute**: paper sessions fill every leg against books fetched moments
+   before, in equal size; the decision records what a guaranteed dollar cost.
+   Live sessions are refused and alerted — a multi-leg fill on a real book
+   can stop half-way and the unwind is not built.
+
+Baskets are isolated from the signal strategies (positions are keyed by
+market and outcome): a basket never opens on a market the session already
+trades, `decide` never trades a basket leg, a basket counts as one open
+position, and its legs stay out of the readiness gate's trade sample.
+
 ## Code map
 
 ```
 spacetimedb/src/            schema.ts (28 tables) · index.ts (52 reducers)
 packages/core/src/          pure, tested math: prob, aggregate, calibration,
-                            kelly, risk, graph (PPR), reaction, reflex,
+                            kelly, arb (baskets), risk, graph (PPR), reaction, reflex,
                             evolution (Pareto + ratchet), seed folders
 packages/stdb-bindings/     generated client bindings (npm run stdb:generate)
 apps/engine/src/
@@ -192,8 +230,10 @@ apps/engine/src/
   feeds/rss.ts              verified feed registry, conditional GET
   venues/                   Polymarket (+WS, CLOB V2), Manifold, Kalshi
   market/hub.ts             watched markets, live prices, 1-min bars
-  intel/                    ingest, triage, swarm, deliberate, forecast, arb
-  trade/                    decide, executor, portfolio, readiness
+  intel/                    ingest, triage, swarm, deliberate, forecast,
+                            arb (basket scanner)
+  trade/                    decide, strategies (registry), basket (arbitrage),
+                            account, executor, portfolio, readiness
   learn/                    score, calibrate, reflect, evolve (+ reflex coach)
   memory/                   graph, wiki, dream
   ledger/                   worker, scheduler, task helpers

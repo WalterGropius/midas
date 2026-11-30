@@ -64,6 +64,26 @@ export interface OrderAck {
   error?: string;
 }
 
+/**
+ * Outcomes that settle together. Only groups a venue *guarantees* are mutually
+ * exclusive belong here — structural arbitrage (intel/arb.ts) stakes money on
+ * these two flags, so an adapter must leave a group out rather than guess.
+ */
+export interface OutcomeGroup {
+  venue: string;
+  eventId: string;
+  title: string;
+  /** the tradeable outcomes */
+  markets: VenueMarket[];
+  /** at most one outcome of the event resolves YES */
+  mutuallyExclusive: boolean;
+  /** exactly one of `markets` resolves YES: nothing outside the list can win */
+  exhaustive: boolean;
+  /** latest end date among the outcomes (ISO), '' when unknown */
+  endDate: string;
+  volumeDay: number;
+}
+
 export interface Venue {
   id: string;
   /** true when credentials are configured for placing orders */
@@ -74,6 +94,10 @@ export interface Venue {
   search(query: string, limit?: number): Promise<VenueMarket[]>;
   getBook(market: VenueMarket, outcome: 'YES' | 'NO'): Promise<Book>;
   priceHistory(market: VenueMarket, opts: { minutes: number; fidelityMin?: number }): Promise<{ tMs: number; p: number }[]>;
+  /** the multi-outcome event a market belongs to, when the venue guarantees its structure */
+  outcomeGroup?(eventId: string): Promise<OutcomeGroup | undefined>;
+  /** event ids of the busiest multi-outcome events right now (where structural edges are worth scanning) */
+  topGroupIds?(limit: number): Promise<string[]>;
   // act
   placeOrder(order: VenueOrder): Promise<OrderAck>;
   cancelOrder(externalId: string): Promise<void>;

@@ -36,7 +36,12 @@ model built on MIDAS's own sizing code.
    research-backed gates (already-priced, fees, spread, ensemble agreement,
    independent confirmations), fractional Kelly on fresh order books,
    per-market / cluster / gross limits, circuit breakers, kill switch.
-6. **It learns on slow timescales.** Realized reactions become graph memory
+6. **It takes the edges that need no forecast.** A scanner walks the busiest
+   multi-outcome events for baskets that cost less than they must pay — YES on
+   every outcome of an exhaustive set, or NO on every outcome of an exclusive
+   one — after fees and the time value of the locked capital, and buys them
+   whole on paper (live sessions are alerted).
+7. **It learns on slow timescales.** Realized reactions become graph memory
    and an empirical prior for similar news; forecasters evolve through a
    GEPA-style keep-or-revert ratchet; a Pro "coach" rewrites System-1 reflexes
    from their misfires (the skateboarder loop); lessons are credited only by

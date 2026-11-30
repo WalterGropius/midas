@@ -107,7 +107,7 @@ function slugify(s: string): string {
 }
 
 function sanitizeRisk(r: Infer<typeof RiskConfig>): Infer<typeof RiskConfig> {
-  const strategy = ['reaction', 'value', 'both'].includes(r.strategy) ? r.strategy : 'both';
+  const strategy = ['reaction', 'value', 'arb', 'both'].includes(r.strategy) ? r.strategy : 'both';
   return {
     kellyFraction: clamp(r.kellyFraction, 0, 1),
     maxPositionPct: clamp(r.maxPositionPct, 0, 1),
