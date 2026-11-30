@@ -33,8 +33,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 7. **Read-modify-write happens inside a reducer.** The engine's cache can be
    stale and several workers run at once, so never compute a new balance or
    share count client-side and write it back. Fills go through `bookFill`,
-   marks through `markToMarket`; decisions are serialized per session
-   (`keyedMutex` in `trade/decide.ts`).
+   marks through `markToMarket`; everything that sizes against a session
+   (signal decisions, arbitrage baskets) is serialized per session
+   (`sessionLock` in `trade/account.ts`).
 
 ## SpacetimeDB 2.x (TypeScript) — verified API, do not invent others
 
@@ -105,13 +106,30 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   Never aggregate forecasts with an LLM.
 - News impact is a **log-odds shift** (log likelihood ratio);
   `deltaFromShift(p0, shift)` converts it to a price move.
-- Trade gates: edge > half-spread + fee + minEdge + 1.5× ensemble spread;
+- Trade gates: edge > half-spread + fee + minEdge + 1.5× ensemble spread
+  (a reaction trade pays the fee on entry *and* exit — count both);
   skip if ≥50% of the predicted move already happened; value trades only for
   prices in [0.15, 0.85], ≥72 h from resolution, never buy under 10¢.
 
+## Structural arbitrage (baskets)
+
+- A basket stakes money on two facts about an event: `mutuallyExclusive`
+  (enough for a NO basket) and `exhaustive` (required for a YES basket). A
+  venue adapter's `outcomeGroup` must leave an event out rather than guess; on
+  Polymarket only neg-risk events qualify, and augmented or partly paused
+  events are never exhaustive.
+- Size for the day the structure is wrong: break-loss (whole cost for YES, $1
+  per set for NO) stays inside the per-position limit.
+- Baskets and signal strategies never share a market: positions are keyed by
+  (market, outcome), so a shared leg lets one exit unbalance the other's hedge.
+- Live sessions never execute baskets (alert only) until multi-leg fills with
+  a verified unwind exist. Basket legs never count toward the readiness gate.
+- A single venue's YES ask + NO ask is always ≥ 1 on a unified book — do not
+  build that check; cross-venue pairs need human-verified market matching.
+
 ## Workflow
 
-- `npm test` (core math, 35+ tests) and `npm run typecheck` must pass.
+- `npm test` (core math + engine, 75+ tests) and `npm run typecheck` must pass.
 - Keep `packages/core` pure (no I/O) and tested; put I/O in `apps/engine`.
 - Match the surrounding style: small modules, a header comment saying why the
   module exists, comments only where the reason is not obvious.

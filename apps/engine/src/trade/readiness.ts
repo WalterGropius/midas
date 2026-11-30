@@ -4,6 +4,7 @@
 // after fees with a bootstrap interval above zero.
 import { expectedCalibrationError, meanBrier, mulberry32 } from '@midas/core';
 import type { Conn } from '../stdb';
+import { ARB } from './account';
 
 export interface Readiness {
   ready: boolean;
@@ -42,10 +43,12 @@ export function readiness(conn: Conn): Readiness {
   const brierMarket = meanBrier(paired.map(e => ({ p: e.market, y: e.y })));
   const ece = expectedCalibrationError(paired.map(e => ({ p: e.model, y: e.y })));
 
-  // per-trade realized PnL on paper sessions (closed positions)
+  // per-trade realized PnL on paper sessions (closed positions). Basket legs
+  // are left out: one leg of a hedge wins and the rest lose by construction,
+  // and arbitrage profit says nothing about whether the forecasts are good.
   const pnls: number[] = [];
   for (const p of conn.db.position.iter()) {
-    if (!p.closed) continue;
+    if (!p.closed || p.strategy === ARB) continue;
     const s = conn.db.session.id.find(p.sessionId);
     if (s?.mode === 'paper') pnls.push(p.realizedPnlUsd);
   }

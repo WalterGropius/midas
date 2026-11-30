@@ -117,7 +117,8 @@ export function RiskPresets({ value, onChange }: { value: RiskLimits; onChange: 
 const STRATEGY_COPY: Record<string, string> = {
   reaction: 'Trade the expected short-term move after news, exit on target, stop or time.',
   value: 'Hold where the blind fair value disagrees with the price, until it converges.',
-  both: 'Run both playbooks; each position records which one opened it.',
+  arb: 'Only structural arbitrage: buy every outcome of an event when the basket costs less than it must pay.',
+  both: 'Run every playbook, arbitrage baskets included; each position records which one opened it.',
 };
 
 export function RiskEditor({ value, onChange }: { value: RiskLimits; onChange: (r: RiskLimits) => void }) {
@@ -130,9 +131,10 @@ export function RiskEditor({ value, onChange }: { value: RiskLimits; onChange: (
           options={[
             { id: 'reaction', label: 'reaction' },
             { id: 'value', label: 'value' },
-            { id: 'both', label: 'both' },
+            { id: 'arb', label: 'arbitrage' },
+            { id: 'both', label: 'all' },
           ]}
-          value={(['reaction', 'value', 'both'].includes(value.strategy) ? value.strategy : 'both') as 'reaction' | 'value' | 'both'}
+          value={(['reaction', 'value', 'arb', 'both'].includes(value.strategy) ? value.strategy : 'both') as 'reaction' | 'value' | 'arb' | 'both'}
           onChange={s => onChange({ ...value, strategy: s })}
         />
         <div className="mt-1 text-[11px] text-muted">{STRATEGY_COPY[value.strategy] ?? ''}</div>

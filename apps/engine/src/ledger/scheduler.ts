@@ -14,7 +14,11 @@ export async function schedule(ctx: EngineCtx) {
   const watched = ctx.hub.watched().size;
   if (watched > 0) {
     tasks.push(task('forecast', `forecast:${bucket(l.forecastEveryMin)}`, {}, { priority: 30, maxAttempts: 1 }));
-    tasks.push(task('arb', `arb:${bucket(10)}`, {}, { priority: 20, maxAttempts: 1 }));
+  }
+  // baskets are found beyond the watched markets too, so any trading session is reason enough to scan
+  const trading = [...ctx.conn.db.session.iter()].some(s => s.status === 'running');
+  if (watched > 0 || (trading && config.arb.universe > 0)) {
+    tasks.push(task('arb', `arb:${bucket(Math.max(1, config.arb.everyMin))}`, {}, { priority: 20, maxAttempts: 1 }));
   }
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));

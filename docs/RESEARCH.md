@@ -52,7 +52,8 @@ live only behind a readiness gate — with the intelligence layered on top.
 | quarter Kelly; shrinking to market ≡ fractional Kelly | Kelly × 0.25 × confirmation confidence on the blended p | `core/kelly.ts`, `trade/decide.ts` |
 | hard limits in code: ~2%/market, 10%/cluster, 40% gross, stop at 15% DD | defaults + presets; cluster cap; kill switch | `core/risk.ts`, `trade/portfolio.ts` |
 | ≤20% of visible depth | depth cap in sizing | `trade/decide.ts` |
-| consistency/arbitrage is the best-evidenced edge | neg-risk sum-to-one scanner | `intel/arb.ts` |
+| consistency/arbitrage is the best-evidenced edge | YES and NO baskets over exclusive outcome sets: scanned across the busiest events, depth-walked, fee- and time-value-aware, executed on paper | `core/arb.ts`, `intel/arb.ts`, `trade/basket.ts` |
+| a reaction trade exits by selling, so it pays the taker fee twice | minimum edge must survive entry and exit fees | `trade/strategies.ts` |
 | TimesFM is a baseline; TimesFM-3 weights non-commercial | TimesFM 2.5 on Modal, logit space, random-walk fallback; only a weak confirmation | `modal/`, `intel/forecast.ts` |
 | promote to money only after ≥300 resolved, Brier < market, ECE < 0.05, ROI CI > 0 | enforced readiness gate on live orders | `trade/readiness.ts` |
 | HippoRAG 2: PPR damping 0.5, ≤5 specific seeds | graph retrieval | `core/graph.ts`, `memory/graph.ts` |

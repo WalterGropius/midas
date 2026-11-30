@@ -5,7 +5,7 @@ import type { BookLevel } from '@midas/core';
 import { config } from '../config';
 import { logger } from '../log';
 import { fetchJson, retry } from '../util/async';
-import type { Book, OrderAck, Venue, VenueMarket, VenueOrder } from './types';
+import type { Book, OrderAck, OutcomeGroup, Venue, VenueMarket, VenueOrder } from './types';
 
 const log = logger('polymarket');
 
@@ -63,6 +63,33 @@ export function fromGamma(m: Record<string, any>, event?: Record<string, any>): 
     volumeDay: n(m.volume24hr),
     liquidity: n(m.liquidityNum ?? m.liquidity),
     resolvedYes,
+  };
+}
+
+/**
+ * A Gamma event as an outcome group. Only neg-risk events qualify: the
+ * neg-risk adapter is what guarantees a single winner. The group is exhaustive
+ * only when nothing outside the tradeable list can still win — augmented
+ * events keep unnamed placeholder outcomes, and an outcome that is closed
+ * without a clean NO might yet resolve YES.
+ */
+export function groupFromGammaEvent(ev: Record<string, any>): OutcomeGroup | undefined {
+  if (!ev?.negRisk || !ev.id) return undefined;
+  const all = ((ev.markets ?? []) as Record<string, any>[]).map(m => fromGamma(m, ev)).filter((m): m is VenueMarket => Boolean(m));
+  // one outcome already won: the event is decided
+  if (all.some(m => m.resolvedYes === 1)) return undefined;
+  const markets = all.filter(m => m.active);
+  const dangling = all.filter(m => !m.active && m.resolvedYes !== 0).length;
+  const ends = markets.map(m => Date.parse(m.endDate)).filter(Number.isFinite);
+  return {
+    venue: 'polymarket',
+    eventId: String(ev.id),
+    title: String(ev.title ?? ''),
+    markets,
+    mutuallyExclusive: true,
+    exhaustive: !ev.negRiskAugmented && dangling === 0,
+    endDate: ends.length > 0 ? new Date(Math.max(...ends)).toISOString() : '',
+    volumeDay: n(ev.volume24hr),
   };
 }
 
@@ -192,6 +219,32 @@ export const polymarket: Venue = {
       `${config.polymarket.clobUrl}/prices-history?market=${market.yesTokenId}&startTs=${startTs}&endTs=${endTs}&fidelity=${fidelityMin}`
     );
     return (res.history ?? []).map(h => ({ tMs: h.t * 1000, p: Number(h.p) })).filter(h => Number.isFinite(h.p));
+  },
+
+  async outcomeGroup(eventId) {
+    const ev = await retry(() => fetchJson<Record<string, any>>(`${config.polymarket.gammaUrl}/events/${encodeURIComponent(eventId)}`), {
+      label: 'gamma.event',
+      attempts: 2,
+    });
+    return groupFromGammaEvent(ev);
+  },
+
+  async topGroupIds(limit) {
+    // Listing events directly drags in sports events with hundreds of markets
+    // each; the busiest markets name their events at a fraction of the bytes.
+    // Gamma caps a page at 100 rows whatever `limit` says.
+    const ids: string[] = [];
+    for (let page = 0; page < 6 && ids.length < limit; page++) {
+      const rows = await fetchJson<Record<string, any>[]>(
+        `${config.polymarket.gammaUrl}/markets?closed=false&active=true&order=volume24hr&ascending=false&limit=100&offset=${page * 100}`
+      );
+      for (const m of rows ?? []) {
+        const id = m.negRisk ? String(m.events?.[0]?.id ?? '') : '';
+        if (id && !ids.includes(id)) ids.push(id);
+      }
+      if ((rows ?? []).length < 100) break;
+    }
+    return ids.slice(0, limit);
   },
 
   async placeOrder(o: VenueOrder): Promise<OrderAck> {
