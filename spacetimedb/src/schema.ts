@@ -83,6 +83,9 @@ export const MarketInput = t.object('MarketInput', {
   lastPrice: t.f64(),
   volumeDay: t.f64(),
   liquidity: t.f64(),
+  rewardsMinSize: t.f64(),
+  rewardsMaxSpread: t.f64(),
+  rewardsDailyRate: t.f64(),
 });
 
 export const PriceBarInput = t.object('PriceBarInput', {
@@ -210,6 +213,13 @@ export const OrderInput = t.object('OrderInput', {
   avgFillPrice: t.f64(),
   feeUsd: t.f64(),
   note: t.string(),
+  // exit plan a resting order hands to the position it opens ('' = none)
+  strategy: t.string(),
+  targetPrice: t.f64(),
+  stopPrice: t.f64(),
+  timeStopMicros: t.i64(),
+  // paper only: shares resting ahead of this order at its price
+  queueAhead: t.f64(),
 });
 
 // One fill, booked atomically against position + session cash (bookFill).
@@ -239,7 +249,6 @@ export const PositionMarkInput = t.object('PositionMarkInput', {
 export const SessionMarkInput = t.object('SessionMarkInput', {
   sessionId: t.u64(),
   marks: t.array(PositionMarkInput),
-  resetDayStart: t.bool(),
 });
 
 export const EquityPointInput = t.object('EquityPointInput', {
@@ -452,6 +461,8 @@ const session = table(
     equityUsd: t.f64(),
     peakEquityUsd: t.f64(),
     dayStartEquityUsd: t.f64(),
+    // UTC day (days since epoch) the day-start baseline belongs to; rolled inside markToMarket
+    dayKey: t.u32(),
     realizedPnlUsd: t.f64(),
     feesPaidUsd: t.f64(),
     exposureUsd: t.f64(),
@@ -523,6 +534,10 @@ const market = table(
     lastPrice: t.f64(),
     volumeDay: t.f64(),
     liquidity: t.f64(),
+    // liquidity-reward programme: min order size (shares), max spread from mid (price units), pool (USD/day); 0 = none
+    rewardsMinSize: t.f64(),
+    rewardsMaxSpread: t.f64(),
+    rewardsDailyRate: t.f64(),
     updatedAt: t.timestamp(),
   }
 );
@@ -678,6 +693,11 @@ const tradeOrder = table(
     avgFillPrice: t.f64(),
     feeUsd: t.f64(),
     note: t.string(),
+    strategy: t.string(),
+    targetPrice: t.f64(),
+    stopPrice: t.f64(),
+    timeStopMicros: t.i64(),
+    queueAhead: t.f64(),
     createdAt: t.timestamp(),
     updatedAt: t.timestamp(),
   }
@@ -697,6 +717,8 @@ const position = table(
     unrealizedPnlUsd: t.f64(),
     realizedPnlUsd: t.f64(),
     closed: t.bool(),
+    // session mode when the position was opened: a paper record never counts as live or the reverse
+    mode: t.string(),
     strategy: t.string(),
     targetPrice: t.f64(),
     stopPrice: t.f64(),

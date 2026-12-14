@@ -29,6 +29,7 @@ export default __t.row({
   equityUsd: __t.f64().name("equity_usd"),
   peakEquityUsd: __t.f64().name("peak_equity_usd"),
   dayStartEquityUsd: __t.f64().name("day_start_equity_usd"),
+  dayKey: __t.u32().name("day_key"),
   realizedPnlUsd: __t.f64().name("realized_pnl_usd"),
   feesPaidUsd: __t.f64().name("fees_paid_usd"),
   exposureUsd: __t.f64().name("exposure_usd"),

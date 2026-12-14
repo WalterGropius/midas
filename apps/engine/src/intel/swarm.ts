@@ -23,6 +23,7 @@ import { keys, type MemoryContext } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { msFromTs, ref } from '../util/time';
 import { hoursToResolution, marketBlock, newsBlock, operatorNotes, sessionsForMarket } from './common';
+import { READINESS_MARKET, READINESS_MODEL } from '../trade/readiness';
 
 const log = logger('swarm');
 
@@ -96,9 +97,14 @@ export function noteProCall(ctx: EngineCtx, conditionId: string) {
   }
 }
 
+export const CALIBRATOR_MIN_MARKETS = 150;
+
 export function consensusCalibrator(ctx: EngineCtx) {
   const c = ctx.conn.db.calibrator.component.find('consensus:resolution');
-  return c && c.n >= 30 ? { a: c.a, b: c.b } : { a: config.intel.extremize, b: 0 };
+  // n counts resolved markets (see learn/calibrate.ts). Until there are enough
+  // of them the fixed extremizing slope stays; after that the fitted slope is
+  // used inside sane bounds, and never an intercept.
+  return c && c.n >= CALIBRATOR_MIN_MARKETS ? { a: Math.min(2.5, Math.max(0.7, c.a)), b: 0 } : { a: config.intel.extremize, b: 0 };
 }
 
 export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
@@ -164,8 +170,14 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   const first = config.intel.warmCacheFirst ? await ask(agents[0], 0) : undefined;
   const rest = await Promise.all(agents.slice(config.intel.warmCacheFirst ? 1 : 0).map((a, j) => ask(a, j + (config.intel.warmCacheFirst ? 1 : 0))));
   const answers = config.intel.warmCacheFirst ? [first, ...rest] : rest;
-  const ok = answers.filter((x): x is NonNullable<typeof x> => Boolean(x) && Number.isFinite(x!.out.probYes));
-  if (ok.length === 0) throw new Error('every forecaster failed');
+  // A forecast with a missing field would turn the whole signal into NaN.
+  const ok = answers.filter(
+    (x): x is NonNullable<typeof x> => Boolean(x) && [x!.out.probYes, x!.out.shift, x!.out.halfLifeMin, x!.out.confidence].every(Number.isFinite)
+  );
+  // One survivor is not a consensus: its "disagreement" of zero would pass
+  // every agreement check. Fail the task so the ledger retries the swarm.
+  const quorum = Math.min(agents.length, Math.max(2, Math.ceil(agents.length / 2)));
+  if (ok.length < quorum) throw new Error(`only ${ok.length}/${agents.length} forecasters answered (quorum ${quorum})`);
 
   // ── combine by formula
   const newsMs = msFromTs(news.publishedAt);
@@ -217,15 +229,22 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
       latencyMs: x.latencyMs,
     })),
   });
+  // Evidence for later. The raw pooled probability trains the calibrator. The
+  // readiness gate compares what the system would trade on (the calibrated
+  // fair value) with the price a trader could get at that same moment — not
+  // the pre-news price, which has not seen the headline the model just read.
+  const refId = `${signalRef}|${market.conditionId}`;
+  const sample = (component: string, prob: number) => ({ component, version: 0, refId, prob, answer: '', state: '', outcome: undefined });
+  const nowMid = ctx.hub.fresh(market.conditionId) ? ctx.hub.price(market.conditionId)?.mid : undefined;
   await ctx.conn.reducers.addCalibrationSamples({
     samples: [
-      { component: 'consensus:resolution', version: 0, refId: `${signalRef}|${market.conditionId}`, prob: pooled.prob, answer: '', state: '', outcome: undefined },
-      { component: 'market:resolution', version: 0, refId: `${signalRef}|${market.conditionId}`, prob: p0, answer: '', state: '', outcome: undefined },
+      sample('consensus:resolution', pooled.prob),
+      ...(nowMid !== undefined && Number.isFinite(nowMid) ? [sample(READINESS_MODEL, fair), sample(READINESS_MARKET, nowMid)] : []),
     ],
   });
 
   // ── escalate to the Pro supervisor, or go straight to decisions
-  const mid = ctx.hub.price(market.conditionId)?.mid ?? p0;
+  const mid = nowMid ?? p0;
   const trust = Math.max(...sessions.map(s => s.risk.modelTrust));
   const blendedEdge = Math.abs(fair - mid) * trust;
   const hrs = hoursToResolution(market);

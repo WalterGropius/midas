@@ -62,14 +62,19 @@ export function overlayShock(
   });
 }
 
-/** Close price at or before `tsMs` (bars sorted ascending). */
-export function priceAt(bars: Bar[], tsMs: number): number | undefined {
+/**
+ * Last price known at `tsMs` (bars sorted ascending). A bar is stamped at its
+ * start and carries that period's close, so only bars that had finished by
+ * `tsMs` count: reading the bar that contains `tsMs` would leak up to one
+ * period of the future into a reference price.
+ */
+export function priceAt(bars: Bar[], tsMs: number, barMs = 60_000): number | undefined {
   let lo = 0;
   let hi = bars.length - 1;
   let ans: number | undefined;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (bars[mid].tsMs <= tsMs) {
+    if (bars[mid].tsMs + barMs <= tsMs) {
       ans = bars[mid].close;
       lo = mid + 1;
     } else hi = mid - 1;

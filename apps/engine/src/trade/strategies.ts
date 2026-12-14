@@ -41,6 +41,8 @@ export interface StrategyInput {
   spread: number;
   /** when the news behind the signal was published */
   newsMs: number;
+  /** YES mid well before publication (median of the hour before), when bars exist: RSS is late, so the move often precedes the article */
+  preNewsMid?: number;
   nowMs: number;
 }
 
@@ -52,27 +54,37 @@ export interface Strategy {
 
 const reaction: Strategy = {
   id: 'reaction',
-  propose({ market: m, signal, risk: r, mid, spread, newsMs, nowMs }) {
+  propose({ market: m, signal, risk: r, mid, spread, newsMs, preNewsMid, nowMs }) {
     if (Math.abs(signal.expectedDelta) < 0.015) return undefined;
     const reasons: string[] = [];
-    const moved = mid - signal.probMarket;
-    const remaining = signal.expectedDelta - moved;
     const dir = Math.sign(signal.expectedDelta);
-    if (Math.sign(remaining) !== dir || Math.abs(remaining) < 0.5 * Math.abs(signal.expectedDelta)) {
-      reasons.push(`already priced: ${(100 * moved).toFixed(1)} of ${(100 * signal.expectedDelta).toFixed(1)} pts moved`);
-    }
+    const size = Math.abs(signal.expectedDelta);
+    // Move already made in the predicted direction, measured from the signal's
+    // reference price and from before the article: whichever is larger counts.
+    const moved = Math.max(dir * (mid - signal.probMarket), preNewsMid === undefined ? -Infinity : dir * (mid - preNewsMid));
+    if (moved >= 0.5 * size) reasons.push(`already priced: ${(100 * moved).toFixed(1)} of ${(100 * size).toFixed(1)} pts moved`);
     const elapsedMin = (nowMs - newsMs) / 60_000;
-    if (elapsedMin > 4 * signal.halfLifeMin + 30) reasons.push(`stale: ${elapsedMin.toFixed(0)} min after news`);
+    const staleAfter = Math.min(4 * signal.halfLifeMin + 30, Math.max(15, 2 * signal.halfLifeMin));
+    if (elapsedMin > staleAfter) reasons.push(`stale: ${elapsedMin.toFixed(0)} min after news (limit ${staleAfter.toFixed(0)})`);
+    if (spread > 0.3 * size) reasons.push(`spread ${(100 * spread).toFixed(1)} pts is more than 30% of the predicted move`);
     const target = clampProb(signal.probMarket + signal.expectedDelta, 0.01);
     const outcome: 'YES' | 'NO' = dir > 0 ? 'YES' : 'NO';
     const pOut = outcome === 'YES' ? target : 1 - target;
     const entry = outcome === 'YES' ? mid + spread / 2 : 1 - mid + spread / 2;
-    // This trade is closed by selling, so it pays the taker fee twice, and
-    // sizing only sees the entry. The minimum edge must survive the round trip.
-    const roundTrip = pOut - entry - takerFee(m, 1, entry) - takerFee(m, 1, pOut);
-    if (roundTrip < r.minEdge) {
-      reasons.push(`round trip nets ${(100 * roundTrip).toFixed(1)} pts after entry and exit fees (< ${(100 * r.minEdge).toFixed(1)})`);
+    // Exits are tested on the bid, so the plan is written in bid terms: if the
+    // forecast is right the bid ends half a spread under the target mid, and
+    // the planned sale is 80% of the way there. The trade is closed by
+    // selling, so it pays the taker fee twice; the gate uses that planned
+    // exit, not the target mid.
+    const exitBid = pOut - spread / 2;
+    const targetPrice = clampProb(entry + 0.8 * (exitBid - entry), 0.01);
+    const win = targetPrice - entry - takerFee(m, 1, entry) - takerFee(m, 1, targetPrice);
+    if (win < r.minEdge) {
+      reasons.push(`planned exit nets ${(100 * win).toFixed(1)} pts after entry and exit fees (< ${(100 * r.minEdge).toFixed(1)})`);
     }
+    // The bid starts one spread under the entry; the stop sits half the
+    // predicted move below that, so the first mark cannot trigger it.
+    const stopPrice = Math.max(0.01, entry - spread - 0.5 * size);
     return {
       strategy: 'reaction',
       outcome,
@@ -82,8 +94,8 @@ const reaction: Strategy = {
       postOnly: false,
       plan: {
         strategy: 'reaction',
-        targetPrice: clampProb(entry + 0.8 * (pOut - entry), 0.01),
-        stopPrice: Math.max(0.01, entry - 0.8 * Math.abs(signal.expectedDelta)),
+        targetPrice,
+        stopPrice,
         timeStopMs: nowMs + Math.max(10, 3 * signal.halfLifeMin) * 60_000,
       },
       reasons,
@@ -116,7 +128,8 @@ const value: Strategy = {
       p: pOut,
       mid,
       edge: gap,
-      postOnly: spread >= 2 * (m.tickSize || 0.01),
+      // 1e-9: a two-tick spread computed from floats can land a hair under 2 ticks
+      postOnly: spread >= 2 * (m.tickSize || 0.01) - 1e-9,
       plan: { strategy: 'value', targetPrice: clampProb(pOut, 0.01), stopPrice: 0, timeStopMs: 0 },
       reasons,
     };

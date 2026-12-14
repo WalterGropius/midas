@@ -18,6 +18,7 @@ import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { ref, msFromTs } from '../util/time';
 import { recentHeadlines, sessionsForMarket } from './common';
+import { priceAtNews } from './swarm';
 import { strategyEnabled } from '../trade/account';
 import { byUnique } from '../util/rows';
 
@@ -170,7 +171,8 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
     const direction = f?.['news.direction'];
     const urg = f?.['news.urgency'];
     const upP = direction?.answer.probs?.up ?? (direction?.answer.choice === 'up' ? direction.prob : 0);
-    const downP = direction?.answer.probs?.down ?? (direction?.answer.choice === 'down' ? direction.prob : 0);
+    // without per-choice probabilities `prob` is P(up): a confident "down" is its complement
+    const downP = direction?.answer.probs?.down ?? (direction?.answer.choice === 'down' ? 1 - direction.prob : 0);
     followups.push(
       task(
         'swarm',
@@ -191,8 +193,10 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
     // one-sided; deliberation later confirms, scales, or exits.
     const reflexDir = upP >= 0.75 ? 1 : downP >= 0.75 ? -1 : 0;
     if (config.intel.reflexTrades && reflexDir !== 0 && (urg?.prob ?? 0) >= 0.66) {
-      const price = ctx.hub.price(m.conditionId);
-      if (!price) continue;
+      // Anchor at the price when the news broke, as the swarm does: anchored at
+      // "now", the already-priced gate could never see a move that came first.
+      if (!ctx.hub.fresh(m.conditionId)) continue;
+      const price = { mid: priceAtNews(ctx, m.conditionId, msFromTs(news.publishedAt)) };
       // strength scale from urgency: material ≈ 0.3, decisive ≈ 0.7 log-odds
       const shift = reflexDir * (0.3 + 0.4 * Math.max(0, ((urg?.prob ?? 0) - 0.66) / 0.34));
       const signalRef = ref('sig');

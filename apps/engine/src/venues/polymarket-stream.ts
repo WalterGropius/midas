@@ -8,9 +8,19 @@ const log = logger('pm-ws');
 
 export interface TopOfBook {
   tokenId: string;
+  /** NaN when that side of the book is empty */
   bestBid: number;
   bestAsk: number;
   lastTrade?: number;
+  tsMs: number;
+}
+
+export interface StreamTrade {
+  tokenId: string;
+  price: number;
+  size: number;
+  /** taker side */
+  side: 'BUY' | 'SELL';
   tsMs: number;
 }
 
@@ -25,14 +35,27 @@ export class PolymarketStream {
   private closed = false;
   lastMessageMs = 0;
 
-  constructor(private onTop: (top: TopOfBook) => void, private onResolved?: (tokenId: string) => void) {}
+  constructor(
+    private onTop: (top: TopOfBook) => void,
+    private onResolved?: (tokenId: string) => void,
+    private onTrade?: (trade: StreamTrade) => void
+  ) {}
+
+  /** A socket can stay open and say nothing; a silent one is replaced. */
+  reconnectIfSilent(maxSilenceMs: number) {
+    if (!this.ws || this.tokens.size === 0 || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.lastMessageMs > 0 && Date.now() - this.lastMessageMs > maxSilenceMs) {
+      log.warn('stream silent; reconnecting', { silentSec: Math.round((Date.now() - this.lastMessageMs) / 1000) });
+      this.lastMessageMs = Date.now();
+      this.ws.close();
+    }
+  }
 
   top(tokenId: string): TopOfBook | undefined {
     const b = this.books.get(tokenId);
     if (!b) return undefined;
-    const bid = Math.max(0, ...b.bids.keys());
-    const asks = [...b.asks.keys()];
-    const ask = asks.length ? Math.min(...asks) : 1;
+    const bid = b.bids.size ? Math.max(...b.bids.keys()) : NaN;
+    const ask = b.asks.size ? Math.min(...b.asks.keys()) : NaN;
     return { tokenId, bestBid: bid, bestAsk: ask, lastTrade: b.last, tsMs: b.tsMs };
   }
 
@@ -133,6 +156,12 @@ export class PolymarketStream {
           b.last = Number(m.price);
           b.tsMs = now;
           this.emit(m.asset_id);
+        }
+        const price = Number(m.price);
+        const size = Number(m.size);
+        const side = String(m.side ?? '').toUpperCase();
+        if (Number.isFinite(price) && size > 0 && (side === 'BUY' || side === 'SELL')) {
+          this.onTrade?.({ tokenId: String(m.asset_id), price, size, side, tsMs: now });
         }
         break;
       }

@@ -368,6 +368,9 @@ export const Market = __t.object("Market", {
   lastPrice: __t.f64(),
   volumeDay: __t.f64(),
   liquidity: __t.f64(),
+  rewardsMinSize: __t.f64(),
+  rewardsMaxSpread: __t.f64(),
+  rewardsDailyRate: __t.f64(),
   updatedAt: __t.timestamp(),
 });
 export type Market = __Infer<typeof Market>;
@@ -396,6 +399,9 @@ export const MarketInput = __t.object("MarketInput", {
   lastPrice: __t.f64(),
   volumeDay: __t.f64(),
   liquidity: __t.f64(),
+  rewardsMinSize: __t.f64(),
+  rewardsMaxSpread: __t.f64(),
+  rewardsDailyRate: __t.f64(),
 });
 export type MarketInput = __Infer<typeof MarketInput>;
 
@@ -544,6 +550,11 @@ export const OrderInput = __t.object("OrderInput", {
   avgFillPrice: __t.f64(),
   feeUsd: __t.f64(),
   note: __t.string(),
+  strategy: __t.string(),
+  targetPrice: __t.f64(),
+  stopPrice: __t.f64(),
+  timeStopMicros: __t.i64(),
+  queueAhead: __t.f64(),
 });
 export type OrderInput = __Infer<typeof OrderInput>;
 
@@ -587,6 +598,7 @@ export const Position = __t.object("Position", {
   unrealizedPnlUsd: __t.f64(),
   realizedPnlUsd: __t.f64(),
   closed: __t.bool(),
+  mode: __t.string(),
   strategy: __t.string(),
   targetPrice: __t.f64(),
   stopPrice: __t.f64(),
@@ -722,6 +734,7 @@ export const Session = __t.object("Session", {
   equityUsd: __t.f64(),
   peakEquityUsd: __t.f64(),
   dayStartEquityUsd: __t.f64(),
+  dayKey: __t.u32(),
   realizedPnlUsd: __t.f64(),
   feesPaidUsd: __t.f64(),
   exposureUsd: __t.f64(),
@@ -742,7 +755,6 @@ export const SessionMarkInput = __t.object("SessionMarkInput", {
   get marks() {
     return __t.array(PositionMarkInput);
   },
-  resetDayStart: __t.bool(),
 });
 export type SessionMarkInput = __Infer<typeof SessionMarkInput>;
 
@@ -859,6 +871,11 @@ export const TradeOrder = __t.object("TradeOrder", {
   avgFillPrice: __t.f64(),
   feeUsd: __t.f64(),
   note: __t.string(),
+  strategy: __t.string(),
+  targetPrice: __t.f64(),
+  stopPrice: __t.f64(),
+  timeStopMicros: __t.i64(),
+  queueAhead: __t.f64(),
   createdAt: __t.timestamp(),
   updatedAt: __t.timestamp(),
 });

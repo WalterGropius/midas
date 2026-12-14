@@ -35,8 +35,19 @@ export function fromGamma(m: Record<string, any>, event?: Record<string, any>): 
   const noIdx = yesIdx === 0 ? 1 : 0;
   const closed = Boolean(m.closed);
   const yesPrice = prices[yesIdx];
-  const resolvedYes =
-    closed && Number.isFinite(yesPrice) && (yesPrice >= 0.99 || yesPrice <= 0.01) ? (yesPrice >= 0.99 ? 1 : 0) : undefined;
+  // A market the oracle has finished can settle at a fraction (50-50, voided);
+  // without the oracle's word only an unambiguous price counts as resolved.
+  const settled = String(m.umaResolutionStatus ?? '').toLowerCase() === 'resolved';
+  const resolvedYes = !closed || !Number.isFinite(yesPrice)
+    ? undefined
+    : yesPrice >= 0.99
+      ? 1
+      : yesPrice <= 0.01
+        ? 0
+        : settled
+          ? yesPrice
+          : undefined;
+  const rewards = Array.isArray(m.clobRewards) ? (m.clobRewards as { rewardsDailyRate?: number }[]) : [];
   const tags = (event?.tags ?? m.tags ?? []) as { label?: string; slug?: string }[];
   return {
     conditionId: String(m.conditionId),
@@ -63,6 +74,10 @@ export function fromGamma(m: Record<string, any>, event?: Record<string, any>): 
     volumeDay: n(m.volume24hr),
     liquidity: n(m.liquidityNum ?? m.liquidity),
     resolvedYes,
+    rewardsMinSize: n(m.rewardsMinSize),
+    // Gamma quotes the band in cents
+    rewardsMaxSpread: n(m.rewardsMaxSpread) / 100,
+    rewardsDailyRate: rewards.reduce((sum, r) => sum + n(r.rewardsDailyRate), 0),
   };
 }
 
@@ -154,6 +169,17 @@ export function roundToTick(price: number, tick: number, side: 'BUY' | 'SELL'): 
   return Math.min(1 - tick, Math.max(tick, Number((steps * tick).toFixed(6))));
 }
 
+interface PriceHistoryPage {
+  data?: { timestamp?: number; price?: number | string }[];
+  pagination?: { has_more?: boolean; next_cursor?: string | null };
+}
+
+export function parsePriceHistory(res: PriceHistoryPage): { tMs: number; p: number }[] {
+  return (res.data ?? [])
+    .map(h => ({ tMs: Number(h.timestamp) * 1000, p: Number(h.price) }))
+    .filter(h => Number.isFinite(h.tMs) && h.tMs > 0 && Number.isFinite(h.p) && h.p >= 0 && h.p <= 1);
+}
+
 export const polymarket: Venue = {
   id: 'polymarket',
   canTrade: () => config.live.enabled && Boolean(config.live.privateKey),
@@ -212,13 +238,21 @@ export const polymarket: Venue = {
     };
   },
 
+  // The CLOB /prices-history route was retired (HTTP 410); history now lives on
+  // the data API, keyed by token and paged by cursor.
   async priceHistory(market, { minutes, fidelityMin = 1 }) {
-    const endTs = Math.floor(Date.now() / 1000);
-    const startTs = endTs - minutes * 60;
-    const res = await fetchJson<{ history?: { t: number; p: number }[] }>(
-      `${config.polymarket.clobUrl}/prices-history?market=${market.yesTokenId}&startTs=${startTs}&endTs=${endTs}&fidelity=${fidelityMin}`
-    );
-    return (res.history ?? []).map(h => ({ tMs: h.t * 1000, p: Number(h.p) })).filter(h => Number.isFinite(h.p));
+    const end = Math.floor(Date.now() / 1000);
+    const start = end - minutes * 60;
+    const base = `${config.polymarket.dataApiUrl}/v2/prices-history?token_id=${market.yesTokenId}&start=${start}&end=${end}&bucket_seconds=${Math.max(1, fidelityMin) * 60}&limit=1000`;
+    const out: { tMs: number; p: number }[] = [];
+    let cursor = '';
+    for (let page = 0; page < 10; page++) {
+      const res = await fetchJson<PriceHistoryPage>(cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base);
+      out.push(...parsePriceHistory(res));
+      cursor = res.pagination?.has_more && res.pagination.next_cursor ? String(res.pagination.next_cursor) : '';
+      if (!cursor) break;
+    }
+    return out.sort((a, b) => a.tMs - b.tMs);
   },
 
   async outcomeGroup(eventId) {

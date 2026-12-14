@@ -286,10 +286,37 @@ describe('reaction strategy', () => {
   it('charges the round trip: a move that only beats the entry fee is not an edge', () => {
     // +4 pts from 0.50 with a 5% fee: 3.5 pts over the ask, 1.25 in and 1.24 out → 1.0 pt net
     const thin = reaction.propose(input(0.04, 0.05))!;
-    expect(thin.reasons.join(' ')).toContain('round trip');
+    expect(thin.reasons.join(' ')).toContain('planned exit');
     // the same move on a fee-free market keeps its edge
     expect(reaction.propose(input(0.04, 0))!.reasons).toHaveLength(0);
     // a big enough move clears both fees
     expect(reaction.propose(input(0.08, 0.05))!.reasons).toHaveLength(0);
+  });
+
+  it('writes the exit plan in bid terms: a correct forecast reaches the target and the first mark cannot hit the stop', () => {
+    const c = reaction.propose(input(0.08, 0))!;
+    const entry = 0.505;
+    // if the mid ends exactly at the forecast (0.58) the bid is 0.575: the target must be at or under it
+    expect(c.plan.targetPrice).toBeLessThanOrEqual(0.575);
+    expect(c.plan.targetPrice).toBeGreaterThan(entry);
+    // the bid starts one spread under the entry (0.495): the stop sits below that
+    expect(c.plan.stopPrice).toBeLessThan(0.495);
+  });
+
+  it('refuses a spread that is a large part of the predicted move', () => {
+    const wide = reaction.propose({ ...input(0.04, 0), spread: 0.04 })!;
+    expect(wide.reasons.join(' ')).toContain('spread');
+  });
+
+  it('sees a move that happened before the article was published', () => {
+    // the signal's reference price already contains the move; the hour before does not
+    const late = reaction.propose({ ...input(0.06, 0), preNewsMid: 0.45 })!;
+    expect(late.reasons.join(' ')).toContain('already priced');
+    expect(reaction.propose({ ...input(0.06, 0), preNewsMid: 0.5 })!.reasons).toHaveLength(0);
+  });
+
+  it('goes stale quickly: RSS is late', () => {
+    const old = reaction.propose({ ...input(0.06, 0), newsMs: Date.now() - 130 * 60_000 })!;
+    expect(old.reasons.join(' ')).toContain('stale');
   });
 });

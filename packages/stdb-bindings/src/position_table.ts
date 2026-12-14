@@ -22,6 +22,7 @@ export default __t.row({
   unrealizedPnlUsd: __t.f64().name("unrealized_pnl_usd"),
   realizedPnlUsd: __t.f64().name("realized_pnl_usd"),
   closed: __t.bool(),
+  mode: __t.string(),
   strategy: __t.string(),
   targetPrice: __t.f64().name("target_price"),
   stopPrice: __t.f64().name("stop_price"),

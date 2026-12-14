@@ -50,6 +50,13 @@ const TASK_TERMINAL = ['done', 'failed', 'cancelled'];
 
 // ───────────────────────────── helpers (not exported) ─────────────────────────────
 
+// prefix of the status reason the engine writes when it pauses on the daily-loss limit
+const DAILY_LOSS_REASON = 'daily loss limit';
+
+function utcDay(ctx: Ctx): number {
+  return Number(ctx.timestamp.microsSinceUnixEpoch / (86_400n * MICROS_PER_SEC));
+}
+
 function now(ctx: Ctx): bigint {
   return ctx.timestamp.microsSinceUnixEpoch;
 }
@@ -340,7 +347,11 @@ export const housekeeping = spacetimedb.reducer(
         if (t0 - h.lastSeen.microsSinceUnixEpoch > day) ctx.db.engineHeartbeat.workerId.delete(h.workerId);
       }
       for (const c of [...ctx.db.calibrationSample.iter()]) {
-        if (t0 - c.createdAt.microsSinceUnixEpoch > 60n * day) ctx.db.calibrationSample.id.delete(c.id);
+        // Resolution evidence is kept until it resolves and for a year after:
+        // deleting slow markets would bias the readiness sample toward fast ones.
+        const keepDays = c.component.endsWith(':resolution') ? 365n : 60n;
+        const since = c.resolvedAt ?? (c.component.endsWith(':resolution') ? undefined : c.createdAt);
+        if (since && t0 - since.microsSinceUnixEpoch > keepDays * day) ctx.db.calibrationSample.id.delete(c.id);
       }
       for (const u of [...ctx.db.llmUsage.iter()]) {
         if (t0 - u.hour.microsSinceUnixEpoch > 30n * day) ctx.db.llmUsage.key.delete(u.key);
@@ -433,6 +444,7 @@ export const createSession = spacetimedb.reducer(
       equityUsd: args.bankrollUsd,
       peakEquityUsd: args.bankrollUsd,
       dayStartEquityUsd: args.bankrollUsd,
+      dayKey: utcDay(ctx),
       realizedPnlUsd: 0,
       feesPaidUsd: 0,
       exposureUsd: 0,
@@ -504,9 +516,19 @@ export const setSessionMode = spacetimedb.reducer(
     if (mode !== 'paper' && mode !== 'live') throw new SenderError('mode must be paper|live');
     const open = [...ctx.db.position.sessionId.filter(sessionId)].some(p => !p.closed);
     if (open) throw new SenderError('close positions before switching mode');
+    // A mode switch starts a fresh ledger: simulated cash and PnL must never
+    // become a live balance, and live results must not dress up a paper record.
     ctx.db.session.id.update({
       ...s,
       mode,
+      cashUsd: s.bankrollUsd,
+      equityUsd: s.bankrollUsd,
+      peakEquityUsd: s.bankrollUsd,
+      dayStartEquityUsd: s.bankrollUsd,
+      dayKey: utcDay(ctx),
+      realizedPnlUsd: 0,
+      feesPaidUsd: 0,
+      exposureUsd: 0,
       liveApproved: false,
       status: mode === 'live' ? 'pending_approval' : s.status === 'pending_approval' ? 'running' : s.status,
       statusReason: mode === 'live' ? 'live trading requires admin approval' : '',
@@ -584,14 +606,24 @@ export const markToMarket = spacetimedb.reducer({ items: t.array(SessionMarkInpu
       exposure += p.shares * (mark ?? p.markPrice);
     }
     const equity = s.cashUsd + exposure;
+    // The day rolls here, off the transaction clock, so the daily-loss baseline
+    // survives restarts and is the same for every worker.
+    const day = utcDay(ctx);
+    const newDay = day !== s.dayKey;
+    // only paper resumes by itself; a live session waits for its operator
+    const resume = newDay && s.mode === 'paper' && s.status === 'paused' && s.statusReason.startsWith(DAILY_LOSS_REASON);
     ctx.db.session.id.update({
       ...s,
       equityUsd: equity,
       exposureUsd: exposure,
       peakEquityUsd: Math.max(s.peakEquityUsd, equity),
-      dayStartEquityUsd: it.resetDayStart ? equity : s.dayStartEquityUsd,
+      dayStartEquityUsd: newDay ? equity : s.dayStartEquityUsd,
+      dayKey: day,
+      status: resume ? 'running' : s.status,
+      statusReason: resume ? '' : s.statusReason,
       updatedAt: ctx.timestamp,
     });
+    if (resume) logActivity(ctx, s.id, 'info', 'status', 'running: new trading day, daily-loss pause lifted');
   }
 });
 
@@ -609,7 +641,8 @@ export const upsertMarkets = spacetimedb.reducer({ markets: t.array(MarketInput)
   for (const m of markets) {
     const existing = ctx.db.market.conditionId.find(m.conditionId);
     if (existing) {
-      ctx.db.market.conditionId.update({ ...existing, ...m, updatedAt: ctx.timestamp });
+      // a refresh by id carries no event tags: keep the category already known
+      ctx.db.market.conditionId.update({ ...existing, ...m, category: m.category || existing.category, updatedAt: ctx.timestamp });
     } else {
       ctx.db.market.insert({ ...m, resolved: false, outcomeYes: undefined, updatedAt: ctx.timestamp });
     }
@@ -799,17 +832,19 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
   let cash = s.cashUsd;
   let realized = s.realizedPnlUsd;
   if (f.side === 'BUY') {
+    const spend = f.shares * f.price + f.fee;
+    // The engine sizes against a cache that can be stale; cash is checked where it is true.
+    if (spend > cash + 1e-6) throw new SenderError(`insufficient cash: need ${spend.toFixed(2)}, have ${cash.toFixed(2)}`);
     const shares = (pos?.shares ?? 0) + f.shares;
     const avgPrice = ((pos ? pos.shares * pos.avgPrice : 0) + f.shares * f.price) / shares;
-    const costUsd = (pos?.costUsd ?? 0) + f.shares * f.price + f.fee;
-    cash -= f.shares * f.price + f.fee;
-    const plan = f.strategy
-      ? { strategy: f.strategy, targetPrice: f.targetPrice, stopPrice: f.stopPrice, timeStopMicros: f.timeStopMicros }
-      : {};
+    const costUsd = (pos?.costUsd ?? 0) + spend;
+    cash -= spend;
+    const plan = { strategy: f.strategy || 'value', targetPrice: f.targetPrice, stopPrice: f.stopPrice, timeStopMicros: f.timeStopMicros };
     if (pos) {
+      // An add keeps the plan the position was opened with: a second strategy
+      // must not silently replace the first one's stop and target.
       ctx.db.position.id.update({
         ...pos,
-        ...plan,
         shares,
         avgPrice,
         costUsd,
@@ -830,10 +865,8 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
         unrealizedPnlUsd: 0,
         realizedPnlUsd: 0,
         closed: false,
-        strategy: f.strategy || 'value',
-        targetPrice: f.targetPrice,
-        stopPrice: f.stopPrice,
-        timeStopMicros: f.timeStopMicros,
+        mode: s.mode,
+        ...plan,
         openedAt: ctx.timestamp,
         updatedAt: ctx.timestamp,
       });
@@ -842,7 +875,9 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
     if (!pos) return;
     const sold = Math.min(pos.shares, f.shares);
     const proceeds = sold * f.price - f.fee;
-    const pnl = proceeds - sold * pos.avgPrice;
+    // costUsd carries the entry fees, so realized PnL is net of fees on both sides.
+    const basis = pos.shares > 0 ? (pos.costUsd * sold) / pos.shares : 0;
+    const pnl = proceeds - basis;
     const left = pos.shares - sold;
     const closed = left <= 1e-6;
     cash += proceeds;
@@ -850,7 +885,7 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
     ctx.db.position.id.update({
       ...pos,
       shares: closed ? 0 : left,
-      costUsd: closed ? 0 : left * pos.avgPrice,
+      costUsd: closed ? 0 : pos.costUsd - basis,
       markPrice: f.price,
       unrealizedPnlUsd: closed ? 0 : left * (f.price - pos.avgPrice),
       realizedPnlUsd: pos.realizedPnlUsd + pnl,
