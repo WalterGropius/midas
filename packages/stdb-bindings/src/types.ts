@@ -244,6 +244,30 @@ export const EngineHeartbeat = __t.object("EngineHeartbeat", {
 });
 export type EngineHeartbeat = __Infer<typeof EngineHeartbeat>;
 
+export const EquityLink = __t.object("EquityLink", {
+  key: __t.string(),
+  supplier: __t.string(),
+  customer: __t.string(),
+  customerName: __t.string(),
+  revenueShare: __t.option(__t.f64()),
+  evidence: __t.string(),
+  source: __t.string(),
+  asOf: __t.timestamp(),
+  createdAt: __t.timestamp(),
+});
+export type EquityLink = __Infer<typeof EquityLink>;
+
+export const EquityLinkInput = __t.object("EquityLinkInput", {
+  supplier: __t.string(),
+  customer: __t.string(),
+  customerName: __t.string(),
+  revenueShare: __t.option(__t.f64()),
+  evidence: __t.string(),
+  source: __t.string(),
+  asOf: __t.timestamp(),
+});
+export type EquityLinkInput = __Infer<typeof EquityLinkInput>;
+
 export const EquityPoint = __t.object("EquityPoint", {
   id: __t.u64(),
   sessionId: __t.u64(),
@@ -261,6 +285,48 @@ export const EquityPointInput = __t.object("EquityPointInput", {
   exposureUsd: __t.f64(),
 });
 export type EquityPointInput = __Infer<typeof EquityPointInput>;
+
+export const EquityScoreInput = __t.object("EquityScoreInput", {
+  ref: __t.string(),
+  entryPrice: __t.f64(),
+  realizedReturn: __t.f64(),
+  excessReturn: __t.option(__t.f64()),
+});
+export type EquityScoreInput = __Infer<typeof EquityScoreInput>;
+
+export const EquitySignal = __t.object("EquitySignal", {
+  id: __t.u64(),
+  ref: __t.string(),
+  strategy: __t.string(),
+  ticker: __t.string(),
+  direction: __t.i32(),
+  horizonDays: __t.u32(),
+  score: __t.f64(),
+  sizeUsd: __t.f64(),
+  stopPrice: __t.f64(),
+  reasons: __t.array(__t.string()),
+  orderId: __t.string(),
+  createdAt: __t.timestamp(),
+  entryPrice: __t.option(__t.f64()),
+  realizedReturn: __t.option(__t.f64()),
+  excessReturn: __t.option(__t.f64()),
+  scoredAt: __t.option(__t.timestamp()),
+});
+export type EquitySignal = __Infer<typeof EquitySignal>;
+
+export const EquitySignalInput = __t.object("EquitySignalInput", {
+  ref: __t.string(),
+  strategy: __t.string(),
+  ticker: __t.string(),
+  direction: __t.i32(),
+  horizonDays: __t.u32(),
+  score: __t.f64(),
+  sizeUsd: __t.f64(),
+  stopPrice: __t.f64(),
+  reasons: __t.array(__t.string()),
+  orderId: __t.string(),
+});
+export type EquitySignalInput = __Infer<typeof EquitySignalInput>;
 
 export const EvolutionTrial = __t.object("EvolutionTrial", {
   id: __t.u64(),
@@ -532,6 +598,32 @@ export const OperatorRequest = __t.object("OperatorRequest", {
   createdAt: __t.timestamp(),
 });
 export type OperatorRequest = __Infer<typeof OperatorRequest>;
+
+export const Opportunity = __t.object("Opportunity", {
+  key: __t.string(),
+  kind: __t.string(),
+  conditionId: __t.string(),
+  title: __t.string(),
+  score: __t.f64(),
+  capitalUsd: __t.f64(),
+  ok: __t.bool(),
+  reasons: __t.array(__t.string()),
+  detail: __t.string(),
+  updatedAt: __t.timestamp(),
+});
+export type Opportunity = __Infer<typeof Opportunity>;
+
+export const OpportunityInput = __t.object("OpportunityInput", {
+  kind: __t.string(),
+  conditionId: __t.string(),
+  title: __t.string(),
+  score: __t.f64(),
+  capitalUsd: __t.f64(),
+  ok: __t.bool(),
+  reasons: __t.array(__t.string()),
+  detail: __t.string(),
+});
+export type OpportunityInput = __Infer<typeof OpportunityInput>;
 
 export const OrderInput = __t.object("OrderInput", {
   ref: __t.string(),

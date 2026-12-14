@@ -38,6 +38,20 @@ export function restingBuys(ctx: EngineCtx, sessionId: bigint): { usd: number; b
   return { usd, byMarket };
 }
 
+/**
+ * Half the 10–90% band of the latest path forecast at the signal's half-life:
+ * how far this market normally wanders over that time with no news at all.
+ */
+function noiseHalfWidth(ctx: EngineCtx, conditionId: string, halfLifeMin: number): number | undefined {
+  const path = [...ctx.conn.db.pathForecast.conditionId.filter(conditionId)].sort((a, b) =>
+    Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch)
+  )[0];
+  if (!path || path.q10.length === 0 || path.q10.length !== path.q90.length || !(path.stepSec > 0)) return undefined;
+  const i = Math.min(path.q10.length - 1, Math.max(0, Math.ceil((halfLifeMin * 60) / path.stepSec) - 1));
+  const w = (path.q90[i] - path.q10[i]) / 2;
+  return Number.isFinite(w) && w > 0 ? w : undefined;
+}
+
 /** Median YES mid over the hour that ended ten minutes before publication. */
 function preNewsMid(ctx: EngineCtx, conditionId: string, newsMs: number): number | undefined {
   const closes = ctx.hub
@@ -68,11 +82,10 @@ function confirmations(ctx: EngineCtx, signal: Signal, dir: number, mid: number)
   }
   // market already moving our way since the signal
   if (Math.sign(mid - signal.probMarket) === dir && Math.abs(mid - signal.probMarket) > 0.005) add('price momentum', 0.35);
-  // TimesFM path drifting our way
-  const path = [...ctx.conn.db.pathForecast.conditionId.filter(signal.conditionId)].sort((a, b) =>
-    Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch)
-  )[0];
-  if (path && path.point.length > 0 && Math.sign(path.point[path.point.length - 1] - path.lastPrice) === dir) add('path forecast', 0.3);
+  // The path forecast is not counted: the direction of a price path is close
+  // to a coin flip, and its news overlay is this same signal read back. Its
+  // band is used instead, as the noise a predicted move has to stand out from
+  // (see noiseHalfWidth).
   return { n: which.length, conf: independentConfirmation(conf), which };
 }
 
@@ -158,6 +171,12 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   const dir = c.outcome === 'YES' ? 1 : -1;
   const reasons = [...c.reasons];
 
+  if (c.strategy === 'reaction') {
+    const noise = noiseHalfWidth(ctx, m.conditionId, signal.halfLifeMin);
+    if (noise !== undefined && Math.abs(signal.expectedDelta) < 0.5 * noise) {
+      reasons.push(`predicted move ${(100 * Math.abs(signal.expectedDelta)).toFixed(1)} pts is inside the market's normal noise (±${(100 * noise).toFixed(1)})`);
+    }
+  }
   const opposite = openPosition(ctx, s.id, m.conditionId, c.outcome === 'YES' ? 'NO' : 'YES');
   if (opposite) reasons.push('holding the opposite side');
   if (resting.byMarket.has(m.conditionId)) reasons.push('a resting order is already working on this market');

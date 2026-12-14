@@ -22,6 +22,7 @@ import {
   ratchetAccept,
   reflexProb,
   sampleParent,
+  thresholdUtility,
   tuneThreshold,
   type Candidate,
   type Utility,
@@ -165,7 +166,7 @@ export const evolveAgents: Handler = async ctx => {
     ok.map(x => x.pl),
     ok.map(x => x.cl),
     rng,
-    { minImprovement: 0.002, confidence: 0.9, minN: 12 }
+    { minImprovement: 0.002, confidence: 0.95, minN: 16 }
   );
   const baseline = ok.reduce((s, x) => s + x.pl, 0) / Math.max(1, ok.length);
   const candidate = ok.reduce((s, x) => s + x.cl, 0) / Math.max(1, ok.length);
@@ -287,20 +288,29 @@ export const coachReflexes: Handler = async ctx => {
     .filter((s): s is CalibrationSample & { outcome: number } => s.outcome !== undefined && s.version === r.version && s.state.length > 0)
     .sort((a, b) => Number(a.createdAt.microsSinceUnixEpoch - b.createdAt.microsSinceUnixEpoch));
   if (samples.length < 40) return { result: { skipped: `${r.key}: ${samples.length} usable samples` } };
+  // Tuning and judging use different cases: the older part teaches (it picks
+  // the threshold and shows the coach its misfires), the newest part judges.
+  // A change tested on the cases it was written from always looks better.
+  const holdN = Math.min(48, Math.floor(samples.length / 2));
+  const train = samples.slice(0, samples.length - holdN);
+  const heldOut = samples.slice(-holdN);
 
   // 1. numeric half: retune the firing threshold on calibrated probabilities
   const cal = ctx.conn.db.calibrator.component.find(`reflex:${r.key}`);
-  const calibrated = samples.map(s => ({ p: applyPlatt(s.prob, cal && cal.n >= 30 ? cal : undefined), y: s.outcome }));
+  const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal && cal.n >= 30 ? cal : undefined), y: s.outcome });
   const util = UTILITY[r.key] ?? { tp: 1, fp: -1, fn: -1, tn: 0 };
-  const tuned = tuneThreshold(calibrated, util);
-  const current = tuneThreshold(calibrated.map(x => ({ ...x })), util, 1); // utility at 0.5 as a reference
-  report.threshold = { from: r.threshold, to: tuned.threshold, utility: tuned.utility, atHalf: current.baseline };
+  const tuned = tuneThreshold(train.map(calibrate), util);
+  // judged on the held-out cases, against the threshold in use now
+  const judge = heldOut.map(calibrate);
+  const utilityTuned = thresholdUtility(judge, util, tuned.threshold);
+  const utilityNow = thresholdUtility(judge, util, r.threshold);
+  report.threshold = { from: r.threshold, to: tuned.threshold, heldOutUtility: utilityTuned, heldOutUtilityNow: utilityNow };
 
   // 2. linguistic half: Pro rewrites the question from misfires
   let candidate: CoachOut | undefined;
   if (geminiAvailable()) {
-    const fp = samples.filter(s => s.prob >= r.threshold && s.outcome < 0.5).slice(-6);
-    const fn = samples.filter(s => s.prob < r.threshold && s.outcome >= 0.5).slice(-6);
+    const fp = train.filter(s => s.prob >= r.threshold && s.outcome < 0.5).slice(-6);
+    const fn = train.filter(s => s.prob < r.threshold && s.outcome >= 0.5).slice(-6);
     const res = await generateJson<CoachOut>({
       route: 'coach',
       tier: 'pro',
@@ -322,7 +332,6 @@ export const coachReflexes: Handler = async ctx => {
   let instructions = r.instructions;
   let criteriaText = r.criteriaText;
   if (candidate && candidate.instructions.trim()) {
-    const heldOut = samples.slice(-24);
     const candText = candidate.criteriaText.length === r.criteriaText.length ? candidate.criteriaText : r.criteriaText;
     const gate = limiter(8);
     const pairs = await Promise.all(
@@ -352,7 +361,7 @@ export const coachReflexes: Handler = async ctx => {
       ok.map(x => x.base),
       ok.map(x => x.cand),
       mulberry32(Date.now() & 0xffffffff),
-      { minImprovement: 0.002, confidence: 0.85, minN: 12 }
+      { minImprovement: 0.005, confidence: 0.95, minN: 20 }
     );
     nEval = ok.length;
     baselineScore = ok.reduce((a, x) => a + x.base, 0) / Math.max(1, ok.length);
@@ -365,7 +374,7 @@ export const coachReflexes: Handler = async ctx => {
     }
     report.rewrite = { verdict, baselineScore, candidateScore };
   }
-  const thresholdImproved = tuned.utility > current.baseline * 1.05 + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
+  const thresholdImproved = utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
   if (decision === 'kept' || thresholdImproved) {
     await ctx.conn.reducers.upsertReflexes({
       reflexes: [

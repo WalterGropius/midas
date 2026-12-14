@@ -398,6 +398,47 @@ export const CalibratorInput = t.object('CalibratorInput', {
   brierAfter: t.f64(),
 });
 
+export const OpportunityInput = t.object('OpportunityInput', {
+  kind: t.string(),
+  conditionId: t.string(),
+  title: t.string(),
+  score: t.f64(),
+  capitalUsd: t.f64(),
+  ok: t.bool(),
+  reasons: t.array(t.string()),
+  detail: t.string(),
+});
+
+export const EquityLinkInput = t.object('EquityLinkInput', {
+  supplier: t.string(),
+  customer: t.string(),
+  customerName: t.string(),
+  revenueShare: t.option(t.f64()),
+  evidence: t.string(),
+  source: t.string(),
+  asOf: t.timestamp(),
+});
+
+export const EquitySignalInput = t.object('EquitySignalInput', {
+  ref: t.string(),
+  strategy: t.string(),
+  ticker: t.string(),
+  direction: t.i32(),
+  horizonDays: t.u32(),
+  score: t.f64(),
+  sizeUsd: t.f64(),
+  stopPrice: t.f64(),
+  reasons: t.array(t.string()),
+  orderId: t.string(),
+});
+
+export const EquityScoreInput = t.object('EquityScoreInput', {
+  ref: t.string(),
+  entryPrice: t.f64(),
+  realizedReturn: t.f64(),
+  excessReturn: t.option(t.f64()),
+});
+
 export const TrialInput = t.object('TrialInput', {
   // 'agent:<id>' | 'reflex:<key>'
   subject: t.string(),
@@ -976,6 +1017,79 @@ const calibrator = table(
   }
 );
 
+// Structural opportunities found by the scanners (liquidity-reward quoting,
+// near-certain carry). A row is an estimate to look at, never a booked result:
+// reward income in particular is a model of a payout nobody has received.
+const opportunity = table(
+  { name: 'opportunity', public: true },
+  {
+    // '<kind>:<conditionId>'
+    key: t.string().primaryKey(),
+    // 'reward' | 'carry'
+    kind: t.string().index('btree'),
+    conditionId: t.string(),
+    title: t.string(),
+    // reward: estimated USD/day for the modelled quote; carry: annualized yield
+    score: t.f64(),
+    // capital the estimate assumes, USD
+    capitalUsd: t.f64(),
+    ok: t.bool(),
+    reasons: t.array(t.string()),
+    // JSON with the numbers behind the score
+    detail: t.string(),
+    updatedAt: t.timestamp(),
+  }
+);
+
+// Equities research plane. Links are supplier → customer relationships read
+// from SEC filings; signals are rule-based candidates recorded before the
+// fact and scored later against realized prices (ground truth only).
+const equityLink = table(
+  { name: 'equity_link', public: true },
+  {
+    // '<supplier>|<customer>|<source>'
+    key: t.string().primaryKey(),
+    supplier: t.string().index('btree'),
+    // ticker, or '' when the filing's customer name could not be matched
+    customer: t.string(),
+    customerName: t.string(),
+    // share of the supplier's revenue, 0..1; undefined when the filing gives none
+    revenueShare: t.option(t.f64()),
+    evidence: t.string(),
+    // filing accession number
+    source: t.string(),
+    // filing date: the link is known from this moment, not before
+    asOf: t.timestamp(),
+    createdAt: t.timestamp(),
+  }
+);
+
+const equitySignal = table(
+  { name: 'equity_signal', public: true },
+  {
+    id: t.u64().primaryKey().autoInc(),
+    ref: t.string().unique(),
+    // 'supply' | 'ipo'
+    strategy: t.string().index('btree'),
+    ticker: t.string(),
+    // 1 long, 0 = recorded but blocked by a rule
+    direction: t.i32(),
+    horizonDays: t.u32(),
+    score: t.f64(),
+    sizeUsd: t.f64(),
+    stopPrice: t.f64(),
+    reasons: t.array(t.string()),
+    // broker order id when a paper order was sent, '' otherwise
+    orderId: t.string(),
+    createdAt: t.timestamp(),
+    // filled in by the scorer once the horizon has passed
+    entryPrice: t.option(t.f64()),
+    realizedReturn: t.option(t.f64()),
+    excessReturn: t.option(t.f64()),
+    scoredAt: t.option(t.timestamp()),
+  }
+);
+
 // Scheduled housekeeping: lease reaping + retention.
 const housekeepingTimer = table(
   { name: 'housekeeping_timer' },
@@ -1014,6 +1128,9 @@ const spacetimedb = schema({
   calibrationSample,
   calibrator,
   reflex,
+  opportunity,
+  equityLink,
+  equitySignal,
   housekeepingTimer,
 });
 

@@ -1,0 +1,136 @@
+{
+ "data": {
+  "priced": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "proposedExchange": "Exchange/ Market",
+    "proposedSharePrice": "Price",
+    "sharesOffered": "Shares",
+    "pricedDate": "Date",
+    "dollarValueOfSharesOffered": "Offer Amount",
+    "dealStatus": "Actions"
+   },
+   "rows": [
+    {
+     "dealID": "1401430-119311",
+     "proposedTickerSymbol": "FBLLU",
+     "companyName": "Football Manager SPAC Inc.",
+     "proposedExchange": "NASDAQ Global",
+     "proposedSharePrice": "10.00",
+     "sharesOffered": "8,000,000",
+     "pricedDate": "12/04/2026",
+     "dollarValueOfSharesOffered": "$80,000,000",
+     "dealStatus": "Priced"
+    },
+    {
+     "dealID": "1409384-119879",
+     "proposedTickerSymbol": "RACV",
+     "companyName": "Research Alliance Corp V",
+     "proposedExchange": "NASDAQ Capital",
+     "proposedSharePrice": "10.00",
+     "sharesOffered": "6,200,000",
+     "pricedDate": "12/02/2026",
+     "dollarValueOfSharesOffered": "$62,000,000",
+     "dealStatus": "Priced"
+    }
+   ]
+  },
+  "upcoming": {
+   "upcomingTable": {
+    "asOf": null,
+    "headers": {
+     "proposedTickerSymbol": "Symbol",
+     "companyName": "Company Name",
+     "proposedExchange": "Exchange/ Market",
+     "proposedSharePrice": "Price",
+     "sharesOffered": "Shares",
+     "expectedPriceDate": "Expected IPO Date",
+     "dollarValueOfSharesOffered": "Offer Amount"
+    },
+    "rows": [
+     {
+      "dealID": "1409007-119836",
+      "proposedTickerSymbol": "KACQU",
+      "companyName": "Kartoon Studios Acquisition Corp",
+      "proposedExchange": "NYSE",
+      "proposedSharePrice": "10.00",
+      "sharesOffered": "11,500,000",
+      "expectedPriceDate": "12/16/2026",
+      "dollarValueOfSharesOffered": "$132,250,000"
+     }
+    ]
+   },
+   "lastUpdatedTime": "LAST UPDATED: 12/14/2026* - Source: EDGAR\u00ae Online"
+  },
+  "filed": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "filedDate": "Date Filed",
+    "dollarValueOfSharesOffered": "Offer Amount"
+   },
+   "rows": [
+    {
+     "dealID": "1413432-120192",
+     "proposedTickerSymbol": "JUDYU",
+     "companyName": "Judys Acquisition",
+     "filedDate": "12/09/2026",
+     "dollarValueOfSharesOffered": "$120,750,000"
+    },
+    {
+     "dealID": "1412515-120127",
+     "proposedTickerSymbol": "FFM",
+     "companyName": "Fairmount Biotech Opportunities Corp.",
+     "filedDate": "12/02/2026",
+     "dollarValueOfSharesOffered": "$75,000,000.00"
+    }
+   ]
+  },
+  "withdrawn": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "proposedExchange": "Exchange/ Market",
+    "sharesOffered": "Shares",
+    "filedDate": "Date Filed",
+    "dollarValueOfSharesOffered": "Offer Amount",
+    "withdrawDate": "Date Withdrawn"
+   },
+   "rows": [
+    {
+     "dealID": "1337429-117028",
+     "proposedTickerSymbol": null,
+     "companyName": "C&K Group Ltd",
+     "proposedExchange": null,
+     "sharesOffered": "3,750,000",
+     "filedDate": "2/13/2026",
+     "dollarValueOfSharesOffered": "$21,562,500",
+     "withdrawDate": "12/04/2026"
+    },
+    {
+     "dealID": "633909-39324",
+     "proposedTickerSymbol": null,
+     "companyName": "ASIA BROADBAND INC",
+     "proposedExchange": null,
+     "sharesOffered": "6,332,667",
+     "filedDate": "5/05/2004",
+     "dollarValueOfSharesOffered": "$3,166,334",
+     "withdrawDate": "12/04/2026"
+    }
+   ]
+  },
+  "month": 12,
+  "year": 2026,
+  "totalResults": 5
+ },
+ "message": null,
+ "status": {
+  "rCode": 200,
+  "bCodeMessage": null,
+  "developerMessage": null
+ }
+}

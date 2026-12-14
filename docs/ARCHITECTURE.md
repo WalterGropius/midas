@@ -243,3 +243,29 @@ apps/web/                   static Next.js UI
 modal/                      intel service (TimesFM + Laya), engine host
 seeds/                      example seed folder
 ```
+
+## Beyond news: structural scanners, equities, and the results report
+
+Three things run beside the news pipeline, all as ordinary `agent_task` work:
+
+- **`structural`** (`intel/structural.ts`, every 30 min) pages the busiest
+  2,000 Polymarket markets and writes two kinds of `opportunity` row: an
+  estimate of liquidity-reward income for a modelled two-sided quote, and
+  carry candidates (95–99¢ favourites near resolution). Paper sessions whose
+  strategy is `carry` buy the best candidates through the normal trade plane —
+  fresh book, session lock, one position per event, ≤1% of bankroll each.
+  Reward rows are estimates only; nothing quotes for rewards yet.
+- **`equity-links` / `equity-scan` / `equity-score`** (`equities/`) read SEC
+  10-K filings for supplier → customer links, turn a customer's move into a
+  lagged signal on its supplier, screen recent IPOs by fixed rules, and score
+  every recorded signal once against realized prices net of costs. Shadow
+  only; optional orders go to a broker's paper account.
+- **`npm run report`** prints the record per strategy: realized PnL net of
+  fees, open positions at mark, why the live gate is or is not open, and the
+  equity signals' realized score. It is the single place to answer "does any
+  of this work yet".
+
+Schema note: this adds tables (`opportunity`, `equity_link`, `equity_signal`)
+and columns (`session.dayKey`, `position.mode`, market reward fields, order
+plan fields), so an existing database must be republished with
+`--delete-data=always`.

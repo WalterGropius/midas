@@ -2,6 +2,7 @@
 // dedupe keys, so any number of leaders can run without double-scheduling.
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
+import { equitiesEnabled } from '../equities/run';
 import { task, type TaskInput } from './types';
 
 function bucket(minutes: number): number {
@@ -19,6 +20,15 @@ export async function schedule(ctx: EngineCtx) {
   const trading = [...ctx.conn.db.session.iter()].some(s => s.status === 'running');
   if (watched > 0 || (trading && config.arb.universe > 0)) {
     tasks.push(task('arb', `arb:${bucket(Math.max(1, config.arb.everyMin))}`, {}, { priority: 20, maxAttempts: 1 }));
+  }
+  if (config.structural.pages > 0) {
+    tasks.push(task('structural', `structural:${bucket(Math.max(5, config.structural.everyMin))}`, {}, { priority: 4, maxAttempts: 1 }));
+  }
+  // equities move once a day: read filings daily, scan and score a few times so a late close is caught
+  if (equitiesEnabled()) {
+    tasks.push(task('equity-links', `equity-links:${bucket(24 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
+    tasks.push(task('equity-scan', `equity-scan:${bucket(6 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
+    tasks.push(task('equity-score', `equity-score:${bucket(12 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
   }
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));

@@ -18,7 +18,11 @@ function num(name: string, dflt: number): number {
 function bool(name: string, dflt: boolean): boolean {
   const v = process.env[name];
   if (v === undefined || v === '') return dflt;
-  return ['1', 'true', 'yes', 'on'].includes(v.toLowerCase());
+  const s = v.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(s)) return true;
+  if (['0', 'false', 'no', 'off'].includes(s)) return false;
+  // a typo must not quietly switch a safety flag off
+  throw new Error(`env ${name} must be true or false, got "${v}"`);
 }
 
 function list(name: string, dflt: string[]): string[] {
@@ -137,6 +141,41 @@ export const config = {
 
   // Structural arbitrage (intel/arb.ts → trade/basket.ts). Paper sessions
   // execute baskets; live sessions are alerted (multi-leg live fills are manual).
+  // Scanners for income that does not depend on news (intel/structural.ts).
+  structural: {
+    everyMin: num('MIDAS_STRUCTURAL_EVERY_MIN', 30),
+    // pages of 100 markets, busiest first (0 = off)
+    pages: num('MIDAS_STRUCTURAL_PAGES', 20),
+    rewardTop: num('MIDAS_REWARD_TOP', 10),
+    // cash per side the reward estimate assumes
+    rewardBudgetUsd: num('MIDAS_REWARD_BUDGET_USD', 250),
+    carryTop: num('MIDAS_CARRY_TOP', 25),
+    carryBuysPerScan: num('MIDAS_CARRY_BUYS_PER_SCAN', 3),
+    // how much more often than its price a 95–99¢ favourite is assumed to win
+    carryEdge: num('MIDAS_CARRY_EDGE', 0.005),
+  },
+
+  // Equities research plane (equities/run.ts): supplier → customer links from
+  // SEC filings, a rules-based IPO playbook, every signal recorded before the
+  // fact and scored against realized prices. Orders go to the broker's PAPER
+  // endpoint only, and only when asked for.
+  equities: {
+    // suppliers whose filings are read for customer links (empty = plane off)
+    suppliers: list('MIDAS_EQUITY_SUPPLIERS', []),
+    // SEC fair-access policy wants a contact in the User-Agent, e.g. "my-app me@example.com"
+    secUserAgent: str('MIDAS_SEC_USER_AGENT'),
+    ipo: bool('MIDAS_EQUITY_IPO', true),
+    benchmark: str('MIDAS_EQUITY_BENCHMARK', 'SPY'),
+    horizonDays: num('MIDAS_EQUITY_HORIZON_DAYS', 21),
+    // notional account the shadow signals are sized against
+    equityUsd: num('MIDAS_EQUITY_ACCOUNT_USD', 10_000),
+    alpacaKeyId: str('ALPACA_API_KEY_ID'),
+    alpacaSecretKey: str('ALPACA_API_SECRET_KEY'),
+    alpacaDataUrl: str('MIDAS_ALPACA_DATA_URL', 'https://data.alpaca.markets'),
+    // send each candidate to the Alpaca paper account as well as recording it
+    paperOrders: bool('MIDAS_EQUITY_PAPER_ORDERS', false),
+  },
+
   arb: {
     execute: bool('MIDAS_ARB_EXECUTE', true),
     everyMin: num('MIDAS_ARB_EVERY_MIN', 2),

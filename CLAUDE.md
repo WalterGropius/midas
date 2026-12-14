@@ -98,6 +98,16 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 - WebSocket keepalive: send text `PING` every 10 s; first book arrives as an array.
 - Taker fee = `shares × feeRate × p × (1 − p)` (per-market `feeSchedule.rate`);
   makers pay 0.
+- Verified 2026-12: CLOB `/prices-history` is gone (410). Use
+  `data-api.polymarket.com/v2/prices-history?token_id=&start=&end=&bucket_seconds=`
+  (cursor-paged; `parsePriceHistory`). Gamma `/markets` serves at most 100 rows
+  a page whatever `limit` says.
+- Liquidity rewards: order score `((v − s)/v)² · size` inside the market's band
+  `v`, two-sided minimum with `c = 3` for mids in [0.10, 0.90], sampled each
+  minute (`packages/core/src/rewards.ts`). Gamma's band is in cents. Maker
+  rebates are 0% below $200K 30-day volume — do not count them.
+- A 50/50 `outcomePrices` is a resolution only when `umaResolutionStatus` is
+  `resolved`; otherwise the market is just closed.
 
 ## Forecasting method (research-backed; see docs/RESEARCH.md)
 
@@ -126,6 +136,41 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   a verified unwind exist. Basket legs never count toward the readiness gate.
 - A single venue's YES ask + NO ask is always ≥ 1 on a unified book — do not
   build that check; cross-venue pairs need human-verified market matching.
+
+## Paper record and structural strategies
+
+- The readiness gate counts **one observation per market**
+  (`packages/core/src/readiness.ts`): the model must beat the market price
+  sampled at forecast time, with a cluster-bootstrap interval that excludes
+  zero, and paper PnL must stay positive with open positions marked. Position
+  `mode` is stamped by the reducer; only paper reaction/value trades count.
+- Live sessions never rest orders (no postOnly/GTC) until venue fills are
+  reconciled, and a SELL is never blocked by the entry gates — exits must
+  always be possible.
+- Paper resting orders fill from the trade tape with a queue position
+  (`makerfill.ts`), never from a touch of the quote.
+- Carry (`risk.strategy: 'carry'`, `intel/structural.ts`) is opt-in and
+  paper-only: favourites at 95–99¢, no sports, no disputed markets, one
+  position per event, 1% of bankroll at most per position, held to resolution.
+- The reward scanner writes income **estimates** to `opportunity`; they are
+  never a result. A measured replay of naive reward quoting netted ≈ 0 after
+  adverse fills, so no quoting strategy trades until a shadow book says otherwise.
+- Reflex coaching and agent evolution accept a change only when it wins on
+  held-out, ground-truth cases at 95% confidence. `news.relevance` and
+  `news.urgency` are selection-biased and never calibrated from outcomes.
+
+## Equities (shadow only)
+
+- `apps/engine/src/equities`: supplier → customer links from SEC 10-K
+  customer-concentration text, a rules-based IPO screen from the Nasdaq
+  calendar, daily bars from Alpaca's data API. Pure math in
+  `packages/core/src/equity.ts`.
+- Signals are recorded in `equity_signal` and scored once against realized
+  prices net of costs and a benchmark. Orders go to Alpaca's **paper**
+  endpoint only, behind `MIDAS_EQUITY_PAPER_ORDERS`; the client refuses any
+  other base URL. There is no live equity path.
+- SEC requires a contact in the User-Agent: it comes from
+  `MIDAS_SEC_USER_AGENT`, never from code.
 
 ## Workflow
 

@@ -12,7 +12,11 @@ import spacetimedb, {
   CalibrationSampleInput,
   CalibratorInput,
   DecisionInput,
+  EquityLinkInput,
   EquityPointInput,
+  EquityScoreInput,
+  EquitySignalInput,
+  OpportunityInput,
   IntelConfig,
   LlmUsageInput,
   MarketInput,
@@ -114,7 +118,8 @@ function slugify(s: string): string {
 }
 
 function sanitizeRisk(r: Infer<typeof RiskConfig>): Infer<typeof RiskConfig> {
-  const strategy = ['reaction', 'value', 'arb', 'both'].includes(r.strategy) ? r.strategy : 'both';
+  // 'both' means the two signal strategies plus arbitrage, as it always has; carry is opt-in by name
+  const strategy = ['reaction', 'value', 'arb', 'carry', 'both'].includes(r.strategy) ? r.strategy : 'both';
   return {
     kellyFraction: clamp(r.kellyFraction, 0, 1),
     maxPositionPct: clamp(r.maxPositionPct, 0, 1),
@@ -1276,6 +1281,64 @@ export const upsertCalibrator = spacetimedb.reducer({ cal: CalibratorInput }, (c
   const row = { ...cal, updatedAt: ctx.timestamp };
   if (ctx.db.calibrator.component.find(cal.component)) ctx.db.calibrator.component.update(row);
   else ctx.db.calibrator.insert(row);
+});
+
+// ───────────────────────────── structural opportunities & equities ─────────────────────────────
+
+/** Replace the scanner's list for each kind present in the batch. */
+export const replaceOpportunities = spacetimedb.reducer({ kinds: t.array(t.string()), items: t.array(OpportunityInput) }, (ctx, { kinds, items }) => {
+  requireEngine(ctx);
+  for (const kind of kinds) for (const row of [...ctx.db.opportunity.kind.filter(kind)]) ctx.db.opportunity.key.delete(row.key);
+  for (const o of items.slice(0, 500)) {
+    const key = `${o.kind}:${o.conditionId}`;
+    if (ctx.db.opportunity.key.find(key)) continue;
+    ctx.db.opportunity.insert({
+      ...o,
+      key,
+      title: o.title.slice(0, 300),
+      reasons: o.reasons.slice(0, 12).map(r => r.slice(0, 300)),
+      detail: o.detail.slice(0, 4000),
+      updatedAt: ctx.timestamp,
+    });
+  }
+});
+
+export const upsertEquityLinks = spacetimedb.reducer({ links: t.array(EquityLinkInput) }, (ctx, { links }) => {
+  requireEngine(ctx);
+  for (const l of links.slice(0, 2000)) {
+    const key = `${l.supplier}|${l.customer || l.customerName}|${l.source}`;
+    if (ctx.db.equityLink.key.find(key)) continue;
+    ctx.db.equityLink.insert({ ...l, key, evidence: l.evidence.slice(0, 1000), createdAt: ctx.timestamp });
+  }
+});
+
+/** Signals are written once, before the fact; a ref that exists is left alone. */
+export const insertEquitySignals = spacetimedb.reducer({ signals: t.array(EquitySignalInput) }, (ctx, { signals }) => {
+  requireEngine(ctx);
+  for (const s of signals.slice(0, 500)) {
+    if (ctx.db.equitySignal.ref.find(s.ref)) continue;
+    ctx.db.equitySignal.insert({
+      id: 0n,
+      ...s,
+      reasons: s.reasons.slice(0, 12).map(r => r.slice(0, 300)),
+      createdAt: ctx.timestamp,
+      entryPrice: undefined,
+      realizedReturn: undefined,
+      excessReturn: undefined,
+      scoredAt: undefined,
+    });
+  }
+});
+
+export const scoreEquitySignals = spacetimedb.reducer({ scores: t.array(EquityScoreInput) }, (ctx, { scores }) => {
+  requireEngine(ctx);
+  for (const sc of scores) {
+    const row = ctx.db.equitySignal.ref.find(sc.ref);
+    // scored once: a later price revision must not rewrite the record
+    if (!row || row.scoredAt !== undefined) continue;
+    if (!Number.isFinite(sc.entryPrice) || !Number.isFinite(sc.realizedReturn)) continue;
+    ctx.db.equitySignal.id.update({ ...row, entryPrice: sc.entryPrice, realizedReturn: sc.realizedReturn, excessReturn: sc.excessReturn, scoredAt: ctx.timestamp });
+  }
 });
 
 // ───────────────────────────── System-1 reflexes ─────────────────────────────
