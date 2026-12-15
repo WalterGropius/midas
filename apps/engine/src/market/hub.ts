@@ -23,6 +23,20 @@ interface Live {
   tsMs: number;
 }
 
+/** A trade on the YES token: the tape paper maker fills are replayed from. */
+export interface Print {
+  conditionId: string;
+  /** YES price */
+  price: number;
+  size: number;
+  /** what the taker did with YES */
+  takerSide: 'BUY' | 'SELL';
+  tsMs: number;
+}
+
+/** A quote older than this is not evidence of where the market is. */
+export const QUOTE_MAX_AGE_MS = 5 * 60_000;
+
 interface OpenBar {
   minute: number;
   open: number;
@@ -58,6 +72,9 @@ export function toMarketInput(m: VenueMarket) {
     lastPrice: Number.isFinite(m.lastPrice) ? m.lastPrice : 0.5,
     volumeDay: m.volumeDay,
     liquidity: m.liquidity,
+    rewardsMinSize: m.rewardsMinSize ?? 0,
+    rewardsMaxSpread: m.rewardsMaxSpread ?? 0,
+    rewardsDailyRate: m.rewardsDailyRate ?? 0,
   };
 }
 
@@ -87,6 +104,9 @@ export function rowToVenueMarket(r: Market): VenueMarket {
     volumeDay: r.volumeDay,
     liquidity: r.liquidity,
     resolvedYes: r.outcomeYes,
+    rewardsMinSize: r.rewardsMinSize,
+    rewardsMaxSpread: r.rewardsMaxSpread,
+    rewardsDailyRate: r.rewardsDailyRate,
   };
 }
 
@@ -104,7 +124,13 @@ export class MarketHub {
   constructor(private conn: Conn) {
     this.stream = new PolymarketStream(
       top => this.onTop(top),
-      winningToken => log.info('resolution event', { token: winningToken.slice(0, 12) })
+      winningToken => log.info('resolution event', { token: winningToken.slice(0, 12) }),
+      t => {
+        const conditionId = this.tokenToCondition.get(t.tokenId);
+        if (!conditionId) return;
+        this.prints.push({ conditionId, price: t.price, size: t.size, takerSide: t.side, tsMs: t.tsMs });
+        if (this.prints.length > 5000) this.prints.splice(0, this.prints.length - 5000);
+      }
     );
     conn.db.priceBar.onInsert((_ctx, row) => {
       if (!this.barCache) return;
@@ -121,6 +147,19 @@ export class MarketHub {
       const i = list.findIndex(b => b.tsMs === t);
       if (i >= 0) list.splice(i, 1);
     });
+  }
+
+  private prints: Print[] = [];
+
+  /** Hand over the trade prints seen since the last call. */
+  drainPrints(): Print[] {
+    return this.prints.splice(0, this.prints.length);
+  }
+
+  /** Is the last quote for this market recent enough to act on? */
+  fresh(conditionId: string, nowMs = Date.now()): boolean {
+    const l = this.price(conditionId);
+    return l !== undefined && nowMs - l.tsMs <= QUOTE_MAX_AGE_MS;
   }
 
   watched(): Set<string> {
@@ -149,12 +188,14 @@ export class MarketHub {
       return;
     }
     const fetched: VenueMarket[] = [];
+    let streamedOk = true;
     for (const v of VENUES) {
       const mine = ids.filter(id => v.owns(id));
       if (mine.length === 0) continue;
       try {
         fetched.push(...(await v.getMarkets(mine)));
       } catch (err) {
+        if (mine.some(id => id.startsWith('0x'))) streamedOk = false;
         log.warn('market refresh failed', { venue: v.id, err: String(err) });
       }
     }
@@ -169,8 +210,9 @@ export class MarketHub {
         this.live.set(m.conditionId, { bid: m.bestBid, ask: m.bestAsk, mid: (m.bestBid + m.bestAsk) / 2, tsMs: Date.now() });
       }
     }
-    const pmTokens = fetched.filter(m => m.conditionId.startsWith('0x') && m.active).map(m => m.yesTokenId);
-    this.stream.setTokens(pmTokens);
+    // A failed fetch says nothing about which tokens to watch: keep the stream as it is.
+    if (streamedOk) this.stream.setTokens(fetched.filter(m => m.conditionId.startsWith('0x') && m.active).map(m => m.yesTokenId));
+    this.stream.reconnectIfSilent(90_000);
     for (const m of fetched) if (!this.backfilled.has(m.conditionId)) await this.backfill(m);
   }
 
@@ -202,9 +244,10 @@ export class MarketHub {
   private onTop(top: TopOfBook) {
     const cid = this.tokenToCondition.get(top.tokenId);
     if (!cid) return;
-    const spread = top.bestAsk - top.bestBid;
-    const mid = spread <= 0.1 || top.lastTrade === undefined ? (top.bestAsk + top.bestBid) / 2 : top.lastTrade;
-    this.observe(cid, { mid, bid: top.bestBid, ask: top.bestAsk, tsMs: top.tsMs });
+    // A one-sided book has no mid. The last two-sided quote stays, and ages,
+    // rather than a made-up bid of 0 or ask of 1 marking positions and firing stops.
+    if (!Number.isFinite(top.bestBid) || !Number.isFinite(top.bestAsk)) return;
+    this.observe(cid, { mid: (top.bestAsk + top.bestBid) / 2, bid: top.bestBid, ask: top.bestAsk, tsMs: top.tsMs });
   }
 
   observe(conditionId: string, l: Live) {
@@ -238,6 +281,8 @@ export class MarketHub {
     for (const cid of this.watched()) {
       const l = this.live.get(cid);
       if (!l || this.bars.has(cid) || this.pendingBars.some(p => p.conditionId === cid)) continue;
+      // a quote that has gone quiet is not a price: leave a gap rather than draw a flat line
+      if (Date.now() - l.tsMs > QUOTE_MAX_AGE_MS) continue;
       this.pendingBars.push({ conditionId: cid, bar: { minute: nowMin - 1, open: l.mid, high: l.mid, low: l.mid, close: l.mid, bid: l.bid, ask: l.ask } });
     }
     if (this.pendingBars.length === 0) return;

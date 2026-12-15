@@ -1,0 +1,150 @@
+{
+ "data": {
+  "priced": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "proposedExchange": "Exchange/ Market",
+    "proposedSharePrice": "Price",
+    "sharesOffered": "Shares",
+    "pricedDate": "Date",
+    "dollarValueOfSharesOffered": "Offer Amount",
+    "dealStatus": "Actions"
+   },
+   "rows": [
+    {
+     "dealID": "1407642-119728",
+     "proposedTickerSymbol": "ANT",
+     "companyName": "Anthropic, PBC",
+     "proposedExchange": "NASDAQ Global Select",
+     "proposedSharePrice": "83.00",
+     "sharesOffered": "980,000,000",
+     "pricedDate": "11/19/2026",
+     "dollarValueOfSharesOffered": "$81,340,000,000",
+     "dealStatus": "Priced"
+    },
+    {
+     "dealID": "1407588-119709",
+     "proposedTickerSymbol": "WWB",
+     "companyName": "WINDWARD BIO GROUP AG",
+     "proposedExchange": "NASDAQ Global",
+     "proposedSharePrice": "17.00",
+     "sharesOffered": "10,294,117",
+     "pricedDate": "11/13/2026",
+     "dollarValueOfSharesOffered": "$174,999,989",
+     "dealStatus": "Priced"
+    },
+    {
+     "dealID": "1212697-115511",
+     "proposedTickerSymbol": "MDRN",
+     "companyName": "Modern Mining Technology Corp.",
+     "proposedExchange": "NYSE MKT",
+     "proposedSharePrice": "4.25",
+     "sharesOffered": "9,411,764",
+     "pricedDate": "11/13/2026",
+     "dollarValueOfSharesOffered": "$39,999,997",
+     "dealStatus": "Priced"
+    }
+   ]
+  },
+  "upcoming": {
+   "upcomingTable": {
+    "asOf": null,
+    "headers": null,
+    "rows": null
+   },
+   "lastUpdatedTime": "LAST UPDATED: 12/14/2026* - Source: EDGAR\u00ae Online"
+  },
+  "filed": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "filedDate": "Date Filed",
+    "dollarValueOfSharesOffered": "Offer Amount"
+   },
+   "rows": [
+    {
+     "dealID": "1411968-120096",
+     "proposedTickerSymbol": "SSECU",
+     "companyName": "Spirit SPAC Europa Acquisition Corp",
+     "filedDate": "11/27/2026",
+     "dollarValueOfSharesOffered": "$172,500,000"
+    },
+    {
+     "dealID": "1188701-120086",
+     "proposedTickerSymbol": null,
+     "companyName": "Indrocorp Technologies Inc.",
+     "filedDate": "11/25/2026",
+     "dollarValueOfSharesOffered": "$17,500,000"
+    },
+    {
+     "dealID": "1411864-120081",
+     "proposedTickerSymbol": "CSTS",
+     "companyName": "CSTS Enterprises Inc.",
+     "filedDate": "11/25/2026",
+     "dollarValueOfSharesOffered": "$46,000,000"
+    }
+   ]
+  },
+  "withdrawn": {
+   "asOf": null,
+   "headers": {
+    "proposedTickerSymbol": "Symbol",
+    "companyName": "Company Name",
+    "proposedExchange": "Exchange/ Market",
+    "sharesOffered": "Shares",
+    "filedDate": "Date Filed",
+    "dollarValueOfSharesOffered": "Offer Amount",
+    "withdrawDate": "Date Withdrawn"
+   },
+   "rows": [
+    {
+     "dealID": "1289303-109415",
+     "proposedTickerSymbol": null,
+     "companyName": "Suke Ltd",
+     "proposedExchange": null,
+     "sharesOffered": "3,750,000",
+     "filedDate": "3/12/2024",
+     "dollarValueOfSharesOffered": "$17,250,000",
+     "withdrawDate": "11/30/2026"
+    },
+    {
+     "dealID": "1368597-117072",
+     "proposedTickerSymbol": null,
+     "companyName": "Dynamix Corp IV",
+     "proposedExchange": null,
+     "sharesOffered": "17,500,000",
+     "filedDate": "2/17/2026",
+     "dollarValueOfSharesOffered": "$201,250,000",
+     "withdrawDate": "11/30/2026"
+    },
+    {
+     "dealID": "1316524-115397",
+     "proposedTickerSymbol": null,
+     "companyName": "Exxel Pharma, INC.",
+     "proposedExchange": null,
+     "sharesOffered": "3,000,000",
+     "filedDate": "9/19/2025",
+     "dollarValueOfSharesOffered": "$15,000,000.00",
+     "withdrawDate": "11/27/2026"
+    }
+   ]
+  },
+  "month": 11,
+  "year": 2026,
+  "totalResults": 11
+ },
+ "message": null,
+ "status": {
+  "rCode": 200,
+  "bCodeMessage": [
+   {
+    "code": 1002,
+    "errorMessage": "Upcoming:No record found."
+   }
+  ],
+  "developerMessage": null
+ }
+}

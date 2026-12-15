@@ -36,5 +36,8 @@ export default __t.row({
   lastPrice: __t.f64().name("last_price"),
   volumeDay: __t.f64().name("volume_day"),
   liquidity: __t.f64(),
+  rewardsMinSize: __t.f64().name("rewards_min_size"),
+  rewardsMaxSpread: __t.f64().name("rewards_max_spread"),
+  rewardsDailyRate: __t.f64().name("rewards_daily_rate"),
   updatedAt: __t.timestamp().name("updated_at"),
 });

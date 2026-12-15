@@ -5,19 +5,23 @@ import { circuitBreaker, type RiskLimits } from '@midas/core';
 import type { Position, Session } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
-import { msFromTs, ref, utcDay } from '../util/time';
+import { msFromTs, ref } from '../util/time';
 import { book, execute, simulateRestingOrders } from './executor';
 
 const log = logger('portfolio');
 
 const lastEquityPoint = new Map<string, number>();
 const lastExitReflex = new Map<string, number>();
-let currentDay = utcDay();
 
-/** Liquidation value of one share of `outcome` (the bid you could sell into). */
+/**
+ * Liquidation value of one share of `outcome` (the bid you could sell into),
+ * or undefined when there is no recent two-sided quote: a stale or made-up
+ * price must not fire a stop, mark a position to zero or trip a breaker.
+ */
 function markFor(ctx: EngineCtx, p: Position): number | undefined {
+  if (!ctx.hub.fresh(p.conditionId)) return undefined;
   const px = ctx.hub.price(p.conditionId);
-  if (!px) return undefined;
+  if (!px || !Number.isFinite(px.bid) || !Number.isFinite(px.ask) || px.ask < px.bid) return undefined;
   return p.outcome === 'YES' ? px.bid : 1 - px.ask;
 }
 
@@ -53,7 +57,8 @@ async function settle(ctx: EngineCtx, s: Session, p: Position, outcomeYes: numbe
   if (!m) return;
   const payout = p.outcome === 'YES' ? outcomeYes : 1 - outcomeYes;
   await book(ctx, { session: s, market: m, outcome: p.outcome as 'YES' | 'NO', side: 'SELL' }, { filled: p.shares, avgPrice: payout, fee: 0 });
-  const pnl = p.shares * (payout - p.avgPrice);
+  // cost carries the entry fees
+  const pnl = p.shares * payout - p.costUsd;
   const msg = `SETTLED ${p.outcome} ${p.shares.toFixed(1)} @ ${payout} → ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} — ${m.question.slice(0, 80)}`;
   ctx.activity({ sessionId: s.id, level: 'info', kind: 'settle', message: msg });
   await ctx.alerts.send('trade', msg);
@@ -61,9 +66,6 @@ async function settle(ctx: EngineCtx, s: Session, p: Position, outcomeYes: numbe
 
 export async function markAll(ctx: EngineCtx) {
   await simulateRestingOrders(ctx);
-  const day = utcDay();
-  const newDay = day !== currentDay;
-  currentDay = day;
 
   for (const s0 of [...ctx.conn.db.session.iter()]) {
     if (s0.status === 'archived') continue;
@@ -82,11 +84,12 @@ export async function markAll(ctx: EngineCtx) {
         continue;
       }
       const mark = markFor(ctx, p);
-      if (mark === undefined) continue;
       const nowMs = Date.now();
-      if (p.targetPrice > 0 && mark >= p.targetPrice) await closePosition(ctx, s, p, `target ${p.targetPrice.toFixed(3)} hit`);
+      // the clock needs no quote; price triggers need a real one
+      if (p.timeStopMicros > 0n && nowMs * 1000 >= Number(p.timeStopMicros)) await closePosition(ctx, s, p, 'time stop');
+      else if (mark === undefined) continue;
+      else if (p.targetPrice > 0 && mark >= p.targetPrice) await closePosition(ctx, s, p, `target ${p.targetPrice.toFixed(3)} hit`);
       else if (p.stopPrice > 0 && mark <= p.stopPrice) await closePosition(ctx, s, p, `stop ${p.stopPrice.toFixed(3)} hit`);
-      else if (p.timeStopMicros > 0n && nowMs * 1000 >= Number(p.timeStopMicros)) await closePosition(ctx, s, p, 'time stop');
     }
 
     // 2. System-1 exit reflex over the remaining reaction positions (every 5 min each)
@@ -127,14 +130,16 @@ export async function markAll(ctx: EngineCtx) {
       exposure += p.shares * mark;
       marks.push({ positionId: p.id, markPrice: mark });
     }
-    await ctx.conn.reducers.markToMarket({ items: [{ sessionId: s.id, marks, resetDayStart: newDay }] });
+    // the reducer rolls the day-start baseline off the transaction clock
+    await ctx.conn.reducers.markToMarket({ items: [{ sessionId: s.id, marks }] });
     s = ctx.conn.db.session.id.find(s.id) ?? s;
     const equity = s.cashUsd + exposure;
     const peak = Math.max(s.peakEquityUsd, equity);
-    const dayStart = newDay ? equity : s.dayStartEquityUsd;
+    const dayStart = s.dayStartEquityUsd;
 
-    // 4. circuit breakers
-    if (s.status === 'running') {
+    // 4. circuit breakers — a paused session still holds positions, so the
+    // drawdown kill switch keeps watching it
+    if (s.status === 'running' || s.status === 'paused') {
       const breaker = circuitBreaker(
         {
           equityUsd: equity,
@@ -150,7 +155,7 @@ export async function markAll(ctx: EngineCtx) {
       if (breaker === 'drawdown') {
         await ctx.conn.reducers.setSessionStatus({ sessionId: s.id, status: 'killed', reason: `drawdown ${(100 * (1 - equity / peak)).toFixed(1)}% ≥ ${(100 * s.risk.maxDrawdownPct).toFixed(0)}%` });
         await ctx.alerts.send('risk', `KILL SWITCH: session "${s.name}" hit max drawdown; closing positions.`);
-      } else if (breaker === 'daily_loss') {
+      } else if (breaker === 'daily_loss' && s.status === 'running') {
         await ctx.conn.reducers.setSessionStatus({ sessionId: s.id, status: 'paused', reason: `daily loss limit ${(100 * s.risk.maxDailyLossPct).toFixed(0)}% reached` });
         await ctx.alerts.send('risk', `PAUSED: session "${s.name}" hit its daily loss limit.`);
       }

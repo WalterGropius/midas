@@ -75,8 +75,13 @@ export function blendWithMarket(pModel: number, pMarket: number, trust: number):
  */
 export function hedgeWeights(cumLosses: number[], eta = 2): number[] {
   if (cumLosses.length === 0) return [];
-  const min = Math.min(...cumLosses);
-  const raw = cumLosses.map(l => Math.exp(-eta * (l - min)));
+  // a loss that is not a number is the worst loss seen, never a poison for every weight
+  const finite = cumLosses.filter(Number.isFinite);
+  if (finite.length === 0) return cumLosses.map(() => 1 / cumLosses.length);
+  const worst = Math.max(...finite);
+  const losses = cumLosses.map(l => (Number.isFinite(l) ? l : worst));
+  const min = Math.min(...losses);
+  const raw = losses.map(l => Math.exp(-eta * (l - min)));
   const s = raw.reduce((a, b) => a + b, 0);
   return raw.map(r => r / s);
 }

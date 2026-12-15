@@ -28,6 +28,11 @@ export default __t.row({
   avgFillPrice: __t.f64().name("avg_fill_price"),
   feeUsd: __t.f64().name("fee_usd"),
   note: __t.string(),
+  strategy: __t.string(),
+  targetPrice: __t.f64().name("target_price"),
+  stopPrice: __t.f64().name("stop_price"),
+  timeStopMicros: __t.i64().name("time_stop_micros"),
+  queueAhead: __t.f64().name("queue_ahead"),
   createdAt: __t.timestamp().name("created_at"),
   updatedAt: __t.timestamp().name("updated_at"),
 });

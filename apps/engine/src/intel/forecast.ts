@@ -55,7 +55,8 @@ export const forecastPaths: Handler = async ctx => {
         method: 'POST',
         headers: { Authorization: `Bearer ${config.modal.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ series, horizon, quantiles: [0.1, 0.5, 0.9], space: 'logit' }),
-        timeoutMs: config.modal.timeoutMs,
+        // the GPU container sleeps between calls; this is a background task, so wait out a cold start
+        timeoutMs: Math.max(config.modal.timeoutMs, 120_000),
       });
       results = res.forecasts ?? [];
     } catch (err) {

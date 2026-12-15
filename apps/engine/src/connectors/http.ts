@@ -85,8 +85,10 @@ export function startHttp(getCtx: () => EngineCtx | undefined, getIngest: () => 
       }
       if (req.method === 'POST' && url.pathname === '/api/halt') {
         const b = await body(req);
-        await setHalt(ctx, Boolean(b.on), 'control API');
-        return send(res, 200, { ok: true, haltAll: Boolean(b.on) });
+        // lifting a halt must be said outright: a missing or malformed field changes nothing
+        if (typeof b.on !== 'boolean') return send(res, 400, { error: 'body must be {"on": true|false}' });
+        await setHalt(ctx, b.on, 'control API');
+        return send(res, 200, { ok: true, haltAll: b.on });
       }
       return send(res, 404, { error: 'not found' });
     } catch (err) {

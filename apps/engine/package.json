@@ -8,6 +8,7 @@
     "start": "node --env-file-if-exists=../../.env --import tsx src/index.ts",
     "dev": "node --env-file-if-exists=../../.env --watch --import tsx src/index.ts",
     "seed:import": "node --env-file-if-exists=../../.env --import tsx src/seed-import.ts",
+    "report": "node --env-file-if-exists=../../.env --import tsx src/report.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "token": "node --env-file-if-exists=../../.env --import tsx src/print-token.ts",

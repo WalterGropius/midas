@@ -73,7 +73,9 @@ export function maxStakeUsd(acct: AccountState, limits: RiskLimits): { usd: numb
     [gross, 'gross exposure'],
     [cash, 'cash'],
   ];
-  let best: [number, string] = [Infinity, 'none'];
+  // Fail closed: a limit that cannot be evaluated allows nothing.
+  for (const c of candidates) if (!Number.isFinite(c[0])) return { usd: 0, binding: `${c[1]} (not a number)` };
+  let best: [number, string] = candidates[0];
   for (const c of candidates) if (c[0] < best[0]) best = c;
   return { usd: Math.max(0, best[0]), binding: best[1] };
 }

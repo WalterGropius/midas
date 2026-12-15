@@ -1,11 +1,13 @@
 // Order execution and bookkeeping.
 //
 // Paper mode walks the real order book (fresh from the venue), pays the real
-// taker fee (shares × rate × p × (1 − p)) and simulates resting maker orders
-// that fill only when the market trades through them. Live mode sends the
-// same order to the venue and books the venue's fill report. Positions, cash
-// and PnL are kept in SpacetimeDB either way.
-import type { BookLevel } from '@midas/core';
+// taker fee (shares × rate × p × (1 − p)) and fills resting maker orders from
+// the public trade tape, behind the size that was queued ahead of them. Live
+// mode sends immediate orders to the venue and books the venue's fill report;
+// it places no resting orders, because a fill that arrives later would not be
+// seen by positions, cash or any limit until venue fills are reconciled.
+// Positions, cash and PnL are kept in SpacetimeDB either way.
+import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
 import type { Market, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -41,6 +43,8 @@ export interface OrderRequest {
   postOnly: boolean;
   decisionRef: string;
   levels: BookLevel[];
+  /** the outcome's own bids, so a resting BUY knows the queue it joins */
+  bids?: BookLevel[];
   plan?: ExitPlan;
   note: string;
 }
@@ -52,12 +56,19 @@ export function openPosition(ctx: EngineCtx, sessionId: bigint, conditionId: str
   return undefined;
 }
 
-/** Is live trading allowed for this session right now? Returns the blocking reason. */
-export function liveBlock(ctx: EngineCtx, s: Session): string | undefined {
-  if (!config.live.enabled) return 'MIDAS_LIVE_TRADING is off';
+/**
+ * Is live trading allowed for this session right now? Returns the blocking
+ * reason. The gates guard new risk: a SELL only ever reduces a position that
+ * already exists (execute caps it at the shares held), so it needs working
+ * credentials and nothing else. Revoking approval, a readiness flip or the
+ * env flag must stop buying — never strand a position without its stop.
+ */
+export function liveBlock(ctx: EngineCtx, s: Session, side: 'BUY' | 'SELL' = 'BUY'): string | undefined {
   if (!config.live.privateKey) return 'POLYMARKET_PRIVATE_KEY is not set';
   // proxy, safe and deposit wallets (signature types 1–3) trade from the funder address
   if (config.live.signatureType !== 0 && !config.live.funder) return `POLYMARKET_FUNDER is not set (required for signature type ${config.live.signatureType})`;
+  if (side === 'SELL') return undefined;
+  if (!config.live.enabled) return 'MIDAS_LIVE_TRADING is off';
   if (!s.liveApproved) return 'session not approved for live trading';
   if (s.bankrollUsd > config.live.maxSessionBankrollUsd) return `bankroll above MIDAS_LIVE_MAX_BANKROLL_USD (${config.live.maxSessionBankrollUsd})`;
   if (config.live.requireReadiness) {
@@ -135,13 +146,25 @@ async function liveFill(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> 
 }
 
 /** Place (or simulate) an order and update order, position and cash. */
-export async function execute(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> {
+export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillResult> {
+  let req = req0;
+  const rejected = (error: string): FillResult => ({ filled: 0, avgPrice: 0, fee: 0, status: 'rejected', externalId: '', error });
   const live = req.session.mode === 'live';
+  if (req.side === 'SELL') {
+    // reduce-only: never sell more than the position holds
+    const held = openPosition(ctx, req.session.id, req.market.conditionId, req.outcome)?.shares ?? 0;
+    if (!(held > 0)) return rejected('no position to sell');
+    if (req.size > held) req = { ...req, size: held };
+  }
   if (live) {
-    const block = liveBlock(ctx, req.session);
-    if (block) return { filled: 0, avgPrice: 0, fee: 0, status: 'rejected', externalId: '', error: block };
+    const block = liveBlock(ctx, req.session, req.side);
+    if (block) return rejected(block);
+    if (req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') {
+      return rejected('live resting orders are off until venue fills are reconciled');
+    }
   }
   const fill = live ? await liveFill(ctx, req) : paperFill(req);
+  const resting = fill.status === 'open';
   const orderRef = ref('ord');
   await ctx.conn.reducers.upsertOrders({
     orders: [
@@ -162,6 +185,11 @@ export async function execute(ctx: EngineCtx, req: OrderRequest): Promise<FillRe
         avgFillPrice: fill.avgPrice,
         feeUsd: fill.fee,
         note: (fill.error ? `${req.note} | ${fill.error}` : req.note).slice(0, 500),
+        strategy: resting ? (req.plan?.strategy ?? '') : '',
+        targetPrice: resting ? (req.plan?.targetPrice ?? 0) : 0,
+        stopPrice: resting ? (req.plan?.stopPrice ?? 0) : 0,
+        timeStopMicros: resting ? BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n : 0n,
+        queueAhead: resting && req.side === 'BUY' ? initialQueueAhead(req.bids ?? [], req.limitPrice) : 0,
       },
     ],
   });
@@ -192,28 +220,69 @@ export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | '
   });
 }
 
-/** Paper resting orders fill when the market trades through the limit. */
+/** How long a paper resting order works before it is pulled. */
+const RESTING_MAX_AGE_MIN = 360;
+
+/**
+ * Paper resting orders. A bid fills from the trade tape — a taker selling at
+ * its price, after the size queued ahead has traded — or outright when the
+ * opposite quote crosses it. Filling on the cross alone would record only the
+ * fills where the market ran through the order, and none of the ordinary ones.
+ */
 export async function simulateRestingOrders(ctx: EngineCtx) {
   const now = Date.now();
+  const tape = new Map<string, { price: number; size: number; takerSide: 'BUY' | 'SELL' }[]>();
+  for (const t of ctx.hub.drainPrints()) {
+    const list = tape.get(t.conditionId) ?? [];
+    list.push(t);
+    tape.set(t.conditionId, list);
+  }
   for (const o of [...ctx.conn.db.tradeOrder.iter()]) {
     if (o.status !== 'open' || o.mode !== 'paper') continue;
     const s = ctx.conn.db.session.id.find(o.sessionId);
     const m = ctx.hub.market(o.conditionId);
-    const px = ctx.hub.price(o.conditionId);
-    if (!s || !m || !px) continue;
+    if (!s || !m) continue;
+    const cancel = (why: string) => ctx.conn.reducers.upsertOrders({ orders: [{ ...o, status: 'cancelled', note: `${o.note} | ${why}`.slice(0, 500) }] });
     const ageMin = (now - Number(o.createdAt.microsSinceUnixEpoch / 1000n)) / 60_000;
-    // outcome-space best ask / best bid
-    const ask = o.outcome === 'YES' ? px.ask : 1 - px.bid;
-    const bid = o.outcome === 'YES' ? px.bid : 1 - px.ask;
-    const crossed = o.side === 'BUY' ? ask <= o.price : bid >= o.price;
-    if (crossed && s.status === 'running') {
-      await ctx.conn.reducers.upsertOrders({
-        orders: [{ ...o, status: 'filled', filledSize: o.size, avgFillPrice: o.price, feeUsd: 0 }],
-      });
-      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL' }, { filled: o.size, avgPrice: o.price, fee: 0 });
-      ctx.activity({ sessionId: s.id, level: 'info', kind: 'fill', message: `maker fill ${o.side} ${o.size.toFixed(1)} ${o.outcome} @ ${o.price.toFixed(3)} — ${m.question.slice(0, 80)}`, refId: o.ref });
-    } else if (ageMin > 360 || s.status !== 'running') {
-      await ctx.conn.reducers.upsertOrders({ orders: [{ ...o, status: 'cancelled', note: `${o.note} | expired` }] });
+    if (ageMin > RESTING_MAX_AGE_MIN || s.status !== 'running' || !m.active || m.resolved) {
+      await cancel(s.status !== 'running' ? `session ${s.status}` : 'expired');
+      continue;
     }
+    const remaining = o.size - o.filledSize;
+    let fill = 0;
+    let queueAhead = o.queueAhead;
+    if (o.side === 'BUY') {
+      for (const t of tape.get(o.conditionId) ?? []) {
+        // the tape is in YES terms: a YES buyer is the taker who sells NO at 1 − p
+        const print = o.outcome === 'YES' ? t : { price: 1 - t.price, size: t.size, takerSide: t.takerSide === 'BUY' ? ('SELL' as const) : ('BUY' as const) };
+        const r = fillRestingBuy({ price: o.price, remaining: remaining - fill, queueAhead }, print);
+        fill += r.fill;
+        queueAhead = r.queueAhead;
+      }
+    }
+    const px = ctx.hub.fresh(o.conditionId, now) ? ctx.hub.price(o.conditionId) : undefined;
+    if (px) {
+      const ask = o.outcome === 'YES' ? px.ask : 1 - px.bid;
+      const bid = o.outcome === 'YES' ? px.bid : 1 - px.ask;
+      if (o.side === 'BUY' ? ask <= o.price + 1e-9 : bid >= o.price - 1e-9) fill = remaining;
+    }
+    if (fill <= 1e-9) {
+      if (queueAhead !== o.queueAhead) await ctx.conn.reducers.upsertOrders({ orders: [{ ...o, queueAhead }] });
+      continue;
+    }
+    const plan = o.strategy ? { strategy: o.strategy, targetPrice: o.targetPrice, stopPrice: o.stopPrice, timeStopMs: Number(o.timeStopMicros / 1000n) } : undefined;
+    try {
+      // the reducer checks cash: an order the session can no longer pay for is pulled, not filled
+      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL', plan }, { filled: fill, avgPrice: o.price, fee: 0 });
+    } catch (err) {
+      await cancel(`fill refused: ${String(err).slice(0, 120)}`);
+      continue;
+    }
+    const filledSize = o.filledSize + fill;
+    const done = o.size - filledSize <= 1e-6;
+    await ctx.conn.reducers.upsertOrders({
+      orders: [{ ...o, status: done ? 'filled' : 'open', filledSize, avgFillPrice: o.price, feeUsd: 0, queueAhead }],
+    });
+    ctx.activity({ sessionId: s.id, level: 'info', kind: 'fill', message: `maker fill ${o.side} ${fill.toFixed(1)} ${o.outcome} @ ${o.price.toFixed(3)} — ${m.question.slice(0, 80)}`, refId: o.ref });
   }
 }

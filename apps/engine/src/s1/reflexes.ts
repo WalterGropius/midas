@@ -17,6 +17,8 @@ import { decide } from './systemone';
 
 const log = logger('reflex');
 
+const SELECTION_BIASED = new Set(['news.relevance', 'news.urgency']);
+
 export interface ReflexFiring extends ReflexVerdict {
   key: string;
   answer: S1Answer;
@@ -93,6 +95,11 @@ export class ReflexEngine {
   }
 
   calibratorFor(key: string) {
+    // These gates are only ever labelled on the pairs they let through (a
+    // rejected headline produces no signal to score), against a rare outcome.
+    // A calibrator fitted on that sample learns "almost never fire" and can
+    // shut the news pipeline off, so their raw answers are used as they are.
+    if (SELECTION_BIASED.has(key)) return undefined;
     const c = this.conn.db.calibrator.component.find(`reflex:${key}`);
     return c && c.n >= 30 ? { a: c.a, b: c.b } : undefined;
   }

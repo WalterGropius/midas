@@ -30,6 +30,10 @@ export interface VenueMarket {
   liquidity: number;
   /** 1 / 0 (or fractional) once resolved */
   resolvedYes?: number;
+  /** liquidity-reward programme: min order size (shares), max spread from mid (price units), pool (USD/day) */
+  rewardsMinSize?: number;
+  rewardsMaxSpread?: number;
+  rewardsDailyRate?: number;
 }
 
 export interface Book {

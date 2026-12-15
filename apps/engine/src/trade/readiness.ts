@@ -1,85 +1,56 @@
 // Live-trading readiness: the research-backed gate between paper and money.
 // Real orders stay refused until the paper track record shows the system
 // beats the market price on resolved questions, is calibrated, and made money
-// after fees with a bootstrap interval above zero.
-import { expectedCalibrationError, meanBrier, mulberry32 } from '@midas/core';
+// after fees with a bootstrap interval above zero. The statistics (one
+// observation per market, whole-market resampling) live in @midas/core.
+import { DEFAULT_READINESS_RULES, evaluateReadiness, type ForecastObs, type ReadinessReport, type TradeObs } from '@midas/core';
 import type { Conn } from '../stdb';
 import { ARB } from './account';
 
-export interface Readiness {
-  ready: boolean;
-  resolved: number;
-  brierModel: number;
-  brierMarket: number;
-  ece: number;
-  tradeCount: number;
-  meanPnl: number;
-  pnlLow: number;
-  reasons: string[];
-}
+export type Readiness = ReadinessReport;
 
-export const READINESS_RULES = { minResolved: 300, maxEce: 0.05, minTrades: 50 };
+export const READINESS_RULES = DEFAULT_READINESS_RULES;
+
+/** The probability the system trades on, and the market price when it was produced. */
+export const READINESS_MODEL = 'fair:resolution';
+export const READINESS_MARKET = 'market:resolution';
+
+/** Strategies whose trades say whether the forecasts are good. */
+const FORECAST_STRATEGIES = new Set(['reaction', 'value']);
 
 let cache: { at: number; r: Readiness } | undefined;
+
+/** refId is `<signalRef>|<conditionId>` */
+const marketOf = (refId: string) => refId.slice(refId.indexOf('|') + 1);
 
 export function readiness(conn: Conn): Readiness {
   if (cache && Date.now() - cache.at < 5 * 60_000) return cache.r;
   const byRef = new Map<string, { model?: number; market?: number; y?: number }>();
   for (const s of conn.db.calibrationSample.iter()) {
     if (s.outcome === undefined) continue;
-    if (s.component !== 'consensus:resolution' && s.component !== 'market:resolution') continue;
+    if (s.component !== READINESS_MODEL && s.component !== READINESS_MARKET) continue;
     const e = byRef.get(s.refId) ?? {};
-    if (s.component === 'consensus:resolution') e.model = s.prob;
+    if (s.component === READINESS_MODEL) e.model = s.prob;
     else e.market = s.prob;
     e.y = s.outcome;
     byRef.set(s.refId, e);
   }
-  const paired = [...byRef.values()].filter(e => e.model !== undefined && e.market !== undefined && e.y !== undefined) as {
-    model: number;
-    market: number;
-    y: number;
-  }[];
-  const brierModel = meanBrier(paired.map(e => ({ p: e.model, y: e.y })));
-  const brierMarket = meanBrier(paired.map(e => ({ p: e.market, y: e.y })));
-  const ece = expectedCalibrationError(paired.map(e => ({ p: e.model, y: e.y })));
+  const forecasts: ForecastObs[] = [];
+  for (const [refId, e] of byRef) {
+    if (e.model === undefined || e.market === undefined || e.y === undefined) continue;
+    forecasts.push({ market: marketOf(refId), model: e.model, benchmark: e.market, y: e.y });
+  }
 
-  // per-trade realized PnL on paper sessions (closed positions). Basket legs
-  // are left out: one leg of a hedge wins and the rest lose by construction,
-  // and arbitrage profit says nothing about whether the forecasts are good.
-  const pnls: number[] = [];
+  // Paper positions opened by the forecast strategies. Basket legs, market
+  // making and carry are left out: their profit says nothing about whether
+  // the forecasts are good. Open positions count at their mark, so a record
+  // cannot pass by closing winners and holding losers.
+  const trades: TradeObs[] = [];
   for (const p of conn.db.position.iter()) {
-    if (!p.closed || p.strategy === ARB) continue;
-    const s = conn.db.session.id.find(p.sessionId);
-    if (s?.mode === 'paper') pnls.push(p.realizedPnlUsd);
+    if (p.mode !== 'paper' || p.strategy === ARB || !FORECAST_STRATEGIES.has(p.strategy)) continue;
+    trades.push({ market: p.conditionId, pnlUsd: p.closed ? p.realizedPnlUsd : p.realizedPnlUsd + (p.shares * p.markPrice - p.costUsd), closed: p.closed });
   }
-  const meanPnl = pnls.length ? pnls.reduce((a, b) => a + b, 0) / pnls.length : 0;
-  const rng = mulberry32(42);
-  const boots: number[] = [];
-  for (let b = 0; b < 500 && pnls.length > 0; b++) {
-    let s = 0;
-    for (let i = 0; i < pnls.length; i++) s += pnls[Math.floor(rng() * pnls.length)];
-    boots.push(s / pnls.length);
-  }
-  boots.sort((a, b) => a - b);
-  const pnlLow = boots.length ? boots[Math.floor(0.05 * boots.length)] : 0;
-
-  const reasons: string[] = [];
-  if (paired.length < READINESS_RULES.minResolved) reasons.push(`${paired.length}/${READINESS_RULES.minResolved} resolved forecasts`);
-  if (!(brierModel < brierMarket)) reasons.push(`Brier ${brierModel.toFixed(4)} does not beat market ${brierMarket.toFixed(4)}`);
-  if (ece > READINESS_RULES.maxEce) reasons.push(`ECE ${ece.toFixed(3)} > ${READINESS_RULES.maxEce}`);
-  if (pnls.length < READINESS_RULES.minTrades) reasons.push(`${pnls.length}/${READINESS_RULES.minTrades} closed paper trades`);
-  if (!(pnlLow > 0)) reasons.push('paper PnL 95% interval includes zero');
-  const r: Readiness = {
-    ready: reasons.length === 0,
-    resolved: paired.length,
-    brierModel,
-    brierMarket,
-    ece,
-    tradeCount: pnls.length,
-    meanPnl,
-    pnlLow,
-    reasons,
-  };
+  const r = evaluateReadiness(forecasts, trades, READINESS_RULES);
   cache = { at: Date.now(), r };
   return r;
 }

@@ -98,6 +98,17 @@ export interface Utility {
  * samples. This is the numeric half of the coach; the LLM half rewrites the
  * question itself.
  */
+/** Realized utility of firing at `threshold` on resolved samples. */
+export function thresholdUtility(samples: { p: number; y: number }[], u: Utility, threshold: number): number {
+  return samples.reduce((s, { p, y }) => {
+    const fire = p >= threshold;
+    if (fire && y >= 0.5) return s + u.tp;
+    if (fire) return s + u.fp;
+    if (y >= 0.5) return s + u.fn;
+    return s + u.tn;
+  }, 0);
+}
+
 export function tuneThreshold(
   samples: { p: number; y: number }[],
   u: Utility,

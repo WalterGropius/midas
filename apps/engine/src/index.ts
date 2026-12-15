@@ -14,6 +14,8 @@ import { startTelegram } from './connectors/telegram';
 import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
+import { scanStructural } from './intel/structural';
+import { equityLinks, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
@@ -48,6 +50,10 @@ const HANDLERS: Record<string, Handler> = {
   reflect,
   calibrate: calibrateAll,
   forecast: forecastPaths,
+  structural: scanStructural,
+  'equity-links': equityLinks,
+  'equity-scan': equityScan,
+  'equity-score': equityScore,
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,

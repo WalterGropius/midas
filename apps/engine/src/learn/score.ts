@@ -158,7 +158,15 @@ async function flushAgentUpdates(ctx: EngineCtx, updates: Map<bigint, Agent>) {
   if (updates.size === 0) return;
   const all = [...ctx.conn.db.agent.status.filter('active')].map(a => updates.get(a.id) ?? a);
   // loss per agent: reaction MAE (fast feedback) blended with Brier (slow, resolution)
-  const losses = all.map(a => (a.nScored < 5 ? 1 : a.reactionMae * 20 + a.brier * 2) * Math.min(1, a.nScored / 20) + (a.nScored < 20 ? 0.5 : 0));
+  // An agent with little history is shrunk toward the population's typical
+  // loss, so the untested get an average weight: neither the best nor the worst.
+  const measured = (a: Agent) => a.reactionMae * 20 + a.brier * 2;
+  const proven = all.filter(a => a.nScored >= 20).map(measured).filter(Number.isFinite);
+  const typical = proven.length ? proven.reduce((x, y) => x + y, 0) / proven.length : 1;
+  const losses = all.map(a => {
+    const w = Math.min(1, a.nScored / 20);
+    return w * measured(a) + (1 - w) * typical;
+  });
   const w = hedgeWeights(losses, 1.5);
   const out = all.map((a, i) => ({ ...a, weight: Math.max(0.05, w[i] * all.length) }));
   await ctx.conn.reducers.upsertAgents({

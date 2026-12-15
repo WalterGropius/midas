@@ -16,7 +16,7 @@ import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { haltAll } from '../stdb';
-import { msFromTs, ref } from '../util/time';
+import { msFromTs } from '../util/time';
 import type { Handler } from '../ledger/types';
 import { accountFor, ARB, sessionLock, strategyEnabled } from './account';
 import { execute, liveBlock, openPosition, takerFee } from './executor';
@@ -24,6 +24,43 @@ import { STRATEGIES, type Candidate } from './strategies';
 import { byUnique } from '../util/rows';
 
 const log = logger('decide');
+
+/** Cash committed to open BUY orders that have not filled yet. */
+export function restingBuys(ctx: EngineCtx, sessionId: bigint): { usd: number; byMarket: Map<string, number> } {
+  const byMarket = new Map<string, number>();
+  let usd = 0;
+  for (const o of ctx.conn.db.tradeOrder.sessionId.filter(sessionId)) {
+    if (o.status !== 'open' || o.side !== 'BUY') continue;
+    const v = Math.max(0, o.size - o.filledSize) * o.price;
+    usd += v;
+    byMarket.set(o.conditionId, (byMarket.get(o.conditionId) ?? 0) + v);
+  }
+  return { usd, byMarket };
+}
+
+/**
+ * Half the 10–90% band of the latest path forecast at the signal's half-life:
+ * how far this market normally wanders over that time with no news at all.
+ */
+function noiseHalfWidth(ctx: EngineCtx, conditionId: string, halfLifeMin: number): number | undefined {
+  const path = [...ctx.conn.db.pathForecast.conditionId.filter(conditionId)].sort((a, b) =>
+    Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch)
+  )[0];
+  if (!path || path.q10.length === 0 || path.q10.length !== path.q90.length || !(path.stepSec > 0)) return undefined;
+  const i = Math.min(path.q10.length - 1, Math.max(0, Math.ceil((halfLifeMin * 60) / path.stepSec) - 1));
+  const w = (path.q90[i] - path.q10[i]) / 2;
+  return Number.isFinite(w) && w > 0 ? w : undefined;
+}
+
+/** Median YES mid over the hour that ended ten minutes before publication. */
+function preNewsMid(ctx: EngineCtx, conditionId: string, newsMs: number): number | undefined {
+  const closes = ctx.hub
+    .bars1m(conditionId, newsMs - 60 * 60_000)
+    .filter(b => b.tsMs <= newsMs - 10 * 60_000)
+    .map(b => b.close)
+    .sort((a, b) => a - b);
+  return closes.length >= 3 ? closes[Math.floor(closes.length / 2)] : undefined;
+}
 
 /** Independent lines of evidence that agree with the proposed direction. */
 function confirmations(ctx: EngineCtx, signal: Signal, dir: number, mid: number): { n: number; conf: number; which: string[] } {
@@ -45,11 +82,10 @@ function confirmations(ctx: EngineCtx, signal: Signal, dir: number, mid: number)
   }
   // market already moving our way since the signal
   if (Math.sign(mid - signal.probMarket) === dir && Math.abs(mid - signal.probMarket) > 0.005) add('price momentum', 0.35);
-  // TimesFM path drifting our way
-  const path = [...ctx.conn.db.pathForecast.conditionId.filter(signal.conditionId)].sort((a, b) =>
-    Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch)
-  )[0];
-  if (path && path.point.length > 0 && Math.sign(path.point[path.point.length - 1] - path.lastPrice) === dir) add('path forecast', 0.3);
+  // The path forecast is not counted: the direction of a price path is close
+  // to a coin flip, and its news overlay is this same signal read back. Its
+  // band is used instead, as the noise a predicted move has to stand out from
+  // (see noiseHalfWidth).
   return { n: which.length, conf: independentConfirmation(conf), which };
 }
 
@@ -63,7 +99,10 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   if (!signal || !s) return { result: { skipped: 'signal or session missing' } };
   const m = ctx.hub.market(signal.conditionId);
   if (!m) return { result: { skipped: 'market missing' } };
-  const decisionRef = ref('dec');
+  // One decision per (signal, session): the ledger delivers at least once, and
+  // a retried task must find its earlier verdict instead of ordering again.
+  const decisionRef = `dec:${p.signalRef}:${p.sessionId}`;
+  if (byUnique(ctx.conn.db.decision.ref, decisionRef)) return { result: { skipped: 'already decided' } };
   const risk = s.risk as RiskLimits;
   const playbooks = STRATEGIES.filter(st => strategyEnabled(risk.strategy, st.id));
   // an arbitrage-only session has nothing to decide about a signal
@@ -97,15 +136,26 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     await record('rejected', undefined, {}, ['could not fetch order book']);
     return { result: { verdict: 'rejected', reason: 'no book' } };
   }
-  const bestBid = yes.bids[0]?.price ?? 0;
-  const bestAsk = yes.asks[0]?.price ?? 1;
+  if (yes.bids.length === 0 || yes.asks.length === 0) {
+    await record('rejected', undefined, {}, ['one-sided order book']);
+    return { result: { verdict: 'rejected', reason: 'one-sided book' } };
+  }
+  const bestBid = yes.bids[0].price;
+  const bestAsk = yes.asks[0].price;
   const mid = (bestBid + bestAsk) / 2;
   const spread = Math.max(0, bestAsk - bestBid);
   ctx.hub.observe(m.conditionId, { mid, bid: bestBid, ask: bestAsk, tsMs: Date.now() });
 
   const acct = accountFor(ctx, s, m.conditionId);
+  // Resting orders have not moved cash yet but will when they fill: they
+  // count as spent, and as exposure, before anything new is sized.
+  const resting = restingBuys(ctx, s.id);
+  acct.cashUsd -= resting.usd;
+  acct.exposureUsd += resting.usd;
+  acct.exposureInMarketUsd += resting.byMarket.get(m.conditionId) ?? 0;
   const news = ctx.conn.db.newsItem.id.find(signal.newsId);
-  const input = { market: m, signal, risk, mode: p.mode, mid, spread, newsMs: msFromTs(news ? news.publishedAt : signal.createdAt), nowMs: Date.now() };
+  const newsMs = msFromTs(news ? news.publishedAt : signal.createdAt);
+  const input = { market: m, signal, risk, mode: p.mode, mid, spread, newsMs, preNewsMid: preNewsMid(ctx, m.conditionId, newsMs), nowMs: Date.now() };
   const cands = playbooks
     .map(st => st.propose(input))
     .filter((c): c is Candidate => c !== undefined);
@@ -116,11 +166,20 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   // best candidate: fewest blockers, then largest edge
   cands.sort((a, b) => a.reasons.length - b.reasons.length || b.edge - a.edge);
   const c = cands[0];
+  // live places no resting orders (see executor.ts): the candidate is sized and gated as a taker
+  if (s.mode === 'live') c.postOnly = false;
   const dir = c.outcome === 'YES' ? 1 : -1;
   const reasons = [...c.reasons];
 
+  if (c.strategy === 'reaction') {
+    const noise = noiseHalfWidth(ctx, m.conditionId, signal.halfLifeMin);
+    if (noise !== undefined && Math.abs(signal.expectedDelta) < 0.5 * noise) {
+      reasons.push(`predicted move ${(100 * Math.abs(signal.expectedDelta)).toFixed(1)} pts is inside the market's normal noise (±${(100 * noise).toFixed(1)})`);
+    }
+  }
   const opposite = openPosition(ctx, s.id, m.conditionId, c.outcome === 'YES' ? 'NO' : 'YES');
   if (opposite) reasons.push('holding the opposite side');
+  if (resting.byMarket.has(m.conditionId)) reasons.push('a resting order is already working on this market');
   const existing = openPosition(ctx, s.id, m.conditionId, c.outcome);
   // a basket leg must keep its size: adding to it or exiting it would unbalance the hedge
   if (existing?.strategy === ARB || opposite?.strategy === ARB) reasons.push('market is a leg of an open arbitrage basket');
@@ -139,6 +198,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     if (block) reasons.push(block);
   }
   // correlated cluster: markets in the same event move together
+  let clusterRoom = Infinity;
   if (m.eventId) {
     let cluster = 0;
     for (const pos of ctx.conn.db.position.sessionId.filter(s.id)) {
@@ -146,6 +206,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
       if (ctx.hub.market(pos.conditionId)?.eventId === m.eventId) cluster += pos.shares * pos.markPrice;
     }
     const cap = (risk.maxGrossExposurePct / 4) * acct.equityUsd;
+    clusterRoom = cap - cluster;
     if (cluster >= cap) reasons.push(`event cluster exposure $${cluster.toFixed(0)} ≥ cap $${cap.toFixed(0)}`);
   }
   // ensemble agreement: ≥70% of forecasters on the trade's side of the price
@@ -162,6 +223,10 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
 
   const asks: BookLevel[] = (c.outcome === 'YES' ? yes : no).asks;
   const limits = maxStakeUsd(acct, risk);
+  if (clusterRoom < limits.usd) {
+    limits.usd = Math.max(0, clusterRoom);
+    limits.binding = 'event cluster';
+  }
   // never take more than 20% of the visible depth within 2¢ of the best price
   const best = asks[0]?.price ?? 1;
   const depthUsd = asks.filter(l => l.price <= best + 0.02).reduce((sum, l) => sum + l.size * l.price, 0);
@@ -208,6 +273,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     postOnly: c.postOnly,
     decisionRef,
     levels: asks,
+    bids: (c.outcome === 'YES' ? yes : no).bids,
     plan: c.plan,
     note: `${c.strategy} via ${signal.layer}`,
   });
