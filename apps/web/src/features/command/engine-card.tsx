@@ -1,11 +1,12 @@
 'use client';
 
+import Link from 'next/link';
 import { useTable } from 'spacetimedb/react';
 import { tables } from '@midas/stdb-bindings';
 import type { EngineHeartbeat } from '@midas/stdb-bindings/types';
 import { Card, Empty } from '@/components/ui';
 import { relTime, tsMs } from '@/lib/format';
-import { useNow } from '@/lib/stdb';
+import { useMyRole, useNow } from '@/lib/stdb';
 
 export const ONLINE_MS = 60_000;
 
@@ -22,7 +23,10 @@ function parseInfo(info: string): [string, string][] | null {
 
 export function EngineCard() {
   const [beats, ready] = useTable(tables.engineHeartbeat);
+  const { role, ready: roleReady } = useMyRole();
   const now = useNow(5000);
+  // heartbeats are hidden without a role: that is not the same as being offline
+  const hidden = roleReady && !role;
   const sorted = [...beats].sort((a, b) => tsMs(b.lastSeen) - tsMs(a.lastSeen));
   const online = sorted.filter(b => now - tsMs(b.lastSeen) < ONLINE_MS);
   const isOnline = online.length > 0;
@@ -32,13 +36,24 @@ export function EngineCard() {
     <Card
       title="Engine"
       right={
-        <span className={isOnline ? 'text-good' : 'text-crit'}>
-          <span aria-hidden>{isOnline ? '●' : '○'}</span> {isOnline ? `online · ${online.length} worker${online.length === 1 ? '' : 's'}` : 'offline'}
-        </span>
+        hidden ? (
+          <span className="text-muted">status hidden</span>
+        ) : (
+          <span className={isOnline ? 'text-good' : 'text-crit'}>
+            <span aria-hidden>{isOnline ? '●' : '○'}</span> {isOnline ? `online · ${online.length} worker${online.length === 1 ? '' : 's'}` : 'offline'}
+          </span>
+        )
       }
     >
       {!ready ? (
         <div className="text-xs text-muted">subscribing…</div>
+      ) : hidden ? (
+        <Empty title="Engine status is hidden from this browser">
+          It has no role yet, so the database does not show it the workers.{' '}
+          <Link className="text-accent hover:underline" href="/settings">
+            How to get a role
+          </Link>
+        </Empty>
       ) : sorted.length === 0 ? (
         <Empty title="No engine has checked in yet">
           Start it with <code className="num">npm run engine</code> (or deploy to Modal). Workers heartbeat every few seconds; the
