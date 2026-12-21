@@ -4,7 +4,7 @@ import type { Market, Signal } from '@midas/stdb-bindings/types';
 import { measureCarry, measuredCarryEdge } from '../src/backtest/carry';
 import { marketCategory, sampleEvents, toResolved } from '../src/backtest/history';
 import { parseArgs } from '../src/backtest/index';
-import { decideAsOf, replayCase, summarize, type ReplayCase } from '../src/backtest/replay';
+import { decideAsOf, replayCase, replayTable, summarize, type ReplayCase, type ReplayOutcome } from '../src/backtest/replay';
 import { saveRun } from '../src/backtest/store';
 import type { Conn } from '../src/stdb';
 import { tsFromMs } from '../src/util/time';
@@ -144,6 +144,21 @@ describe('signal replay', () => {
     const { run, detail } = summarize('reaction', [], 0.005, 0, 1);
     expect(run).toMatchObject({ trades: 0, markets: 0, pnlUsd: 0 });
     expect(detail.perTrade.n).toBe(0);
+    expect(run.pnlLowUsd).toBeUndefined();
+  });
+
+  it('claims no edge from a few winning trades', () => {
+    const win = (i: number): ReplayOutcome => ({
+      kind: 'trade',
+      trade: { signalRef: `s${i}`, market: `m${i}`, event: `e${i}`, outcome: 'YES', entryMs: T0, entry: 0.5, exit: { tMs: T0 + DAY, price: 0.6, why: 'target' }, pnlUsd: 5 + i / 10 },
+    });
+    const wins = (n: number) => summarize('reaction', Array.from({ length: n }, (_, i) => win(i)), 0.005, 0, 1);
+    const few = wins(3);
+    expect(few.run).toMatchObject({ trades: 3, pnlLowUsd: undefined, pnlHighUsd: undefined });
+    expect(replayTable('reaction', few)).toContain('Too few events for an interval (3/20)');
+    const many = wins(20);
+    expect(many.run.pnlLowUsd).toBeGreaterThan(0);
+    expect(replayTable('reaction', many)).toContain('The interval lies above zero.');
   });
 });
 
