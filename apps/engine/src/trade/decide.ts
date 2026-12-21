@@ -8,6 +8,7 @@ import {
   maxStakeUsd,
   preTradeReasons,
   sizePosition,
+  strategyRoom,
   type BookLevel,
   type RiskLimits,
 } from '@midas/core';
@@ -36,6 +37,23 @@ export function restingBuys(ctx: EngineCtx, sessionId: bigint): { usd: number; b
     byMarket.set(o.conditionId, (byMarket.get(o.conditionId) ?? 0) + v);
   }
   return { usd, byMarket };
+}
+
+/**
+ * Capital each strategy has committed: open positions plus resting BUY orders.
+ * A position counts at the larger of its cost and its mark, so neither a gain
+ * nor a loss on paper frees budget.
+ */
+export function openByStrategy(ctx: EngineCtx, sessionId: bigint): Record<string, number> {
+  const out: Record<string, number> = {};
+  const add = (strategy: string, usd: number) => {
+    out[strategy] = (out[strategy] ?? 0) + usd;
+  };
+  for (const p of ctx.conn.db.position.sessionId.filter(sessionId)) if (!p.closed) add(p.strategy, Math.max(p.costUsd, p.shares * p.markPrice));
+  for (const o of ctx.conn.db.tradeOrder.sessionId.filter(sessionId)) {
+    if (o.status === 'open' && o.side === 'BUY') add(o.strategy, Math.max(0, o.size - o.filledSize) * o.price);
+  }
+  return out;
 }
 
 /**
@@ -163,8 +181,12 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     await record('rejected', undefined, {}, ['no strategy applies (move too small / strategy filter)']);
     return { result: { verdict: 'rejected' } };
   }
+  // a strategy whose capital budget is used up must not crowd out one that can still trade
+  const committed = openByStrategy(ctx, s.id);
+  const roomFor = (strategy: string) => strategyRoom({ caps: s.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy });
+  const blockers = (x: Candidate) => x.reasons.length + (roomFor(x.strategy) > 0 ? 0 : 1);
   // best candidate: fewest blockers, then largest edge
-  cands.sort((a, b) => a.reasons.length - b.reasons.length || b.edge - a.edge);
+  cands.sort((a, b) => blockers(a) - blockers(b) || b.edge - a.edge);
   const c = cands[0];
   // live places no resting orders (see executor.ts): the candidate is sized and gated as a taker
   if (s.mode === 'live') c.postOnly = false;
@@ -183,6 +205,9 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   const existing = openPosition(ctx, s.id, m.conditionId, c.outcome);
   // a basket leg must keep its size: adding to it or exiting it would unbalance the hedge
   if (existing?.strategy === ARB || opposite?.strategy === ARB) reasons.push('market is a leg of an open arbitrage basket');
+  // an add is booked under the strategy that opened the position, so that budget must have room too
+  const owner = existing?.strategy || c.strategy;
+  if (owner !== c.strategy && !(roomFor(owner) > 0)) reasons.push(`strategy budget: the open position belongs to ${owner}, which has used its share of capital`);
   reasons.push(
     ...preTradeReasons(acct, risk, {
       marketActive: m.active && !m.resolved,
@@ -191,6 +216,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
       haltAll: haltAll(ctx.conn),
       sessionRunning: s.status === 'running',
       isNewPosition: !existing,
+      budget: { strategy: c.strategy, caps: s.strategyCaps, openByStrategy: committed },
     })
   );
   if (s.mode === 'live') {
@@ -226,6 +252,11 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   if (clusterRoom < limits.usd) {
     limits.usd = Math.max(0, clusterRoom);
     limits.binding = 'event cluster';
+  }
+  const budgetRoom = Math.min(roomFor(c.strategy), roomFor(owner));
+  if (budgetRoom < limits.usd) {
+    limits.usd = budgetRoom;
+    limits.binding = 'strategy budget';
   }
   // never take more than 20% of the visible depth within 2¢ of the best price
   const best = asks[0]?.price ?? 1;
