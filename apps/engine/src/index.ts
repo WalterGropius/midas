@@ -15,7 +15,7 @@ import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
-import { equityLinks, equityScan, equityScore } from './equities/run';
+import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
@@ -57,6 +57,7 @@ const HANDLERS: Record<string, Handler> = {
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,
+  'equity-orders': equityOrders,
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,

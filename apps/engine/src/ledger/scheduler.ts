@@ -2,7 +2,7 @@
 // dedupe keys, so any number of leaders can run without double-scheduling.
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
-import { equitiesEnabled } from '../equities/run';
+import { equitiesEnabled, equityOrdersDue } from '../equities/run';
 import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
 
@@ -30,6 +30,9 @@ export async function schedule(ctx: EngineCtx) {
     tasks.push(task('equity-links', `equity-links:${bucket(24 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
     tasks.push(task('equity-scan', `equity-scan:${bucket(6 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
     tasks.push(task('equity-score', `equity-score:${bucket(12 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
+  }
+  if (equityOrdersDue(ctx)) {
+    tasks.push(task('equity-orders', `equity-orders:${bucket(60)}`, {}, { priority: 6, maxAttempts: 1 }));
   }
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));
