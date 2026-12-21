@@ -199,6 +199,9 @@ export const config = {
     httpPort: num('MIDAS_HTTP_PORT', num('PORT', 8080)),
     // bearer token for the engine control API (required for every write route)
     controlToken: str('MIDAS_CONTROL_TOKEN'),
+    // a second secret, held by a person and never given to an agent: the only
+    // thing over HTTP that can lift a global halt (unset = lift it in the UI)
+    adminToken: str('MIDAS_ADMIN_TOKEN'),
     telegramToken: str('TELEGRAM_BOT_TOKEN'),
     // comma-separated chat ids allowed to command the engine
     telegramChats: list('TELEGRAM_ALLOWED_CHATS', []),
