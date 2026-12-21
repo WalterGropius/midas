@@ -12,6 +12,7 @@ import {
 import {
   RiskConfig,
   IntelConfig,
+  StrategyCap,
 } from "./types";
 
 
@@ -42,4 +43,7 @@ export default __t.row({
   thesis: __t.string(),
   createdAt: __t.timestamp().name("created_at"),
   updatedAt: __t.timestamp().name("updated_at"),
+  get strategyCaps() {
+    return __t.array(StrategyCap).name("strategy_caps");
+  },
 });

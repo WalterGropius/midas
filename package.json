@@ -23,6 +23,8 @@
     "web": "npm run dev -w @midas/web",
     "seed:import": "npm run seed:import -w @midas/engine --",
     "report": "npm run report -w @midas/engine",
+    "record:export": "npm run record:export -w @midas/engine --",
+    "record:import": "npm run record:import -w @midas/engine --",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build -w @midas/web",

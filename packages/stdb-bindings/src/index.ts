@@ -34,6 +34,8 @@ import {
 } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AccrueShadowDaysReducer from "./accrue_shadow_days_reducer";
+import AcquireSessionLeaseReducer from "./acquire_session_lease_reducer";
 import AddCalibrationSamplesReducer from "./add_calibration_samples_reducer";
 import AddSessionMarketReducer from "./add_session_market_reducer";
 import ApproveLiveReducer from "./approve_live_reducer";
@@ -50,24 +52,32 @@ import FailTaskReducer from "./fail_task_reducer";
 import HeartbeatReducer from "./heartbeat_reducer";
 import InsertEquitySignalsReducer from "./insert_equity_signals_reducer";
 import InsertNewsReducer from "./insert_news_reducer";
+import InsertPathBandsReducer from "./insert_path_bands_reducer";
 import InsertPathForecastReducer from "./insert_path_forecast_reducer";
 import InsertPriceBarsReducer from "./insert_price_bars_reducer";
+import InsertShadowQuotesReducer from "./insert_shadow_quotes_reducer";
 import InsertSignalReducer from "./insert_signal_reducer";
 import InvalidateMemEdgesReducer from "./invalidate_mem_edges_reducer";
 import LogActivitiesReducer from "./log_activities_reducer";
 import MarkToMarketReducer from "./mark_to_market_reducer";
 import MergeMemNodesReducer from "./merge_mem_nodes_reducer";
+import RecordBacktestRunReducer from "./record_backtest_run_reducer";
 import RecordDecisionReducer from "./record_decision_reducer";
 import RecordEquityReducer from "./record_equity_reducer";
+import RecordFeedPollsReducer from "./record_feed_polls_reducer";
 import RecordLlmUsageReducer from "./record_llm_usage_reducer";
 import RecordReflexStatsReducer from "./record_reflex_stats_reducer";
 import RecordTrialReducer from "./record_trial_reducer";
+import ReleaseSessionLeaseReducer from "./release_session_lease_reducer";
 import RemoveSessionMarketReducer from "./remove_session_market_reducer";
 import ReplaceOpportunitiesReducer from "./replace_opportunities_reducer";
 import ResolveCalibrationSamplesReducer from "./resolve_calibration_samples_reducer";
 import ResolveOperatorRequestReducer from "./resolve_operator_request_reducer";
+import RestoreRecordReducer from "./restore_record_reducer";
 import ScoreAgentForecastsReducer from "./score_agent_forecasts_reducer";
 import ScoreEquitySignalsReducer from "./score_equity_signals_reducer";
+import ScorePathBandsReducer from "./score_path_bands_reducer";
+import ScoreShadowQuotesReducer from "./score_shadow_quotes_reducer";
 import ScoreSignalsReducer from "./score_signals_reducer";
 import SetFlagReducer from "./set_flag_reducer";
 import SetMarketResolutionReducer from "./set_market_resolution_reducer";
@@ -77,9 +87,11 @@ import SetSessionStatusReducer from "./set_session_status_reducer";
 import UnmergeMemNodeReducer from "./unmerge_mem_node_reducer";
 import UpdateNewsTriageReducer from "./update_news_triage_reducer";
 import UpdateSessionConfigReducer from "./update_session_config_reducer";
+import UpdateShadowQuotesReducer from "./update_shadow_quotes_reducer";
 import UpsertAgentsReducer from "./upsert_agents_reducer";
 import UpsertCalibratorReducer from "./upsert_calibrator_reducer";
 import UpsertEquityLinksReducer from "./upsert_equity_links_reducer";
+import UpsertEquityOrdersReducer from "./upsert_equity_orders_reducer";
 import UpsertMarketsReducer from "./upsert_markets_reducer";
 import UpsertMemEdgesReducer from "./upsert_mem_edges_reducer";
 import UpsertMemNodesReducer from "./upsert_mem_nodes_reducer";
@@ -94,14 +106,17 @@ import ActivityRow from "./activity_table";
 import AgentRow from "./agent_table";
 import AgentForecastRow from "./agent_forecast_table";
 import AgentTaskRow from "./agent_task_table";
+import BacktestRunRow from "./backtest_run_table";
 import CalibrationSampleRow from "./calibration_sample_table";
 import CalibratorRow from "./calibrator_table";
 import DecisionRow from "./decision_table";
 import EngineHeartbeatRow from "./engine_heartbeat_table";
 import EquityLinkRow from "./equity_link_table";
+import EquityOrderRow from "./equity_order_table";
 import EquityPointRow from "./equity_point_table";
 import EquitySignalRow from "./equity_signal_table";
 import EvolutionTrialRow from "./evolution_trial_table";
+import FeedHealthRow from "./feed_health_table";
 import GlobalFlagRow from "./global_flag_table";
 import LlmUsageRow from "./llm_usage_table";
 import MarketRow from "./market_table";
@@ -111,13 +126,17 @@ import NewsItemRow from "./news_item_table";
 import OperatorRow from "./operator_table";
 import OperatorRequestRow from "./operator_request_table";
 import OpportunityRow from "./opportunity_table";
+import PathBandRow from "./path_band_table";
 import PathForecastRow from "./path_forecast_table";
 import PositionRow from "./position_table";
 import PriceBarRow from "./price_bar_table";
 import ReflexRow from "./reflex_table";
 import SeedFileRow from "./seed_file_table";
 import SessionRow from "./session_table";
+import SessionLeaseRow from "./session_lease_table";
 import SessionMarketRow from "./session_market_table";
+import ShadowQuoteRow from "./shadow_quote_table";
+import ShadowQuoteDayRow from "./shadow_quote_day_table";
 import SignalRow from "./signal_table";
 import TradeOrderRow from "./trade_order_table";
 
@@ -188,6 +207,20 @@ const tablesSchema = __schema({
       { name: 'agent_task_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, AgentTaskRow),
+  backtestRun: __table({
+    name: 'backtest_run',
+    indexes: [
+      { accessor: 'id', name: 'backtest_run_id_idx_btree', algorithm: 'btree', columns: [
+        'id',
+      ] },
+      { accessor: 'strategy', name: 'backtest_run_strategy_idx_btree', algorithm: 'btree', columns: [
+        'strategy',
+      ] },
+    ],
+    constraints: [
+      { name: 'backtest_run_id_key', constraint: 'unique', columns: ['id'] },
+    ],
+  }, BacktestRunRow),
   calibrationSample: __table({
     name: 'calibration_sample',
     indexes: [
@@ -256,6 +289,20 @@ const tablesSchema = __schema({
       { name: 'equity_link_key_key', constraint: 'unique', columns: ['key'] },
     ],
   }, EquityLinkRow),
+  equityOrder: __table({
+    name: 'equity_order',
+    indexes: [
+      { accessor: 'ref', name: 'equity_order_ref_idx_btree', algorithm: 'btree', columns: [
+        'ref',
+      ] },
+      { accessor: 'signalRef', name: 'equity_order_signal_ref_idx_btree', algorithm: 'btree', columns: [
+        'signalRef',
+      ] },
+    ],
+    constraints: [
+      { name: 'equity_order_ref_key', constraint: 'unique', columns: ['ref'] },
+    ],
+  }, EquityOrderRow),
   equityPoint: __table({
     name: 'equity_point',
     indexes: [
@@ -299,6 +346,17 @@ const tablesSchema = __schema({
       { name: 'evolution_trial_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, EvolutionTrialRow),
+  feedHealth: __table({
+    name: 'feed_health',
+    indexes: [
+      { accessor: 'feed', name: 'feed_health_feed_idx_btree', algorithm: 'btree', columns: [
+        'feed',
+      ] },
+    ],
+    constraints: [
+      { name: 'feed_health_feed_key', constraint: 'unique', columns: ['feed'] },
+    ],
+  }, FeedHealthRow),
   globalFlag: __table({
     name: 'global_flag',
     indexes: [
@@ -425,6 +483,20 @@ const tablesSchema = __schema({
       { name: 'opportunity_key_key', constraint: 'unique', columns: ['key'] },
     ],
   }, OpportunityRow),
+  pathBand: __table({
+    name: 'path_band',
+    indexes: [
+      { accessor: 'conditionId', name: 'path_band_condition_id_idx_btree', algorithm: 'btree', columns: [
+        'conditionId',
+      ] },
+      { accessor: 'key', name: 'path_band_key_idx_btree', algorithm: 'btree', columns: [
+        'key',
+      ] },
+    ],
+    constraints: [
+      { name: 'path_band_key_key', constraint: 'unique', columns: ['key'] },
+    ],
+  }, PathBandRow),
   pathForecast: __table({
     name: 'path_forecast',
     indexes: [
@@ -506,6 +578,17 @@ const tablesSchema = __schema({
       { name: 'session_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, SessionRow),
+  sessionLease: __table({
+    name: 'session_lease',
+    indexes: [
+      { accessor: 'sessionId', name: 'session_lease_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
+      ] },
+    ],
+    constraints: [
+      { name: 'session_lease_session_id_key', constraint: 'unique', columns: ['sessionId'] },
+    ],
+  }, SessionLeaseRow),
   sessionMarket: __table({
     name: 'session_market',
     indexes: [
@@ -523,6 +606,37 @@ const tablesSchema = __schema({
       { name: 'session_market_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, SessionMarketRow),
+  shadowQuote: __table({
+    name: 'shadow_quote',
+    indexes: [
+      { accessor: 'conditionId', name: 'shadow_quote_condition_id_idx_btree', algorithm: 'btree', columns: [
+        'conditionId',
+      ] },
+      { accessor: 'ref', name: 'shadow_quote_ref_idx_btree', algorithm: 'btree', columns: [
+        'ref',
+      ] },
+      { accessor: 'status', name: 'shadow_quote_status_idx_btree', algorithm: 'btree', columns: [
+        'status',
+      ] },
+    ],
+    constraints: [
+      { name: 'shadow_quote_ref_key', constraint: 'unique', columns: ['ref'] },
+    ],
+  }, ShadowQuoteRow),
+  shadowQuoteDay: __table({
+    name: 'shadow_quote_day',
+    indexes: [
+      { accessor: 'key', name: 'shadow_quote_day_key_idx_btree', algorithm: 'btree', columns: [
+        'key',
+      ] },
+      { accessor: 'utcDay', name: 'shadow_quote_day_utc_day_idx_btree', algorithm: 'btree', columns: [
+        'utcDay',
+      ] },
+    ],
+    constraints: [
+      { name: 'shadow_quote_day_key_key', constraint: 'unique', columns: ['key'] },
+    ],
+  }, ShadowQuoteDayRow),
   signal: __table({
     name: 'signal',
     indexes: [
@@ -566,6 +680,8 @@ const tablesSchema = __schema({
 
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */
 const reducersSchema = __reducers(
+  __reducerSchema("accrue_shadow_days", AccrueShadowDaysReducer),
+  __reducerSchema("acquire_session_lease", AcquireSessionLeaseReducer),
   __reducerSchema("add_calibration_samples", AddCalibrationSamplesReducer),
   __reducerSchema("add_session_market", AddSessionMarketReducer),
   __reducerSchema("approve_live", ApproveLiveReducer),
@@ -582,24 +698,32 @@ const reducersSchema = __reducers(
   __reducerSchema("heartbeat", HeartbeatReducer),
   __reducerSchema("insert_equity_signals", InsertEquitySignalsReducer),
   __reducerSchema("insert_news", InsertNewsReducer),
+  __reducerSchema("insert_path_bands", InsertPathBandsReducer),
   __reducerSchema("insert_path_forecast", InsertPathForecastReducer),
   __reducerSchema("insert_price_bars", InsertPriceBarsReducer),
+  __reducerSchema("insert_shadow_quotes", InsertShadowQuotesReducer),
   __reducerSchema("insert_signal", InsertSignalReducer),
   __reducerSchema("invalidate_mem_edges", InvalidateMemEdgesReducer),
   __reducerSchema("log_activities", LogActivitiesReducer),
   __reducerSchema("mark_to_market", MarkToMarketReducer),
   __reducerSchema("merge_mem_nodes", MergeMemNodesReducer),
+  __reducerSchema("record_backtest_run", RecordBacktestRunReducer),
   __reducerSchema("record_decision", RecordDecisionReducer),
   __reducerSchema("record_equity", RecordEquityReducer),
+  __reducerSchema("record_feed_polls", RecordFeedPollsReducer),
   __reducerSchema("record_llm_usage", RecordLlmUsageReducer),
   __reducerSchema("record_reflex_stats", RecordReflexStatsReducer),
   __reducerSchema("record_trial", RecordTrialReducer),
+  __reducerSchema("release_session_lease", ReleaseSessionLeaseReducer),
   __reducerSchema("remove_session_market", RemoveSessionMarketReducer),
   __reducerSchema("replace_opportunities", ReplaceOpportunitiesReducer),
   __reducerSchema("resolve_calibration_samples", ResolveCalibrationSamplesReducer),
   __reducerSchema("resolve_operator_request", ResolveOperatorRequestReducer),
+  __reducerSchema("restore_record", RestoreRecordReducer),
   __reducerSchema("score_agent_forecasts", ScoreAgentForecastsReducer),
   __reducerSchema("score_equity_signals", ScoreEquitySignalsReducer),
+  __reducerSchema("score_path_bands", ScorePathBandsReducer),
+  __reducerSchema("score_shadow_quotes", ScoreShadowQuotesReducer),
   __reducerSchema("score_signals", ScoreSignalsReducer),
   __reducerSchema("set_flag", SetFlagReducer),
   __reducerSchema("set_market_resolution", SetMarketResolutionReducer),
@@ -609,9 +733,11 @@ const reducersSchema = __reducers(
   __reducerSchema("unmerge_mem_node", UnmergeMemNodeReducer),
   __reducerSchema("update_news_triage", UpdateNewsTriageReducer),
   __reducerSchema("update_session_config", UpdateSessionConfigReducer),
+  __reducerSchema("update_shadow_quotes", UpdateShadowQuotesReducer),
   __reducerSchema("upsert_agents", UpsertAgentsReducer),
   __reducerSchema("upsert_calibrator", UpsertCalibratorReducer),
   __reducerSchema("upsert_equity_links", UpsertEquityLinksReducer),
+  __reducerSchema("upsert_equity_orders", UpsertEquityOrdersReducer),
   __reducerSchema("upsert_markets", UpsertMarketsReducer),
   __reducerSchema("upsert_mem_edges", UpsertMemEdgesReducer),
   __reducerSchema("upsert_mem_nodes", UpsertMemNodesReducer),
