@@ -114,7 +114,7 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
       haltAll: haltAll(ctx.conn),
       sessionRunning: s.status === 'running',
       isNewPosition: true,
-      budget: { strategy: ARB, openByStrategy: committed },
+      budget: { strategy: ARB, caps: s.strategyCaps, openByStrategy: committed },
     })
   );
   if (s.mode !== 'paper') reasons.push('live multi-leg execution is manual: alert only');
@@ -124,7 +124,7 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   // the per-position limit bounds what a broken structure could cost.
   const perPosition = risk.maxPositionPct * acct.equityUsd;
   const grossBudget = risk.maxGrossExposurePct * acct.equityUsd;
-  const room = strategyRoom({ caps: risk.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy: ARB });
+  const room = strategyRoom({ caps: s.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy: ARB });
   const share = risk.strategy === ARB ? 1 : config.arb.grossShare;
   let budget = Math.max(0, Math.min(acct.cashUsd, grossBudget - acct.exposureUsd, share * grossBudget - arbExposureUsd(ctx, s.id), room));
   let maxSets = Infinity;

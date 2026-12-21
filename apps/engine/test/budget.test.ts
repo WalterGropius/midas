@@ -3,7 +3,7 @@ import type { OutcomeGroup, VenueMarket } from '../src/venues';
 import { polymarket } from '../src/venues/polymarket';
 import { executeBasket } from '../src/trade/basket';
 import { decide, openByStrategy } from '../src/trade/decide';
-import { decideCtx, payload, RISK, task } from './helpers/decide-ctx';
+import { decideCtx, payload, task } from './helpers/decide-ctx';
 
 const held = (strategy: string, usd: number, o: Record<string, unknown> = {}) => ({
   conditionId: `0x${strategy}`, outcome: 'YES', shares: usd / 0.5, markPrice: 0.5, costUsd: usd, closed: false, strategy, ...o,
@@ -28,7 +28,7 @@ describe('strategy budgets in signal decisions', () => {
   const strategyCaps = [{ strategy: 'reaction', maxPct: 0.1 }];
 
   it('refuses a strategy at its cap with a reason that names it', async () => {
-    const { ctx, decisions, orders } = decideCtx({ risk: { strategy: 'reaction', strategyCaps }, positions: [held('reaction', 100)] });
+    const { ctx, decisions, orders } = decideCtx({ risk: { strategy: 'reaction' }, session: { strategyCaps }, positions: [held('reaction', 100)] });
     await decide(ctx, task, payload);
     expect(decisions).toHaveLength(1);
     expect(decisions[0].verdict).toBe('rejected');
@@ -37,16 +37,16 @@ describe('strategy budgets in signal decisions', () => {
   });
 
   it('lets another strategy trade the same signal', async () => {
-    const free = decideCtx({ risk: { strategyCaps } });
+    const free = decideCtx({ session: { strategyCaps } });
     await decide(free.ctx, task, payload);
     expect(free.decisions[0]).toMatchObject({ verdict: 'approved', strategy: 'reaction' });
-    const capped = decideCtx({ risk: { strategyCaps }, positions: [held('reaction', 100)] });
+    const capped = decideCtx({ session: { strategyCaps }, positions: [held('reaction', 100)] });
     await decide(capped.ctx, task, payload);
     expect(capped.decisions[0]).toMatchObject({ verdict: 'approved', strategy: 'value' });
   });
 
   it('sizes into what is left of the budget', async () => {
-    const { ctx, decisions } = decideCtx({ risk: { strategy: 'reaction', strategyCaps }, positions: [held('reaction', 90)] });
+    const { ctx, decisions } = decideCtx({ risk: { strategy: 'reaction' }, session: { strategyCaps }, positions: [held('reaction', 90)] });
     await decide(ctx, task, payload);
     expect(decisions[0].verdict).toBe('approved');
     expect(decisions[0].sizeUsd).toBeLessThanOrEqual(10 + 1e-9);
@@ -61,7 +61,7 @@ describe('strategy budgets in signal decisions', () => {
 
   it('does not let one strategy add to a position owned by another that is at its cap', async () => {
     const own = held('reaction', 10, { conditionId: '0xm' });
-    const { ctx, decisions } = decideCtx({ risk: { strategy: 'value', strategyCaps }, positions: [own, held('reaction', 90)] });
+    const { ctx, decisions } = decideCtx({ risk: { strategy: 'value' }, session: { strategyCaps }, positions: [own, held('reaction', 90)] });
     await decide(ctx, task, payload);
     expect(decisions[0].verdict).toBe('rejected');
     expect(decisions[0].reasons.join(' | ')).toContain('belongs to reaction');
@@ -75,7 +75,7 @@ describe('strategy budgets in baskets', () => {
   const group = { venue: 'stub', eventId: 'ev1', title: 'Three-way', markets, mutuallyExclusive: true, exhaustive: true, endDate: new Date(Date.now() + 10 * 86_400_000).toISOString(), volumeDay: 0 } as OutcomeGroup;
   const run = async (capPct: number | undefined, open: number) => {
     vi.spyOn(polymarket, 'getBook').mockImplementation(async m => ({ bids: [{ price: m.bestBid, size: 1000 }], asks: [{ price: m.bestAsk, size: 1000 }], tsMs: Date.now(), minOrderSize: 5 }));
-    const f = decideCtx({ risk: { ...RISK, strategyCaps: capPct === undefined ? undefined : [{ strategy: 'arb', maxPct: capPct }] }, positions: open ? [held('arb', open)] : [] });
+    const f = decideCtx({ session: { strategyCaps: capPct === undefined ? [] : [{ strategy: 'arb', maxPct: capPct }] }, positions: open ? [held('arb', open)] : [] });
     const rows = new Map<string, unknown>();
     f.ctx.conn.reducers.upsertMarkets = async ({ markets: ms }: any) => ms.forEach((m: any) => rows.set(m.conditionId, { ...m, resolved: false }));
     f.ctx.hub.market = (cid: string) => rows.get(cid);

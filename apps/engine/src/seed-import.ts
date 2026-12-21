@@ -4,7 +4,7 @@
 // usual path (it creates the same folder and owns the session as the user).
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_INTEL, DEFAULT_RISK, parseSeedFiles, type SeedFile } from '@midas/core';
+import { DEFAULT_INTEL, DEFAULT_RISK, DEFAULT_STRATEGY_CAPS, parseSeedFiles, type SeedFile } from '@midas/core';
 import { connectStdb, ensureEngineRole } from './stdb';
 import { logger } from './log';
 
@@ -47,6 +47,7 @@ async function main() {
     mode: cfg.mode,
     bankrollUsd: cfg.bankrollUsd,
     risk: { ...DEFAULT_RISK, ...cfg.risk },
+    strategyCaps: DEFAULT_STRATEGY_CAPS,
     intel: { ...DEFAULT_INTEL, ...cfg.intel },
     thesis: cfg.thesis,
     markets: markets.map(m => ({ conditionId: m.conditionId, note: m.note ?? '', prior: m.prior })),

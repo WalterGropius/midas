@@ -183,7 +183,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   }
   // a strategy whose capital budget is used up must not crowd out one that can still trade
   const committed = openByStrategy(ctx, s.id);
-  const roomFor = (strategy: string) => strategyRoom({ caps: risk.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy });
+  const roomFor = (strategy: string) => strategyRoom({ caps: s.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy });
   const blockers = (x: Candidate) => x.reasons.length + (roomFor(x.strategy) > 0 ? 0 : 1);
   // best candidate: fewest blockers, then largest edge
   cands.sort((a, b) => blockers(a) - blockers(b) || b.edge - a.edge);
@@ -216,7 +216,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
       haltAll: haltAll(ctx.conn),
       sessionRunning: s.status === 'running',
       isNewPosition: !existing,
-      budget: { strategy: c.strategy, openByStrategy: committed },
+      budget: { strategy: c.strategy, caps: s.strategyCaps, openByStrategy: committed },
     })
   );
   if (s.mode === 'live') {

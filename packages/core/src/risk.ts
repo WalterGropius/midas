@@ -18,13 +18,12 @@ export interface RiskLimits {
   modelTrust: number;
   maxOpenPositions: number;
   strategy: string;
-  /** absent, or a strategy not listed: no budget of its own, only the limits above */
-  strategyCaps?: StrategyCap[];
 }
 
 // No strategy has a paper record yet, so none may take the whole gross budget:
 // the two forecast strategies get half of it each, the structural ones less.
-// Raise a cap when the readiness evidence for that strategy exists.
+// Raise a cap when the readiness evidence for that strategy exists. Stored next
+// to a session's risk limits, not inside them; an empty list means no budgets.
 export const DEFAULT_STRATEGY_CAPS: StrategyCap[] = [
   { strategy: 'reaction', maxPct: 0.2 },
   { strategy: 'value', maxPct: 0.2 },
@@ -46,7 +45,6 @@ export const DEFAULT_RISK: RiskLimits = {
   modelTrust: 0.25,
   maxOpenPositions: 15,
   strategy: 'both',
-  strategyCaps: DEFAULT_STRATEGY_CAPS,
 };
 
 export const RISK_PRESETS: Record<'conservative' | 'balanced' | 'aggressive', RiskLimits> = {
@@ -132,8 +130,8 @@ export interface PreTradeCheck {
   haltAll: boolean;
   sessionRunning: boolean;
   isNewPosition: boolean;
-  /** the strategy asking, and what each strategy has committed: checks its capital budget */
-  budget?: { strategy: string; openByStrategy: Readonly<Record<string, number>> };
+  /** the strategy asking, the session's caps, and what each strategy has committed */
+  budget?: { strategy: string; caps: readonly StrategyCap[] | undefined; openByStrategy: Readonly<Record<string, number>> };
 }
 
 export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: PreTradeCheck): string[] {
@@ -144,7 +142,7 @@ export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: Pre
   if (chk.priceAgeSec > 90) reasons.push(`stale price (${Math.round(chk.priceAgeSec)}s old)`);
   if (chk.spread > limits.maxSpread) reasons.push(`spread ${chk.spread.toFixed(3)} > ${limits.maxSpread}`);
   if (chk.isNewPosition && acct.openPositions >= limits.maxOpenPositions) reasons.push('max open positions reached');
-  if (chk.budget && !(strategyRoom({ caps: limits.strategyCaps, bankrollUsd: acct.equityUsd, ...chk.budget }) > 0)) {
+  if (chk.budget && !(strategyRoom({ bankrollUsd: acct.equityUsd, ...chk.budget }) > 0)) {
     reasons.push(`strategy budget: ${chk.budget.strategy} has used its share of capital ($${(chk.budget.openByStrategy[chk.budget.strategy] ?? 0).toFixed(0)} committed)`);
   }
   const breaker = circuitBreaker(acct, limits);

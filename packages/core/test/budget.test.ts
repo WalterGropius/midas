@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RISK, DEFAULT_STRATEGY_CAPS, RISK_PRESETS, preTradeReasons, strategyRoom } from '../src';
+import { DEFAULT_RISK, DEFAULT_STRATEGY_CAPS, preTradeReasons, strategyRoom } from '../src';
 
 const caps = [
   { strategy: 'arb', maxPct: 0.1 },
@@ -44,15 +44,13 @@ describe('pre-trade budget gate', () => {
 
   it('refuses the strategy at its cap and no other', () => {
     const openByStrategy = { arb: 100 };
-    const risk = { ...DEFAULT_RISK, strategyCaps: caps };
-    expect(preTradeReasons(acct, risk, { ...chk, budget: { strategy: 'arb', openByStrategy } })).toEqual([expect.stringContaining('strategy budget: arb')]);
-    expect(preTradeReasons(acct, risk, { ...chk, budget: { strategy: 'value', openByStrategy } })).toEqual([]);
-    expect(preTradeReasons(acct, { ...risk, strategyCaps: undefined }, { ...chk, budget: { strategy: 'arb', openByStrategy } })).toEqual([]);
+    expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'arb', caps, openByStrategy } })).toEqual([expect.stringContaining('strategy budget: arb')]);
+    expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'value', caps, openByStrategy } })).toEqual([]);
+    expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'arb', caps: [], openByStrategy } })).toEqual([]);
   });
 
   it('ships defaults that keep any one strategy under the default gross limit', () => {
     expect(DEFAULT_STRATEGY_CAPS.map(c => c.strategy).sort()).toEqual(['arb', 'carry', 'reaction', 'value']);
     for (const c of DEFAULT_STRATEGY_CAPS) expect(c.maxPct).toBeLessThan(DEFAULT_RISK.maxGrossExposurePct);
-    for (const p of Object.values(RISK_PRESETS)) expect(p.strategyCaps).toEqual(DEFAULT_STRATEGY_CAPS);
   });
 });
