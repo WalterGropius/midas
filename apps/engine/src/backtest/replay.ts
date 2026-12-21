@@ -8,6 +8,7 @@
 // every retrieval and a model that has not read the news since.
 import {
   clusterBootstrap,
+  DEFAULT_READINESS_RULES,
   DEFAULT_RISK,
   preNewsMedian,
   PriceTape,
@@ -29,6 +30,8 @@ import type { BacktestRun } from './store';
 
 const log = logger('backtest');
 const STAKE_USD = 100;
+/** Resampling a handful of trades returns those trades, however lucky they were: below this many events no interval is given. */
+const MIN_EVENTS = DEFAULT_READINESS_RULES.minTradedMarkets;
 /** A price older than this is not where the market was. */
 const MAX_PRICE_AGE_MS = 60 * 60_000;
 
@@ -118,7 +121,8 @@ export interface ReplayDetail {
   /** how often each gate was the reason, digits removed */
   blockedBy: Record<string, number>;
   exits: Record<string, number>;
-  perTrade: Interval;
+  /** low and high are absent below MIN_EVENTS */
+  perTrade: Omit<Interval, 'low' | 'high'> & Partial<Pick<Interval, 'low' | 'high'>>;
   halfSpread: number;
   stakeUsd: number;
   notReconstructed: string[];
@@ -142,7 +146,8 @@ export function summarize(strategy: string, outcomes: ReplayOutcome[], halfSprea
     for (const x of xs) m[x] = (m[x] ?? 0) + 1;
     return m;
   };
-  const perTrade = clusterBootstrap(trades.map(t => ({ cluster: t.event, value: t.pnlUsd })));
+  const { low, high, ...point } = clusterBootstrap(trades.map(t => ({ cluster: t.event, value: t.pnlUsd })));
+  const perTrade: ReplayDetail['perTrade'] = point.clusters >= MIN_EVENTS ? { ...point, low, high } : point;
   const detail: ReplayDetail = {
     signals: outcomes.length,
     replayed: outcomes.length - count('no-price'),
@@ -165,8 +170,8 @@ export function summarize(strategy: string, outcomes: ReplayOutcome[], halfSprea
       trades: trades.length,
       markets: new Set(trades.map(t => t.market)).size,
       pnlUsd: perTrade.mean * trades.length,
-      pnlLowUsd: perTrade.low * trades.length,
-      pnlHighUsd: perTrade.high * trades.length,
+      pnlLowUsd: perTrade.low === undefined ? undefined : perTrade.low * trades.length,
+      pnlHighUsd: perTrade.high === undefined ? undefined : perTrade.high * trades.length,
       detail,
     },
     detail,
@@ -239,8 +244,10 @@ export function replayTable(strategy: string, r: { detail: ReplayDetail; trades:
   for (const [why, n] of Object.entries(d.blockedBy).sort((a, b) => b[1] - a[1]).slice(0, 8)) out.push(`    ${String(n).padStart(5)} × ${why}`);
   if (r.trades.length === 0) out.push('  No trades: there is nothing to say about an edge.');
   else {
-    out.push(`  per trade ${usd(d.perTrade.mean)} [${usd(d.perTrade.low)}, ${usd(d.perTrade.high)}] after fees, n=${d.perTrade.n} trades on ${d.perTrade.clusters} events; exits ${JSON.stringify(d.exits)}`);
-    out.push(`  ${d.perTrade.low > 0 ? 'The interval excludes zero.' : 'No edge shown: the interval includes zero or lies below it.'}`);
+    const { mean, low, high, n, clusters } = d.perTrade;
+    const interval = low === undefined || high === undefined ? '' : ` [${usd(low)}, ${usd(high)}]`;
+    out.push(`  per trade ${usd(mean)}${interval} after fees, n=${n} trades on ${clusters} events; exits ${JSON.stringify(d.exits)}`);
+    out.push(`  ${low === undefined ? `Too few events for an interval (${clusters}/${MIN_EVENTS}): no edge can be claimed.` : low > 0 ? 'The interval lies above zero.' : 'No edge shown: the interval includes zero or lies below it.'}`);
   }
   out.push('Not reconstructed:', ...d.notReconstructed.map(x => `  - ${x}`));
   return out.join('\n');
