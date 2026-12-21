@@ -46,7 +46,9 @@ shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
 | Carry with a price floor (offer < 0.85, sold at the next bid) | −0.05% of stake [−0.50, +0.45] | 979 events | limits losses, earns nothing |
 | The same floor on the midpoint | costs 3.66% [2.98, 4.38] | 979 events | never exit on a thin book's midpoint |
 | Carry with resting bids, every bid filled (best case) | +0.83 points [−0.41, +1.70] | 979 events | no edge shown |
-| TimesFM 2.5 band vs logit random walk | pinball −1.1% [−3.5%, +1.8%]; coverage 78% vs 88% | 6,776 forecasts, 242 markets | not shown to win with this setup; configuration audit (#73) pending |
+| TimesFM 2.5 band vs logit random walk (P09) | pinball −1.1% [−3.5%, +1.8%]; coverage 78% vs 88% | 6,776 forecasts, 242 markets | no edge |
+| …pre-registered audit, a week of context (`modal/eval/`) | pinball +1.2% [−2.0%, +5.8%]; coverage 76.7% vs 84.2% | 8,574 scores, 4,287 moments, 310 markets | correctly configured, no edge; the gate stays on the random walk |
+| …exploratory: TimesFM 3.0 (non-commercial weights) | +0.4% [−2.5%, +4.5%] | same | no edge |
 | Empirical-quantile band vs Gaussian √h band (pre-registered) | pinball difference −0.000011 [−0.000139, +0.000180]; coverage 85.6% vs 90.0% | 59,552 cases, 86 markets, 53 events | null; not adopted |
 | Explainer scenario: share of 6-month runs ended by the 15% stop, edge case | 77.5% [76.2, 78.8] with the default strategy caps (90.9% without) | 4,000 simulated paths | a simulation, and it turns on assumed trade rate and holding time |
 | …no-edge / losing cases, with caps | 95.4% [94.7, 96.0] / 99.5% [99.3, 99.7] | 4,000 paths | — |

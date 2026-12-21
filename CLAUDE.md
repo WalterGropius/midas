@@ -194,9 +194,11 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   random walk's band until the model beats it out of sample: ≥200 paired
   forecasts, 8 markets, 5 days, 95% interval of the pinball-loss difference
   wholly below zero (`packages/core/src/pathscore.ts`). Measured 2026-12-21:
-  TimesFM 2.5 is **not shown to win with this setup** (242 markets,
-  n = 6,776: pinball −1.1% [−3.5%, +1.8%], coverage 78% vs 88%); an audit of
-  the configuration (#73) is still open.
+  TimesFM 2.5 does **not beat the random walk** (242 markets, n = 6,776:
+  pinball −1.1% [−3.5%, +1.8%], coverage 78% vs 88%). A pre-registered audit
+  found it correctly configured and still without an edge (310 markets,
+  n = 8,574: +1.2% [−2.0%, +5.8%]; `modal/eval/results/RESULTS.md`). A model
+  band with zero width never reaches the gate (`hasWidth`).
 - **Agent fitness** is the mean log-score improvement over the market price at
   forecast time, in nats, one observation per market, shrunk by `n / (n + k)`
   (`packages/core/src/fitness.ts`). A child replaces its parent only with

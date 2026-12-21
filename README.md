@@ -13,8 +13,8 @@ better from every outcome.
 
 **Where it stands (measured 2026-12-21):** no strategy has shown an edge yet.
 Carry on 95–99¢ favourites: +0.33 points [−0.91, +1.20] over 4,182 markets,
-so it buys nothing. TimesFM is not shown to beat a random walk with this
-setup. Naive reward quoting netted ≈ 0. The equity rules have no result yet.
+so it buys nothing. TimesFM, audited and correctly configured, does not beat
+a random walk (+1.2% [−2.0%, +5.8%] pinball loss, 310 markets). Naive reward quoting netted ≈ 0. The equity rules have no result yet.
 The full table is in [docs/RESEARCH.md](docs/RESEARCH.md#what-midas-has-measured-itself).
 
 **2-minute explainer:** [`docs/explainer/`](docs/explainer/) — a motion
