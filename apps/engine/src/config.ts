@@ -186,6 +186,14 @@ export const config = {
     paperOrders: bool('MIDAS_EQUITY_PAPER_ORDERS', false),
   },
 
+  // Daily bars (equities/prices.ts). Alpaca is used whenever its keys are set.
+  equityPrices: {
+    // Yahoo answers without a key, but its robots.txt disallows automated access: the operator's call
+    yahoo: bool('MIDAS_EQUITY_YAHOO', false),
+    // a series whose last bar is older than this is refused (covers long weekends)
+    maxStaleDays: num('MIDAS_EQUITY_MAX_STALE_DAYS', 6),
+  },
+
   arb: {
     execute: bool('MIDAS_ARB_EXECUTE', true),
     everyMin: num('MIDAS_ARB_EVERY_MIN', 2),

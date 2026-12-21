@@ -6,8 +6,9 @@
 // Extraction is by rule, not by model, and errs toward saying less:
 //   - a customer the filing does not name is recorded as unnamed, never guessed;
 //   - a name becomes a ticker only by exact match, after stripping legal
-//     suffixes, against the SEC's own ticker file (or a caller-supplied alias
-//     table that a person has checked); anything else is returned unresolved;
+//     suffixes, against the SEC's own ticker file, a former name the company
+//     carried by the filing date, or an alias pinned to a CIK; anything else
+//     is returned unresolved;
 //   - every link carries its evidence sentence and accession number, and is
 //     dated one day after the filing date — after EDGAR's last acceptance for
 //     that date — so a replay cannot use a link before it was public.
@@ -21,6 +22,8 @@ import { defaultFetch, fetchText, type FetchLike } from './http';
 const log = logger('edgar');
 
 const TICKERS_URL = 'https://www.sec.gov/files/company_tickers.json';
+/** every name an EDGAR filer has used, "NAME:CIK:" per line; large, so read only for names the ticker file lacks */
+const NAMES_URL = 'https://www.sec.gov/Archives/edgar/cik-lookup-data.txt';
 const DAY_MS = 86_400_000;
 
 export interface EdgarOptions {
@@ -73,12 +76,14 @@ export interface TickerIndex {
   byName: Map<string, TickerEntry[]>;
 }
 
-const LEGAL_SUFFIX = new Set(['inc', 'incorporated', 'corp', 'corporation', 'co', 'company', 'ltd', 'limited', 'plc', 'llc', 'lp', 'nv', 'sa', 'ag', 'se']);
+const LEGAL_SUFFIX = new Set(['inc', 'incorporated', 'corp', 'corporation', 'co', 'company', 'ltd', 'limited', 'plc', 'llc', 'lp', 'nv', 'sa', 'ag', 'se', 'gmbh', 'ab', 'asa', 'oyj', 'spa', 'bv']);
 
 /** Lower case, punctuation to spaces, leading "the" and trailing legal forms removed. */
 export function normalizeCompanyName(name: string): string {
   const words = name
     .toLowerCase()
+    // EDGAR marks the state of incorporation: "BANK OF AMERICA CORP /DE/"
+    .replace(/\s*[/\\][a-z]{2,3}[/\\]?\s*$/, '')
     .replace(/[’']/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
@@ -143,7 +148,64 @@ export function resolveCustomer(
   return hits?.length === 1 ? hits[0] : undefined;
 }
 
+/**
+ * Brands a filing uses for a company whose registered name differs. Pinned to
+ * the CIK, so a ticker that passes to another company stops matching instead
+ * of pointing at the wrong one. CIKs checked against data.sec.gov 2026-12-21.
+ */
+const BRANDS: Readonly<Record<string, { ticker: string; cik: number }>> = {
+  amazon: { ticker: 'AMZN', cik: 1018724 },
+  google: { ticker: 'GOOGL', cik: 1652044 },
+  meta: { ticker: 'META', cik: 1326801 },
+  cisco: { ticker: 'CSCO', cik: 858877 },
+};
+
+function resolveBrand(name: string, index: TickerIndex): TickerEntry | undefined {
+  const key = normalizeCompanyName(name);
+  const b = Object.hasOwn(BRANDS, key) ? BRANDS[key] : undefined;
+  const hit = b && index.byTicker.get(b.ticker);
+  return hit && hit.cik === b.cik ? hit : undefined;
+}
+
+/** Normalized name → CIKs that ever filed under it, for the wanted names only. */
+export function parseNameLookup(text: string, wanted: ReadonlySet<string>): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  for (const m of text.matchAll(/^(.+):(\d{10}):\s*$/gm)) {
+    const key = normalizeCompanyName(m[1]);
+    if (!wanted.has(key)) continue;
+    out.set(key, (out.get(key) ?? new Set()).add(Number(m[2])));
+  }
+  return out;
+}
+
+/** Did this company carry `name` (by its submissions document) on or before `asOfMs`? */
+export function hadName(submissions: unknown, name: string, asOfMs: number): boolean {
+  const s = submissions as { formerNames?: { name?: string; from?: string }[] };
+  const key = normalizeCompanyName(name);
+  return (s?.formerNames ?? []).some(f => normalizeCompanyName(String(f.name ?? '')) === key && Date.parse(String(f.from)) <= asOfMs);
+}
+
+/**
+ * Former names, the slow path: exactly one filer ever used the name, it is
+ * listed today, and its own record says it carried the name by the filing date.
+ */
+async function resolveFormerNames(names: readonly string[], index: TickerIndex, asOfMs: number, opts: EdgarOptions): Promise<Map<string, TickerEntry>> {
+  const out = new Map<string, TickerEntry>();
+  const wanted = new Set(names.map(normalizeCompanyName).filter(k => k && !index.byName.has(k)));
+  if (wanted.size === 0) return out;
+  const lookup = parseNameLookup(await edgarGet(NAMES_URL, opts), wanted);
+  const byCik = new Map<number, TickerEntry>();
+  for (const e of index.byTicker.values()) if (!byCik.has(e.cik)) byCik.set(e.cik, e);
+  for (const [key, ciks] of lookup) {
+    const hit = ciks.size === 1 ? byCik.get([...ciks][0]) : undefined;
+    if (hit && hadName(JSON.parse(await edgarGet(submissionsUrl(hit.cik), opts)), key, asOfMs)) out.set(key, hit);
+  }
+  return out;
+}
+
 // ───────────────────────── filings ─────────────────────────
+
+const submissionsUrl = (cik: number) => `https://data.sec.gov/submissions/CIK${String(cik).padStart(10, '0')}.json`;
 
 export interface FilingRef {
   cik: number;
@@ -197,8 +259,7 @@ export async function latestFilings(
   opts: EdgarOptions,
   forms: readonly string[] = ['10-K', '10-Q']
 ): Promise<Record<string, FilingRef | undefined>> {
-  const url = `https://data.sec.gov/submissions/CIK${String(cik).padStart(10, '0')}.json`;
-  const all = parseSubmissions(JSON.parse(await edgarGet(url, opts)), forms);
+  const all = parseSubmissions(JSON.parse(await edgarGet(submissionsUrl(cik), opts)), forms);
   return Object.fromEntries(forms.map(f => [f, all.find(x => x.form === f)]));
 }
 
@@ -338,6 +399,42 @@ export function extractCustomerMentions(text: string): CustomerMention[] {
   });
 }
 
+/**
+ * Customers tagged in the filing's inline XBRL: a concentration percentage
+ * whose context names a member of the major-customers axis and a revenue
+ * benchmark. This reaches tables the sentence rules do not. Placeholder members
+ * ("CustomerAMember") name nobody and are skipped; the newest period wins.
+ */
+export function extractTaggedCustomers(html: string): CustomerMention[] {
+  const contexts = new Map<string, { member: string; endMs: number; days: number }>();
+  for (const m of html.matchAll(/<xbrli:context\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/xbrli:context>/gi)) {
+    const member = /dimension="srt:MajorCustomersAxis"[^>]*>\s*[\w-]+:(\w+?)(?:Member)?\s*</i.exec(m[2])?.[1];
+    const end = /<xbrli:endDate>\s*([\d-]+)/i.exec(m[2])?.[1];
+    const start = /<xbrli:startDate>\s*([\d-]+)/i.exec(m[2])?.[1];
+    // receivables concentrations carry the same tag with another benchmark
+    if (!member || !end || !start || !/dimension="us-gaap:ConcentrationRiskByBenchmarkAxis"[^>]*>\s*[\w-]+:(?:\w*Revenue\w*|\w*Sales\w*)</i.test(m[2])) continue;
+    const endMs = Date.parse(end);
+    contexts.set(m[1], { member, endMs, days: (endMs - Date.parse(start)) / DAY_MS });
+  }
+  const best = new Map<string, { endMs: number; days: number; mention: CustomerMention }>();
+  let newest = -Infinity;
+  for (const m of html.matchAll(/<ix:nonFraction\b([^>]*)>([\s\S]*?)<\/ix:nonFraction>/gi)) {
+    if (!/name="us-gaap:ConcentrationRiskPercentage1?"/i.test(m[1])) continue;
+    const c = contexts.get(/contextRef="([^"]+)"/i.exec(m[1])?.[1] ?? '');
+    const share = Number(filingText(m[2])) * 10 ** Number(/scale="(-?\d+)"/i.exec(m[1])?.[1] ?? 0);
+    if (!c || !(share > 0 && share <= 1)) continue;
+    newest = Math.max(newest, c.endMs);
+    const name = c.member.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+    if (/\b(customers?|distributors?|resellers?|oems?|one|two|three|four|five|other|largest|major|top|end)\b/i.test(name)) continue;
+    const old = best.get(name);
+    // same end date: a 10-Q tags the quarter and the year to date; the longer period is the steadier figure
+    if (old && (old.endMs > c.endMs || (old.endMs === c.endMs && old.days >= c.days))) continue;
+    const revenueShare = Math.round(share * 1e6) / 1e6;
+    best.set(name, { ...c, mention: { name, revenueShare, year: new Date(c.endMs).getUTCFullYear(), evidence: `inline XBRL: ${c.member}Member ${Math.round(revenueShare * 1e4) / 100}% of revenue, period ending ${new Date(c.endMs).toISOString().slice(0, 10)}` } });
+  }
+  return [...best.values()].filter(b => b.endMs === newest).map(b => b.mention);
+}
+
 /** A SupplyLink (see @midas/core equity.ts) with its provenance. */
 export interface CustomerLink {
   supplier: string;
@@ -361,6 +458,8 @@ export interface CustomerExtraction {
   unresolved: CustomerMention[];
   /** disclosed without a name */
   unnamed: CustomerMention[];
+  /** the newer 10-Q, when one was read; its links already replace the annual ones above */
+  quarterly?: CustomerExtraction;
 }
 
 export function linksFromMentions(
@@ -368,7 +467,9 @@ export function linksFromMentions(
   filing: FilingRef,
   mentions: readonly CustomerMention[],
   index: TickerIndex,
-  aliases?: Readonly<Record<string, string>>
+  aliases?: Readonly<Record<string, string>>,
+  /** normalized former name → company, already checked against the filing date */
+  former?: ReadonlyMap<string, TickerEntry>
 ): CustomerExtraction {
   const out: CustomerExtraction = { supplier, filing, links: [], unresolved: [], unnamed: [] };
   for (const m of mentions) {
@@ -376,7 +477,7 @@ export function linksFromMentions(
       out.unnamed.push(m);
       continue;
     }
-    const hit = resolveCustomer(m.name, index, aliases);
+    const hit = resolveCustomer(m.name, index, aliases) ?? resolveBrand(m.name, index) ?? former?.get(normalizeCompanyName(m.name));
     if (!hit) {
       out.unresolved.push(m);
       continue;
@@ -401,12 +502,33 @@ export function linksFromMentions(
 export interface CustomerLinkOptions extends EdgarOptions {
   /** reuse a loaded index; the ticker file is ~800 KB */
   index?: TickerIndex;
-  /** 10-K by default: the annual report is where the 10% disclosure is required */
+  /** only this form; by default the 10-K, where the 10% disclosure is required, updated by a newer 10-Q */
   form?: string;
   aliases?: Readonly<Record<string, string>>;
 }
 
-/** Latest filing of `form` for `ticker` → links. Undefined when the ticker or filing is unknown. */
+async function readFiling(supplier: string, filing: FilingRef, index: TickerIndex, opts: CustomerLinkOptions): Promise<CustomerExtraction> {
+  const html = await edgarGet(filing.url, opts);
+  const mentions = extractCustomerMentions(filingText(html));
+  const read = (former?: ReadonlyMap<string, TickerEntry>) => linksFromMentions(supplier, filing, mentions, index, opts.aliases, former);
+  let res = read();
+  if (res.unresolved.length) {
+    try {
+      const former = await resolveFormerNames(res.unresolved.map(m => m.name!), index, filing.asOfMs, opts);
+      if (former.size) res = read(former);
+    } catch (err) {
+      // the names stay unresolved, which is the honest state
+      log.warn('former-name lookup failed', { ticker: supplier, err: String(err).slice(0, 160) });
+    }
+  }
+  // tags only add companies the text did not name; a member label that matches no ticker is not a disclosed name
+  for (const link of linksFromMentions(supplier, filing, extractTaggedCustomers(html), index, opts.aliases).links) {
+    if (!res.links.some(l => l.customer === link.customer)) res.links.push(link);
+  }
+  return res;
+}
+
+/** Latest customer disclosures of `ticker` → links. Undefined when the ticker or filing is unknown. */
 export async function fetchCustomerLinks(ticker: string, opts: CustomerLinkOptions): Promise<CustomerExtraction | undefined> {
   const supplier = ticker.toUpperCase();
   const index = opts.index ?? (await loadTickerIndex(opts));
@@ -416,13 +538,24 @@ export async function fetchCustomerLinks(ticker: string, opts: CustomerLinkOptio
     return undefined;
   }
   const form = opts.form ?? '10-K';
-  const filing = (await latestFilings(entry.cik, opts, [form]))[form];
+  const latest = await latestFilings(entry.cik, opts, opts.form ? [form] : ['10-K', '10-Q']);
+  const filing = latest[form];
   if (!filing) {
     log.warn('no filing', { ticker: supplier, form });
     return undefined;
   }
-  const mentions = extractCustomerMentions(filingText(await edgarGet(filing.url, opts)));
-  const res = linksFromMentions(supplier, filing, mentions, index, opts.aliases);
-  log.info('customer links', { ticker: supplier, accession: filing.accession, links: res.links.length, unresolved: res.unresolved.length, unnamed: res.unnamed.length });
+  const res = await readFiling(supplier, filing, index, opts);
+  const q = opts.form ? undefined : latest['10-Q'];
+  if (q && q.asOfMs > filing.asOfMs) {
+    try {
+      res.quarterly = await readFiling(supplier, q, index, opts);
+      // a 10-Q that is silent about a customer does not end the relationship: the annual link stays
+      const updated = res.quarterly.links;
+      res.links = [...updated, ...res.links.filter(l => !updated.some(u => u.customer === l.customer))];
+    } catch (err) {
+      log.warn('10-Q read failed', { ticker: supplier, err: String(err).slice(0, 160) });
+    }
+  }
+  log.info('customer links', { ticker: supplier, accession: filing.accession, quarterly: res.quarterly?.filing.accession, links: res.links.length, unresolved: res.unresolved.length, unnamed: res.unnamed.length });
   return res;
 }
