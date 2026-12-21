@@ -4,15 +4,26 @@
 // any engine process can die and a new one resumes from these tables.
 //
 // Planes (graph-engineering reference architecture):
-//   control    → session, session_market, seed_file, global_flag, operator
-//   execution  → agent_task (the synaptic ledger / task DAG), engine_heartbeat
+//   control    → session, session_lease, session_market, seed_file, global_flag, operator
+//   execution  → agent_task (the synaptic ledger / task DAG), engine_heartbeat, feed_health
 //   artifact   → signal, agent_forecast, path_forecast, decision, trade_order
 //   graph      → mem_node, mem_edge (canonical vs draft, bi-temporal edges)
-//   evaluation → decision.verdict/reasons, evolution_trial, agent fitness
+//   evaluation → decision.verdict/reasons, evolution_trial, agent fitness,
+//                backtest_run, path_band, shadow_quote, shadow_quote_day
+//
+// Changing it without losing the paper record (measured on 2.10.1, 2026-12-21):
+// a new table, a new column at the END of a table with `.default(…)`, new
+// reducer arguments and public ↔ private all migrate in place. A new field in
+// a struct used as a column (RiskConfig, IntelConfig), a column anywhere but
+// the end, or one without a default does not: it needs `--delete-data`, and
+// then `npm run record:export` before and `npm run record:import` after.
 import { schema, table, t } from 'spacetimedb/server';
 
 // ───────────────────────────── shared object types ─────────────────────────────
 
+// Stored inside session.risk, so its shape is frozen: a new field here cannot
+// be migrated in place. New risk settings become session columns instead, as
+// strategyCaps did.
 export const RiskConfig = t.object('RiskConfig', {
   // fraction of full Kelly actually bet (0.25 = quarter Kelly)
   kellyFraction: t.f64(),
@@ -33,6 +44,12 @@ export const RiskConfig = t.object('RiskConfig', {
   maxOpenPositions: t.u32(),
   // 'reaction' (news shocks) | 'value' (fair value to resolution) | 'both'
   strategy: t.string(),
+});
+
+// The most of the bankroll one strategy may have at work.
+export const StrategyCap = t.object('StrategyCap', {
+  strategy: t.string(), // 'reaction' | 'value' | 'arb' | 'carry'
+  maxPct: t.f64(), // fraction of bankroll, 0..1
 });
 
 export const IntelConfig = t.object('IntelConfig', {
@@ -439,6 +456,111 @@ export const EquityScoreInput = t.object('EquityScoreInput', {
   excessReturn: t.option(t.f64()),
 });
 
+// A hypothetical resting order. Nothing here is ever sent to a venue.
+export const ShadowQuoteInput = t.object('ShadowQuoteInput', {
+  // caller's idempotency key, e.g. '<policy>:<conditionId>:<outcome>:<placed minute>'
+  ref: t.string(),
+  policy: t.string(),
+  conditionId: t.string(),
+  outcome: t.string(),
+  side: t.string(),
+  price: t.f64(),
+  size: t.f64(),
+  queueAhead: t.f64(),
+});
+
+// Cumulative progress of one quote, so a repeated call changes nothing.
+export const ShadowQuoteUpdateInput = t.object('ShadowQuoteUpdateInput', {
+  ref: t.string(),
+  // total shares filled so far, not the size of the latest fill
+  filledShares: t.f64(),
+  queueAhead: t.f64(),
+  cancel: t.bool(),
+});
+
+// Value per filled share against the mid one, five and thirty minutes later.
+export const ShadowMarkoutInput = t.object('ShadowMarkoutInput', {
+  ref: t.string(),
+  markoutOneMin: t.option(t.f64()),
+  markoutFiveMin: t.option(t.f64()),
+  markoutThirtyMin: t.option(t.f64()),
+});
+
+// What one policy earned on one market since its previous accrual.
+export const ShadowAccrualInput = t.object('ShadowAccrualInput', {
+  policy: t.string(),
+  conditionId: t.string(),
+  // minutes since the epoch of the last book sample included; picks the UTC day
+  // and makes a retry harmless (a sample at or before the stored one is ignored)
+  sampleMin: t.u32(),
+  minutes: t.u32(),
+  // amounts to ADD to the day
+  rewardUsd: t.f64(),
+  fillPnlUsd: t.f64(),
+  markoutUsd: t.f64(),
+  // levels as of the sample, which REPLACE the stored ones
+  inventoryShares: t.f64(),
+  inventoryMarkUsd: t.f64(),
+});
+
+export const BacktestRunInput = t.object('BacktestRunInput', {
+  id: t.string(),
+  strategy: t.string(),
+  params: t.string(),
+  fromMs: t.i64(),
+  toMs: t.i64(),
+  trades: t.u32(),
+  markets: t.u32(),
+  pnlUsd: t.f64(),
+  // absent when the sample is too small for an interval
+  pnlLowUsd: t.option(t.f64()),
+  pnlHighUsd: t.option(t.f64()),
+  detail: t.string(),
+});
+
+export const PathBandInput = t.object('PathBandInput', {
+  conditionId: t.string(),
+  // minutes since the epoch of the last price the forecast saw
+  madeAtMin: t.u32(),
+  horizonMin: t.u32(),
+  // 'timesfm-…' | 'naive' | …
+  model: t.string(),
+  q10: t.f64(),
+  q50: t.f64(),
+  q90: t.f64(),
+  priceAtMade: t.f64(),
+});
+
+export const PathBandScoreInput = t.object('PathBandScoreInput', {
+  key: t.string(),
+  realized: t.f64(),
+});
+
+export const EquityOrderInput = t.object('EquityOrderInput', {
+  ref: t.string(),
+  signalRef: t.string(),
+  symbol: t.string(),
+  side: t.string(),
+  qty: t.f64(),
+  mode: t.string(),
+  status: t.string(),
+  brokerOrderId: t.string(),
+  filledQty: t.f64(),
+  filledAvgPrice: t.f64(),
+  feeUsd: t.f64(),
+  exitReason: t.string(),
+});
+
+// The outcome of one poll of one feed.
+export const FeedPollInput = t.object('FeedPollInput', {
+  feed: t.string(),
+  ok: t.bool(),
+  // why the poll failed; ignored when ok
+  error: t.string(),
+  itemsDay: t.u32(),
+  medianLagSec: t.option(t.f64()),
+});
+
 export const TrialInput = t.object('TrialInput', {
   // 'agent:<id>' | 'reflex:<key>'
   subject: t.string(),
@@ -512,6 +634,20 @@ const session = table(
     thesis: t.string(),
     createdAt: t.timestamp(),
     updatedAt: t.timestamp(),
+    // per-strategy budgets; empty = none beyond the session-wide limits in `risk`
+    strategyCaps: t.array(StrategyCap).default([]),
+  }
+);
+
+// Which engine worker may size and trade a session right now. An in-process
+// mutex cannot see other workers; this row can. A holder that dies simply
+// lets the lease run out.
+const sessionLease = table(
+  { name: 'session_lease', public: true },
+  {
+    sessionId: t.u64().primaryKey(),
+    holder: t.string(),
+    expiresAt: t.timestamp(),
   }
 );
 
@@ -1090,6 +1226,147 @@ const equitySignal = table(
   }
 );
 
+// Orders behind equity signals: one row per order, so a round trip is an entry
+// row and an exit row sharing `signalRef`. Paper account or simulation only.
+const equityOrder = table(
+  { name: 'equity_order', public: true },
+  {
+    // deterministic from the signal, e.g. '<signalRef>:entry', and sent to the
+    // broker as the client order id so a retry cannot submit twice
+    ref: t.string().primaryKey(),
+    signalRef: t.string().index('btree'),
+    symbol: t.string(),
+    side: t.string(), // 'BUY' | 'SELL'
+    qty: t.f64(),
+    // 'pending' | 'submitted' | 'partial' | 'filled' | 'cancelled' | 'rejected' | 'expired'
+    status: t.string(),
+    // '' until the broker has answered, and always '' for a simulated order
+    brokerOrderId: t.string(),
+    filledQty: t.f64(),
+    filledAvgPrice: t.f64(),
+    submittedAt: t.timestamp(),
+    // when the order reached a final status
+    closedAt: t.option(t.timestamp()),
+    // on exit orders: 'horizon' | 'stop' | 'reversed'; '' on entries
+    exitReason: t.string(),
+    // 'paper' = the broker's paper account, 'sim' = filled from daily bars
+    mode: t.string(),
+    feeUsd: t.f64(),
+    updatedAt: t.timestamp(),
+  }
+);
+
+// Reward-quoting shadow book: orders that were never sent, filled from the
+// real trade tape, to learn whether quoting for rewards pays after adverse
+// fills. Every number in these two tables is hypothetical.
+const shadowQuote = table(
+  { name: 'shadow_quote', public: true },
+  {
+    ref: t.string().primaryKey(),
+    // which quoting rule placed it, so rules can be compared side by side
+    policy: t.string(),
+    conditionId: t.string().index('btree'),
+    outcome: t.string(), // 'YES' | 'NO'
+    side: t.string(), // 'BUY' | 'SELL'
+    price: t.f64(),
+    size: t.f64(),
+    // shares at this price still ahead of us in the queue
+    queueAhead: t.f64(),
+    placedAt: t.timestamp(),
+    status: t.string().index('btree'), // 'open' | 'filled' | 'cancelled'
+    filledShares: t.f64(),
+    // time of the first fill; a quote cancelled after a partial fill keeps it
+    filledAt: t.option(t.timestamp()),
+    markoutOneMin: t.option(t.f64()),
+    markoutFiveMin: t.option(t.f64()),
+    markoutThirtyMin: t.option(t.f64()),
+    updatedAt: t.timestamp(),
+  }
+);
+
+const shadowQuoteDay = table(
+  { name: 'shadow_quote_day', public: true },
+  {
+    // '<utcDay>:<policy>:<conditionId>'
+    key: t.string().primaryKey(),
+    utcDay: t.u32().index('btree'),
+    policy: t.string(),
+    conditionId: t.string(),
+    // net = rewardUsd + fillPnlUsd + inventoryMarkUsd; markoutUsd explains it, never add it
+    rewardUsd: t.f64(),
+    fillPnlUsd: t.f64(),
+    markoutUsd: t.f64(),
+    // YES minus NO shares held at the last sample
+    inventoryShares: t.f64(),
+    // unrealized: inventory at the bid minus what it cost
+    inventoryMarkUsd: t.f64(),
+    minutesQuoted: t.u32(),
+    lastSampleMin: t.u32(),
+    updatedAt: t.timestamp(),
+  }
+);
+
+// One finished backtest. The interval is part of the result: a point estimate
+// without it says nothing about an edge.
+const backtestRun = table(
+  { name: 'backtest_run', public: true },
+  {
+    id: t.string().primaryKey(),
+    strategy: t.string().index('btree'),
+    params: t.string(), // JSON
+    // period of history replayed
+    fromMs: t.i64(),
+    toMs: t.i64(),
+    trades: t.u32(),
+    markets: t.u32(),
+    pnlUsd: t.f64(),
+    pnlLowUsd: t.option(t.f64()),
+    pnlHighUsd: t.option(t.f64()),
+    detail: t.string(), // JSON
+    createdAt: t.timestamp(),
+  }
+);
+
+// One price band at one horizon, stored before the fact and scored once
+// against the realized price. path_forecast holds the whole path for the chart
+// and the trade gate but only for two days; these rows are what says whether
+// its 10–90% band really contains 80% of outcomes.
+const pathBand = table(
+  { name: 'path_band', public: true },
+  {
+    // '<conditionId>:<madeAtMin>:<horizonMin>:<model>'
+    key: t.string().primaryKey(),
+    conditionId: t.string().index('btree'),
+    madeAtMin: t.u32(),
+    horizonMin: t.u32(),
+    model: t.string(),
+    q10: t.f64(),
+    q50: t.f64(),
+    q90: t.f64(),
+    priceAtMade: t.f64(),
+    createdAt: t.timestamp(),
+    realized: t.option(t.f64()),
+    scoredAt: t.option(t.timestamp()),
+  }
+);
+
+const feedHealth = table(
+  { name: 'feed_health', public: true },
+  {
+    feed: t.string().primaryKey(),
+    // absent = never succeeded
+    lastOkAt: t.option(t.timestamp()),
+    consecutiveFailures: t.u32(),
+    itemsDay: t.u32(),
+    // published → ingested; absent when nothing arrived to measure
+    medianLagSec: t.option(t.f64()),
+    // start of the current run of failures; absent while healthy
+    failingSince: t.option(t.timestamp()),
+    lastError: t.string(),
+    updatedAt: t.timestamp(),
+  }
+);
+
 // Scheduled housekeeping: lease reaping + retention.
 const housekeepingTimer = table(
   { name: 'housekeeping_timer' },
@@ -1105,6 +1382,7 @@ const spacetimedb = schema({
   operatorRequest,
   globalFlag,
   session,
+  sessionLease,
   seedFile,
   sessionMarket,
   market,
@@ -1131,8 +1409,44 @@ const spacetimedb = schema({
   opportunity,
   equityLink,
   equitySignal,
+  equityOrder,
+  shadowQuote,
+  shadowQuoteDay,
+  backtestRun,
+  pathBand,
+  feedHealth,
   housekeepingTimer,
 });
 
 export default spacetimedb;
 export { housekeepingTimer };
+
+// Row types of the tables that make up the record (see restoreRecord).
+export const recordRows = {
+  session: session.rowType,
+  seedFile: seedFile.rowType,
+  sessionMarket: sessionMarket.rowType,
+  market: market.rowType,
+  newsItem: newsItem.rowType,
+  signal: signal.rowType,
+  agentForecast: agentForecast.rowType,
+  decision: decision.rowType,
+  tradeOrder: tradeOrder.rowType,
+  position: position.rowType,
+  equityPoint: equityPoint.rowType,
+  agent: agent.rowType,
+  evolutionTrial: evolutionTrial.rowType,
+  memNode: memNode.rowType,
+  memEdge: memEdge.rowType,
+  llmUsage: llmUsage.rowType,
+  calibrationSample: calibrationSample.rowType,
+  calibrator: calibrator.rowType,
+  reflex: reflex.rowType,
+  equityLink: equityLink.rowType,
+  equitySignal: equitySignal.rowType,
+  equityOrder: equityOrder.rowType,
+  shadowQuote: shadowQuote.rowType,
+  shadowQuoteDay: shadowQuoteDay.rowType,
+  backtestRun: backtestRun.rowType,
+  pathBand: pathBand.rowType,
+};
