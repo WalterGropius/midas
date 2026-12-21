@@ -5,7 +5,7 @@ import { DEFAULT_RISK } from '@midas/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config';
 import type { EngineCtx } from '../src/ctx';
-import { bandReport, forecastPaths, NAIVE, realizedAt, scoreBands } from '../src/intel/forecast';
+import { bandReport, centredName, forecastPaths, NAIVE, realizedAt, scoreBands } from '../src/intel/forecast';
 import { decide, noiseHalfWidth } from '../src/trade/decide';
 import { tsFromMs } from '../src/util/time';
 
@@ -95,6 +95,60 @@ describe('forecast task', () => {
     const p = tables.pathForecast![0];
     expect(p.q90[0] - p.q10[0]).toBeLessThan(0.05);
     expect(p.model).toContain(`band ${NAIVE}`);
+  });
+
+  it('keeps the hybrid band off by default, and behind its own record when switched on', async () => {
+    expect(config.modal.bandHybrid).toBe(false);
+    // a model whose median is off (0.6 against a last price near 0.5) with a 7-point half-width
+    const off = async (_: unknown, init: { body: string }) => {
+      const req = JSON.parse(init.body);
+      const fill = (x: number) => Array(req.horizon).fill(x);
+      return new Response(JSON.stringify({ forecasts: req.series.map((s: Row) => ({ id: s.id, point: fill(0.6), q10: fill(0.53), q50: fill(0.6), q90: fill(0.67), model: MODEL })) }), { status: 200 });
+    };
+    vi.stubGlobal('fetch', vi.fn(off));
+    const bars = { '0xa': wiggle(NOW, 600) };
+    const last = bars['0xa'][bars['0xa'].length - 1].close;
+    const HYBRID = centredName(MODEL);
+    const now = NOW / MIN;
+    // a scored record in which the hybrid has beaten the random walk and the model's own band has not
+    const record = Array.from({ length: 400 }, (_, i) => {
+      const tight = { q10: 0.49, q50: 0.5, q90: 0.51 };
+      const wide = { q10: 0.3, q50: 0.45, q90: 0.7 };
+      const at = { conditionId: `0x${i % 10}`, madeAtMin: now - 1440 * (1 + (i % 8)) - i, horizonMin: 30, realized: 0.5, scoredAt: tsFromMs(NOW) };
+      return [{ ...at, key: `h${i}`, model: HYBRID, ...tight }, { ...at, key: `m${i}`, model: MODEL, ...wide }, { ...at, key: `n${i}`, model: NAIVE, ...wide }];
+    }).flat();
+
+    // flag off: the hybrid is neither sampled nor allowed to set the gate, whatever its record says
+    const a = fakeCtx({ market: [market()], pathBand: [...record] }, bars);
+    expect((await run(a.ctx)).result.gateBand).toBe(NAIVE);
+    expect(a.tables.pathBand!.filter(b => b.key.endsWith(HYBRID) && b.realized === undefined)).toHaveLength(0);
+    expect(a.tables.pathForecast![0].model).toBe(`${MODEL}, band ${NAIVE}`);
+
+    config.modal.bandHybrid = true;
+    try {
+      // flag on, no record yet: the hybrid is sampled next to the others and the random walk keeps the gate
+      const b = fakeCtx({ market: [market()] }, bars);
+      expect((await run(b.ctx)).result.gateBand).toBe(NAIVE);
+      const sampled = b.tables.pathBand!.filter(x => x.model === HYBRID);
+      expect(sampled.map(x => x.horizonMin).sort((x, y) => x - y)).toEqual([30, 120]);
+      for (const x of sampled) {
+        expect(x.q50).toBeCloseTo(last, 9);
+        expect(x.q10).toBeLessThan(last);
+        expect(x.q90).toBeGreaterThan(last);
+        expect(x.q90 - x.q10).toBeGreaterThan(0.1); // the model's width survives the move
+      }
+      expect(b.tables.pathForecast![0].model).toBe(`${MODEL}, band ${NAIVE}`);
+      // flag on and the hybrid has earned it: its band, centred on the last price, reaches the gate
+      const c = fakeCtx({ market: [market()], pathBand: [...record] }, bars);
+      expect((await run(c.ctx)).result.gateBand).toBe(HYBRID);
+      const p = c.tables.pathForecast![0];
+      expect(p.model).toBe(`${MODEL}, band centred`);
+      expect(p.q10[0]).toBeLessThan(last);
+      expect(p.q90[0]).toBeGreaterThan(last);
+      expect(p.q10[0]).toBeLessThan(0.53); // not the model's own band, which sits wholly above the price
+    } finally {
+      config.modal.bandHybrid = false;
+    }
   });
 
   it('samples a market again only when its last sample has run its course', async () => {

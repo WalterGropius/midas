@@ -10,7 +10,13 @@
 // both are kept in `path_band` and scored once against the price that followed.
 // The stored forecast carries the random walk's band until the model has
 // beaten it out of sample. The model's path is drawn either way.
-import { bandRecord, compareBands, overlayShock, randomWalkForecast, type BandComparison, type ScoredBand } from '@midas/core';
+//
+// MIDAS_BAND_HYBRID=1 (off by default) makes the candidate the model's width
+// around the last price instead of the model's own band: a pre-registered test
+// (modal/eval/PREREG-leads.md) found the model loses on its median, not its
+// width. The flag only changes which band is sampled and scored as the
+// candidate; it still has to beat the random walk in `path_band` to set the gate.
+import { bandRecord, compareBands, logit, overlayShock, randomWalkForecast, sigmoid, type BandComparison, type ScoredBand } from '@midas/core';
 import type { PathBandInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -24,6 +30,8 @@ const log = logger('forecast');
 
 /** the baseline's own name in `path_band` and `path_forecast` */
 export const NAIVE = 'logit-random-walk';
+/** the hybrid's name in `path_band`: the model's width, the last price as its median */
+export const centredName = (model: string) => `${model}, centred`;
 /** markets per request; the service takes up to 1,024 and runs them through the GPU together */
 const BATCH = 512;
 
@@ -61,6 +69,13 @@ function resample(bars: { tsMs: number; close: number }[], stepSec: number, maxP
 interface Band {
   q10: number[];
   q90: number[];
+}
+
+/** The model's band moved, in log-odds, so that its median sits on the last price. */
+export function centredBand(f: { q10: number[]; q50?: number[]; point: number[]; q90: number[] }, last: number): Band {
+  const mid = f.q50 ?? f.point;
+  const shift = (q: number[]) => q.map((x, i) => sigmoid(logit(x) - logit(mid[i]) + logit(last)));
+  return { q10: shift(f.q10), q90: shift(f.q90) };
 }
 
 /** Bands are scored at a quarter of the horizon and at its end. */
@@ -167,7 +182,9 @@ export const forecastPaths: Handler = async ctx => {
   const madeAtMs = Date.now();
   const byId = await askModel(series, horizon);
   const model = [...byId.values()][0]?.model;
-  const report = bandReport(ctx.conn, model);
+  const hybrid = config.modal.bandHybrid;
+  const candidate = model && hybrid ? centredName(model) : model;
+  const report = bandReport(ctx.conn, candidate);
 
   const lastSample = new Map<string, number>();
   for (const b of ctx.conn.db.pathBand.iter()) lastSample.set(b.conditionId, Math.max(lastSample.get(b.conditionId) ?? 0, b.madeAtMin));
@@ -179,6 +196,7 @@ export const forecastPaths: Handler = async ctx => {
     const f = byId.get(s.id);
     const rw = randomWalkForecast(s.values, horizon);
     const last = s.values[s.values.length - 1];
+    const own: Band | undefined = f && hybrid ? centredBand(f, last) : f;
     // a new sample starts when the previous one has run its course, so scored windows never overlap
     if (madeAtMin - (lastSample.get(s.id) ?? 0) >= fullMin) {
       for (const step of sampleSteps(horizon)) {
@@ -190,6 +208,7 @@ export const forecastPaths: Handler = async ctx => {
         };
         add(NAIVE, rw.q10[i], rw.point[i], rw.q90[i]);
         if (f) add(f.model, f.q10[i], (f.q50 ?? f.point)[i], f.q90[i]);
+        if (f && own && hybrid) add(centredName(f.model), own.q10[i], last, own.q90[i]);
       }
     }
     let point = f?.point ?? rw.point;
@@ -206,8 +225,8 @@ export const forecastPaths: Handler = async ctx => {
     // TimesFM answers a history without a single change with q10 = q90. A band without width
     // would switch the noise gate off for exactly the markets nobody is trading, so it never
     // reaches the gate, whatever the model has earned elsewhere.
-    const earned = f !== undefined && report.gateBand === f.model && hasWidth(f);
-    const band: Band = earned ? f : rw;
+    const earned = f !== undefined && own !== undefined && report.gateBand === candidate && hasWidth(own);
+    const band: Band = earned ? own : rw;
     await ctx.conn.reducers.insertPathForecast({
       forecast: {
         conditionId: s.id,
@@ -217,7 +236,7 @@ export const forecastPaths: Handler = async ctx => {
         point,
         q10: band.q10,
         q90: band.q90,
-        model: f && !earned ? `${f.model}, band ${NAIVE}` : (f?.model ?? NAIVE),
+        model: f && !earned ? `${f.model}, band ${NAIVE}` : f && hybrid ? `${f.model}, band centred` : (f?.model ?? NAIVE),
         newsAdjusted: adjusted,
       },
     });
@@ -226,7 +245,7 @@ export const forecastPaths: Handler = async ctx => {
   const live = bands.filter(b => (b.madeAtMin + b.horizonMin) * 60_000 > Date.now() + 60_000);
   if (live.length) await ctx.conn.reducers.insertPathBands({ bands: live });
 
-  const versus = report.models.find(m => m.model === model);
+  const versus = report.models.find(m => m.model === candidate);
   if (versus) {
     log.info('bands', {
       gate: report.gateBand,
