@@ -18,8 +18,8 @@
 // bar dated strictly after it, so a score can never use the bar that produced
 // the signal. Both choices can cost a day; neither can see the future.
 //
-// Nothing here knows about a broker. These functions propose and score; the
-// engine decides whether anything is ever sent anywhere.
+// Nothing here knows about a broker. These functions propose, manage and score;
+// the engine decides whether anything is ever sent anywhere.
 
 export const DAY_MS = 86_400_000;
 
@@ -503,4 +503,174 @@ export function scoreShadow(
     }
   }
   return score;
+}
+
+// ───────────────────────── order lifecycle ─────────────────────────
+//
+// One set of rules for the broker's paper account and for the simulation:
+// decisions are taken on completed sessions and orders go in for the next open.
+// Only who fills them differs, so the two records can be compared.
+
+export const EQUITY_EXECUTION_DEFAULTS = {
+  /** a simulated fill is this much worse than the open, on each side */
+  slippageBps: 5,
+  /** fees on each side; the SEC's fee on sales is 0.206 bp (since 2026-04-04), rounded well up */
+  feeBps: 1,
+  /** an entry that found no session for this long is dropped, not chased (covers long weekends) */
+  maxEntryWaitDays: 6,
+};
+
+export type EquityExecutionParams = typeof EQUITY_EXECUTION_DEFAULTS;
+
+/** What the lifecycle reads from an order row. */
+export interface EquityOrderState {
+  ref: string;
+  /** the entry and every exit of one round trip share it */
+  signalRef: string;
+  symbol: string;
+  side: string; // 'BUY' | 'SELL'
+  mode: string; // 'paper' | 'sim'
+  qty: number;
+  status: string;
+  filledQty: number;
+  filledAvgPrice: number;
+  feeUsd: number;
+  exitReason: string;
+  submittedMs: number;
+}
+
+const ORDER_DONE = new Set(['filled', 'cancelled', 'rejected', 'expired']);
+/** True once nothing more can happen to the order. */
+export const equityOrderDone = (o: { status: string }) => ORDER_DONE.has(o.status);
+
+export interface EquityPosition<O extends EquityOrderState = EquityOrderState> {
+  entry: O;
+  /** oldest first; each one was for everything still held at the time */
+  exits: O[];
+  /** an order that can still fill; nothing new is decided while there is one */
+  working?: O;
+  /** shares held now, in today's shares if a split came between entry and exit */
+  openQty: number;
+  /** something is held or may still fill */
+  live: boolean;
+  /** sales − purchases − fees: a result only once the position is no longer live */
+  cashUsd: number;
+}
+
+/** Round trips from their order rows. The rows are the only state there is. */
+export function equityPositions<O extends EquityOrderState>(orders: Iterable<O>): EquityPosition<O>[] {
+  const bySignal = new Map<string, O[]>();
+  for (const o of orders) bySignal.set(o.signalRef, [...(bySignal.get(o.signalRef) ?? []), o]);
+  const out: EquityPosition<O>[] = [];
+  for (const rows of bySignal.values()) {
+    const entry = rows.find(o => o.side === 'BUY');
+    if (!entry) continue;
+    const exits = rows.filter(o => o.side === 'SELL').sort((a, b) => a.submittedMs - b.submittedMs || a.ref.localeCompare(b.ref));
+    const last = exits.at(-1);
+    const openQty = last ? last.qty - last.filledQty : entry.filledQty;
+    const working = rows.find(o => !equityOrderDone(o));
+    const cashUsd = rows.reduce((s, o) => s + (o.side === 'SELL' ? 1 : -1) * o.filledQty * o.filledAvgPrice - o.feeUsd, 0);
+    out.push({ entry, exits, working, openQty, live: openQty > 0 || working !== undefined, cashUsd });
+  }
+  return out;
+}
+
+/**
+ * Dollars committed across live positions: held shares at cost or at the last
+ * close, whichever is more, plus what a working entry may still buy. NaN when a
+ * working entry has no price, which the sizer refuses.
+ */
+export function equityExposure(positions: Iterable<EquityPosition>, lastClose: (symbol: string) => number | undefined): number {
+  let usd = 0;
+  for (const p of positions) {
+    if (!p.live) continue;
+    const close = lastClose(p.entry.symbol);
+    if (p.openQty > 0) usd += p.openQty * Math.max(p.entry.filledAvgPrice, close ?? 0);
+    if (p.working === p.entry) usd += (p.entry.qty - p.entry.filledQty) * (close ?? NaN);
+  }
+  return usd;
+}
+
+// US sessions run 09:30–16:00 New York, so they open at 13:30 UTC at the
+// earliest and close at 20:00 UTC at the earliest.
+const EARLIEST_OPEN_MS = 13.5 * 3_600_000;
+const EARLIEST_CLOSE_MS = 20 * 3_600_000;
+
+/**
+ * Whether an order could have filled in this session. The broker fills until
+ * the close; a simulated order only gets opens that came after it.
+ */
+const couldFill = (o: Pick<EquityOrderState, 'mode' | 'submittedMs'>, b: DailyBar) =>
+  b.tMs + (o.mode === 'sim' ? EARLIEST_OPEN_MS : EARLIEST_CLOSE_MS) > o.submittedMs;
+
+export type SimulatedFill = { status: 'filled'; tMs: number; price: number; feeUsd: number } | { status: 'expired' };
+
+/** A simulated market order: the first open after it, less slippage and fees. Undefined = still waiting for that session. */
+export function simulateFill(
+  o: Pick<EquityOrderState, 'mode' | 'side' | 'qty' | 'submittedMs'>,
+  bars: readonly DailyBar[],
+  asOfMs: number,
+  params: Partial<EquityExecutionParams> = {}
+): SimulatedFill | undefined {
+  const p = { ...EQUITY_EXECUTION_DEFAULTS, ...params };
+  const bar = visibleBars(bars, asOfMs).find(b => couldFill(o, b));
+  const buy = o.side === 'BUY';
+  // an exit waits however long it takes; an entry must not buy on old news
+  if (buy && (bar?.tMs ?? asOfMs - DAY_MS) - o.submittedMs > p.maxEntryWaitDays * DAY_MS) return { status: 'expired' };
+  if (!bar) return undefined;
+  const price = bar.open * (1 + ((buy ? 1 : -1) * p.slippageBps) / 10_000);
+  return { status: 'filled', tMs: bar.tMs, price, feeUsd: equityFee(o.qty, price, p) };
+}
+
+/** The stated cost of a fill. Paper accounts leave fees out, so it is booked on their fills too. */
+export function equityFee(qty: number, price: number, params: Partial<EquityExecutionParams> = {}): number {
+  return (qty * price * (params.feeBps ?? EQUITY_EXECUTION_DEFAULTS.feeBps)) / 10_000;
+}
+
+/**
+ * Shares that one share bought at `fillPrice` has become. Bars are adjusted for
+ * splits after the fact and a recorded fill is not, so without this a 10:1
+ * split reads as a 90% loss. Differences a session or a dividend can explain
+ * count as no split.
+ */
+export function splitRatio(fillPrice: number, entryBar: DailyBar): number {
+  if (!pos(fillPrice) || !validBar(entryBar)) return 1;
+  if (fillPrice >= entryBar.low / 1.25 && fillPrice <= entryBar.high * 1.25) return 1;
+  const r = fillPrice / entryBar.open;
+  if (r < 1) return 1 / Math.round(1 / r);
+  return r >= 4 ? Math.round(r) : Math.round(2 * r) / 2;
+}
+
+export interface EquityExitDecision {
+  /** undefined = keep holding */
+  reason?: 'stop' | 'reversed' | 'horizon';
+  /** see splitRatio */
+  split: number;
+}
+
+/**
+ * Whether a held position should be sold at the next open.
+ *   stop     — a completed session traded at or below the stop. The sale is at
+ *              the next open, which can be well below it: that is the real cost
+ *              of a stop nobody was watching. On the entry session only the
+ *              close is certain to have come after the fill.
+ *   reversed — the caller found a newer signal pointing the other way.
+ *   horizon  — held for `horizonDays` sessions, or for as many calendar days as
+ *              those can take: missing bars must not keep a position forever.
+ */
+export function evaluateEquityExit(
+  p: { entry: Pick<EquityOrderState, 'mode' | 'submittedMs' | 'filledAvgPrice'>; horizonDays: number; stopPrice?: number; reversed?: boolean },
+  bars: readonly DailyBar[],
+  asOfMs: number
+): EquityExitDecision {
+  const held = visibleBars(bars, asOfMs).filter(b => couldFill(p.entry, b));
+  const split = held.length ? splitRatio(p.entry.filledAvgPrice, held[0]) : 1;
+  if (pos(p.stopPrice)) {
+    const stop = p.stopPrice / split;
+    if (held.some((b, i) => (i === 0 ? b.close : b.low) <= stop)) return { reason: 'stop', split };
+  }
+  if (p.reversed) return { reason: 'reversed', split };
+  const calendarDays = Math.ceil((p.horizonDays * 7) / 5) + EQUITY_EXECUTION_DEFAULTS.maxEntryWaitDays;
+  if (held.length >= p.horizonDays || asOfMs - p.entry.submittedMs >= calendarDays * DAY_MS) return { reason: 'horizon', split };
+  return { split };
 }

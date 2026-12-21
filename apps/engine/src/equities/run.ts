@@ -1,31 +1,47 @@
-// The equities loop: read filings, record rule-based candidates, score them.
+// The equities loop: read filings, record rule-based candidates, carry them
+// through an order's life, score them.
 //
 // Nothing here forecasts with a model. Supply-chain "customer momentum" buys
 // a supplier whose disclosed customers have risen while it has not; the IPO
 // playbook never buys on listing day and waits for a base. Whether either
 // carries an edge today is exactly what the record is for: every candidate is
 // written before the fact (`equity_signal`) and scored later against realized
-// prices, net of costs and against a benchmark. Orders, when asked for, go to
-// the broker's paper endpoint only — there is no live equities path.
+// prices, net of costs and against a benchmark.
+//
+// Actionable candidates also become orders (`equity_order`), from entry to
+// exit: on the broker's paper account when asked for, otherwise filled from
+// daily bars by the same rules. There is no live equities path.
 import {
   avgDailyDollarVolume,
   customerMomentum,
   dailyVolatility,
+  equityExposure,
+  equityFee,
+  equityOrderDone,
+  equityPositions,
+  evaluateEquityExit,
   evaluateIpo,
   scoreShadow,
   selectCustomerMomentum,
+  simulateFill,
   sizeEquityPosition,
   trailingReturn,
+  visibleBars,
   DAY_MS,
+  EQUITY_EXECUTION_DEFAULTS,
+  EQUITY_SIZING_DEFAULTS,
   type DailyBar,
+  type EquityPosition,
   type SupplyLink,
 } from '@midas/core';
+import type { EquityOrder, EquityOrderInput, EquitySignal } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import type { Handler } from '../ledger/types';
+import { keyedMutex } from '../util/async';
 import { msFromTs, tsFromMs, utcDay } from '../util/time';
-import { AlpacaClient } from './alpaca';
+import { AlpacaClient, num, OrderRefused, orderStatus, type AlpacaOrder } from './alpaca';
 import { fetchCustomerLinks, loadTickerIndex } from './edgar';
 import { defaultFetch, fetchText, type FetchLike } from './http';
 import { fetchIpoCalendar, toIpoRecord } from './ipo-calendar';
@@ -114,7 +130,6 @@ interface Draft {
   sizeUsd: number;
   stopPrice: number;
   reasons: string[];
-  shares: number;
 }
 
 /** Candidates for today, from prices as they stood at the last close. */
@@ -152,7 +167,6 @@ export const equityScan: Handler = async ctx => {
         sizeUsd: reasons.length === 0 ? (s?.notional ?? 0) : 0,
         stopPrice: 0,
         reasons: reasons.length ? reasons : [`customers ${(100 * (c.customerReturn ?? 0)).toFixed(1)}% vs own ${(100 * (c.ownReturn ?? 0)).toFixed(1)}% over the lookback`],
-        shares: reasons.length === 0 ? (s?.shares ?? 0) : 0,
       });
     }
   }
@@ -181,12 +195,12 @@ export const equityScan: Handler = async ctx => {
             strategy: 'ipo',
             ticker: ipo.ticker,
             direction: ok ? 1 : 0,
-            horizonDays: e.horizonDays,
+            // the playbook leaves before the lock-up expires, however long the horizon is set
+            horizonDays: Math.max(1, Math.min(e.horizonDays, Math.floor((((d.timeExitMs ?? Infinity) - now) / DAY_MS) * (5 / 7)))),
             score: d.refPrice && d.baseHigh ? d.refPrice / d.baseHigh - 1 : 0,
             sizeUsd: ok ? (s?.notional ?? 0) : 0,
             stopPrice: d.stopPrice ?? 0,
             reasons: [...d.reasons, ...(s && s.shares === 0 ? s.reasons : [])],
-            shares: ok ? (s?.shares ?? 0) : 0,
           });
         }
       } catch (err) {
@@ -195,25 +209,226 @@ export const equityScan: Handler = async ctx => {
     }
   }
 
-  // ── optional paper orders; the client refuses any non-paper endpoint
-  const orderIds = new Map<string, string>();
-  if (e.paperOrders && e.alpacaKeyId && e.alpacaSecretKey) {
-    const broker = new AlpacaClient({ keyId: e.alpacaKeyId, secretKey: e.alpacaSecretKey });
-    for (const d of drafts.filter(x => x.direction === 1 && x.shares > 0)) {
-      if ([...ctx.conn.db.equitySignal.iter()].some(s => s.ref === d.ref)) continue;
-      try {
-        const o = await broker.submitOrderOnce({ symbol: d.ticker, qty: d.shares, side: 'buy', type: 'market', clientOrderId: d.ref });
-        orderIds.set(d.ref, o.id);
-      } catch (err) {
-        log.warn('paper order failed', { ticker: d.ticker, err: String(err).slice(0, 200) });
-      }
+  if (drafts.length) {
+    // orders are kept in `equity_order`, which points back here by ref
+    await ctx.conn.reducers.insertEquitySignals({ signals: drafts.map(d => ({ ...d, orderId: '' })) });
+  }
+  return { result: { links: links.length, ipos, signals: drafts.length, actionable: drafts.filter(d => d.direction === 1).length } };
+};
+
+// ───────────────────────── orders ─────────────────────────
+
+/** A signal is about the next open: past this age it is not entered, and an entry the broker never got is dropped. */
+const ENTRY_FRESH_MS = DAY_MS;
+
+const ordersLock = keyedMutex();
+
+type Order = EquityOrder & { submittedMs: number };
+
+export interface OrderDeps {
+  /** the paper account; undefined without keys */
+  broker?: AlpacaClient;
+  /** MIDAS_EQUITY_PAPER_ORDERS. When off nothing is sent, but orders already sent are still followed. */
+  send: boolean;
+  bars(ticker: string): Promise<DailyBar[]>;
+  now: number;
+}
+
+const withMs = (o: EquityOrder): Order => ({ ...o, submittedMs: msFromTs(o.submittedAt) });
+const orderRows = (ctx: EngineCtx): Order[] => [...ctx.conn.db.equityOrder.iter()].map(withMs);
+
+/** Orders are followed for as long as something is open, even after the plane is switched off. */
+export function equityOrdersDue(ctx: EngineCtx): boolean {
+  return equitiesEnabled() || equityPositions(orderRows(ctx)).some(p => p.live);
+}
+
+/** Writes an order and returns it as stored: the first worker to write a ref decides what it is. */
+async function saveOrder(ctx: EngineCtx, o: EquityOrderInput): Promise<Order> {
+  const { ref, signalRef, symbol, side, qty, mode, status, brokerOrderId, filledQty, filledAvgPrice, feeUsd, exitReason } = o;
+  await ctx.conn.reducers.upsertEquityOrders({ orders: [{ ref, signalRef, symbol, side, qty, mode, status, brokerOrderId, filledQty, filledAvgPrice, feeUsd, exitReason }] });
+  const row = ctx.conn.db.equityOrder.ref.find(ref);
+  if (!row) throw new Error(`equity order ${ref} was not stored`);
+  return withMs(row);
+}
+
+/** Brings one unfinished order up to date with whoever fills it, sending it first if the broker never got it. */
+async function settleOrder(ctx: EngineCtx, d: OrderDeps, o: Order): Promise<Order> {
+  const save = async (patch: Partial<EquityOrderInput>) => {
+    const after = await saveOrder(ctx, { ...o, ...patch });
+    if (after.filledQty > o.filledQty) {
+      const [trip] = equityPositions(orderRows(ctx).filter(r => r.signalRef === after.signalRef));
+      const why = after.exitReason ? ` (${after.exitReason})` : '';
+      const net = trip && !trip.live ? `, round trip ${trip.cashUsd >= 0 ? '+' : '−'}$${Math.abs(trip.cashUsd).toFixed(2)} after costs` : '';
+      const message = `${after.mode.toUpperCase()} equity ${after.side} ${after.filledQty} of ${after.qty} ${after.symbol} @ ${after.filledAvgPrice.toFixed(2)}${why}${net}`;
+      ctx.activity({ sessionId: 0n, level: 'info', kind: 'fill', message, refId: after.ref });
+    }
+    return after;
+  };
+  if (o.mode === 'sim') {
+    const f = simulateFill(o, await d.bars(o.symbol), d.now);
+    if (!f) return o;
+    return save(f.status === 'filled' ? { status: 'filled', filledQty: o.qty, filledAvgPrice: f.price, feeUsd: f.feeUsd } : { status: 'expired' });
+  }
+  if (!d.broker) return o;
+
+  // an exit is sent however late it is
+  const stale = o.side === 'BUY' && d.now - o.submittedMs > ENTRY_FRESH_MS;
+  let b: AlpacaOrder | undefined;
+  try {
+    b =
+      o.status === 'pending' && d.send && !stale
+        ? await d.broker.submitOrderOnce({ symbol: o.symbol, qty: o.qty, side: o.side === 'BUY' ? 'buy' : 'sell', type: 'market', clientOrderId: o.ref })
+        : await d.broker.orderByClientId(o.ref);
+  } catch (err) {
+    if (err instanceof OrderRefused) {
+      log.warn('paper order refused', { ref: o.ref, err: `${err.message} ${err.body}`.slice(0, 200) });
+      return save({ status: 'rejected' });
+    }
+    // no answer is not a no: the next run asks for the order by its id before sending anything
+    log.warn('broker did not answer', { ref: o.ref, err: String(err).slice(0, 200) });
+    return o;
+  }
+  if (!b) {
+    // day orders live for one session, so one the broker has lost for this long is over
+    const gone = o.status === 'pending' ? stale : d.now - o.submittedMs > EQUITY_EXECUTION_DEFAULTS.maxEntryWaitDays * DAY_MS;
+    return gone ? save({ status: 'expired' }) : o;
+  }
+  const filledQty = num(b.filled_qty) ?? 0;
+  const filledAvgPrice = num(b.filled_avg_price) ?? 0;
+  if (filledQty > 0 && filledAvgPrice <= 0) {
+    log.warn('fill without a price', { ref: o.ref, status: b.status });
+    return o;
+  }
+  const status = orderStatus(b);
+  if (status === o.status && filledQty === o.filledQty && b.id === o.brokerOrderId) return o;
+  return save({ status, brokerOrderId: b.id, filledQty, filledAvgPrice, feeUsd: equityFee(filledQty, filledAvgPrice) });
+}
+
+/** A newer signal of the same playbook on the same name points the other way. A missing score is stored as 0 and says nothing. */
+function signalReversed(s: EquitySignal, all: readonly EquitySignal[]): boolean {
+  let newest: EquitySignal | undefined;
+  for (const x of all) if (x.id > s.id && x.strategy === s.strategy && x.ticker === s.ticker && (!newest || x.id > newest.id)) newest = x;
+  return newest !== undefined && newest.score * s.direction < 0;
+}
+
+/**
+ * One pass over every equity order: settle what is working, exit what the rules
+ * say to, enter fresh signals within the caps. Everything is derived from the
+ * rows and the refs are deterministic, so a pass can die anywhere and the next
+ * one, on any worker, picks up from there.
+ */
+export async function advanceEquityOrders(ctx: EngineCtx, d: OrderDeps) {
+  const e = config.equities;
+  const signals = [...ctx.conn.db.equitySignal.iter()].sort((a, b) => Number(a.id - b.id));
+  const positions = () => equityPositions(orderRows(ctx)).filter(p => p.live);
+  const lastClose = async (symbol: string) => visibleBars(await d.bars(symbol), d.now).at(-1)?.close;
+  const exposure = async (ps: EquityPosition<Order>[]) => {
+    const close = new Map<string, number | undefined>();
+    for (const p of ps) close.set(p.entry.symbol, await lastClose(p.entry.symbol));
+    return equityExposure(ps, s => close.get(s));
+  };
+  const skipped: string[] = [];
+  let settled = 0;
+  let exits = 0;
+  let entries = 0;
+
+  for (const o of orderRows(ctx)) if (!equityOrderDone(o) && equityOrderDone(await settleOrder(ctx, d, o))) settled++;
+
+  // ── exits
+  const open = positions().filter(p => p.openQty > 0 && !p.working);
+  let held: Map<string, number> | undefined;
+  if (d.broker && d.send && open.some(p => p.entry.mode === 'paper')) {
+    try {
+      held = new Map((await d.broker.positions()).map(p => [p.symbol, num(p.qty) ?? 0]));
+    } catch (err) {
+      log.warn('broker positions unavailable', { err: String(err).slice(0, 200) });
     }
   }
-  if (drafts.length) {
-    await ctx.conn.reducers.insertEquitySignals({ signals: drafts.map(({ shares: _shares, ...d }) => ({ ...d, orderId: orderIds.get(d.ref) ?? '' })) });
+  for (const p of open) {
+    const { symbol, mode, signalRef } = p.entry;
+    const sig = signals.find(s => s.ref === signalRef);
+    const last = p.exits.at(-1);
+    // an exit once decided stands; an attempt that did not sell everything is repeated the next day
+    if (last && utcDay(last.submittedMs) === utcDay(d.now)) continue;
+    const x = evaluateEquityExit(
+      { entry: p.entry, horizonDays: sig?.horizonDays ?? e.horizonDays, stopPrice: sig?.stopPrice, reversed: sig && signalReversed(sig, signals) },
+      await d.bars(symbol),
+      d.now
+    );
+    const exitReason = last?.exitReason || x.reason;
+    if (!exitReason) continue;
+    let qty = last ? p.openQty : p.openQty * x.split;
+    if (mode === 'paper') {
+      if (!held) {
+        skipped.push(`${symbol}: exit (${exitReason}) waits for the broker${d.send ? '' : ': MIDAS_EQUITY_PAPER_ORDERS is off'}`);
+        continue;
+      }
+      // the account has the last word on what there is to sell: more than it holds would open a short
+      const have = Math.floor(held.get(symbol) ?? 0);
+      qty = last || x.split === 1 ? Math.min(have, qty) : have;
+      if (qty < 1) {
+        skipped.push(`${symbol}: exit (${exitReason}) but the paper account holds none`);
+        continue;
+      }
+    }
+    const ref = `${signalRef}:exit${p.exits.length ? `:${p.exits.length + 1}` : ''}`;
+    const row = await saveOrder(ctx, { ref, signalRef, symbol, side: 'SELL', qty, mode, status: mode === 'paper' ? 'pending' : 'submitted', brokerOrderId: '', filledQty: 0, filledAvgPrice: 0, feeUsd: 0, exitReason });
+    exits++;
+    if (mode === 'paper') await settleOrder(ctx, d, row);
   }
-  return { result: { links: links.length, ipos, signals: drafts.length, actionable: drafts.filter(d => d.direction === 1).length, orders: orderIds.size } };
-};
+
+  // ── entries
+  const mode = d.broker && d.send ? 'paper' : 'sim';
+  const capUsd = e.equityUsd * EQUITY_SIZING_DEFAULTS.maxGrossFrac;
+  const taken = new Set(orderRows(ctx).map(o => o.signalRef));
+  for (const s of signals) {
+    if (s.direction !== 1 || taken.has(s.ref) || d.now - msFromTs(s.createdAt) > ENTRY_FRESH_MS) continue;
+    const live = positions();
+    // one position per name, so the per-name cap holds and round trips never overlap
+    if (live.some(p => p.entry.symbol === s.ticker)) {
+      skipped.push(`${s.ticker}: already held`);
+      continue;
+    }
+    const bars = await d.bars(s.ticker);
+    const price = (await lastClose(s.ticker)) ?? NaN;
+    const size = sizeEquityPosition({ equity: e.equityUsd, price, dailyVol: dailyVolatility(bars, d.now) ?? NaN, avgDailyDollarVolume: avgDailyDollarVolume(bars, d.now) ?? NaN, grossExposure: await exposure(live) });
+    if (size.shares === 0) {
+      skipped.push(`${s.ticker}: ${size.reasons.join(', ')}`);
+      continue;
+    }
+    const row = await saveOrder(ctx, { ref: `${s.ref}:entry`, signalRef: s.ref, symbol: s.ticker, side: 'BUY', qty: size.shares, mode, status: mode === 'paper' ? 'pending' : 'submitted', brokerOrderId: '', filledQty: 0, filledAvgPrice: 0, feeUsd: 0, exitReason: '' });
+    // another worker wrote this very order first; it may already be at the broker, so it stays theirs
+    if (row.updatedAt.microsSinceUnixEpoch !== row.submittedAt.microsSinceUnixEpoch) continue;
+    // Another worker may also have sized a different order against the same
+    // room. Commits reach every cache in one order, so of two such orders the
+    // later writer sees both: check again before anything is sent. Both may
+    // stand down, never neither. (The rows' timestamps do not follow the
+    // commit order strictly enough to pick a winner by.)
+    const others = positions().filter(p => p.entry.ref !== row.ref);
+    if (others.some(p => p.entry.symbol === row.symbol) || !((await exposure(others)) + row.qty * price <= capUsd)) {
+      await saveOrder(ctx, { ...row, status: 'cancelled' });
+      skipped.push(`${s.ticker}: another worker took the room`);
+      continue;
+    }
+    entries++;
+    if (mode === 'paper') await settleOrder(ctx, d, row);
+  }
+
+  if (skipped.length) log.info('equity orders held back', { n: skipped.length, first: skipped[0] });
+  return { mode, settled, exits, entries, live: positions().length, skipped: skipped.slice(0, 20) };
+}
+
+/** Follow every equity order from entry to exit: on the paper account when asked for, simulated otherwise. */
+export const equityOrders: Handler = ctx =>
+  ordersLock('equity', async () => {
+    const e = config.equities;
+    const now = Date.now();
+    const from = Math.min(now - 120 * DAY_MS, ...equityPositions(orderRows(ctx)).filter(p => p.live).map(p => p.entry.submittedMs - 10 * DAY_MS));
+    const cache = new Map<string, Promise<DailyBar[]>>();
+    const bars = (t: string) => cache.get(t) ?? cache.set(t, dailyBars(t, from)).get(t)!;
+    const broker = e.alpacaKeyId && e.alpacaSecretKey ? new AlpacaClient({ keyId: e.alpacaKeyId, secretKey: e.alpacaSecretKey }) : undefined;
+    return { result: await advanceEquityOrders(ctx, { broker, send: e.paperOrders, bars, now }) };
+  });
 
 /** Score candidates whose horizon has passed, from realized prices only. */
 export const equityScore: Handler = async ctx => {
