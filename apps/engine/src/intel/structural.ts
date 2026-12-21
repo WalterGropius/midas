@@ -59,8 +59,12 @@ export const CARRY = 'carry';
 
 /**
  * Exit a carry position once even the cheapest offer for its side is below
- * this: the market no longer treats the outcome as nearly certain, which is
- * the only reason it was bought (the reflex draws the line at the same price).
+ * this. It limits losses and earns nothing: replayed on the trades of 4,181
+ * favourites (979 events, year to 2026-12-14) it changed the return by −0.05%
+ * of stake [−0.50, +0.45] when sold at the next traded bid, and by −1% to −2%
+ * when sold 2 to 10 points under the offer, while a loser lost 35% of its stake
+ * instead of all of it. Floors from 0.8 to 0.9 did about the same. The same
+ * floor on the midpoint cost 3.7%, so do not use the midpoint here.
  */
 export const CARRY_FLOOR = 0.85;
 
