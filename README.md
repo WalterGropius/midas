@@ -69,7 +69,7 @@ share one intelligence layer and one live dashboard.
 | Compute | **Modal** — always-on Node engine + scale-to-zero GPU models |
 | System 2 | **Gemini** 3.8 Flash (swarm, triage, wiki) · 3.1 Pro (supervisor, evolution, coach) · embeddings 2 — direct or via **Vercel AI Gateway** |
 | System 1 | **Jev** (TypeSafe, direct or via AI Gateway) · **Laya** (Convai, self-hosted on Modal) · Flash-Lite / heuristic fallback |
-| Forecasting | **TimesFM 2.5** on Modal (baseline + volatility band), logit-space |
+| Forecasting | **TimesFM 2.5** on Modal, logit-space: a baseline with no measured edge over the random walk, whose (over-wide, uncalibrated) band the trade gate uses |
 | Markets | **Polymarket** (Gamma, CLOB V2, WebSocket), Manifold (play-money sandbox), Kalshi (read-only) |
 | Connectors | HTTP control API, MCP server (Claude/agents drive MIDAS as tools), Telegram (commands + alerts), Discord/Slack/webhooks |
 
