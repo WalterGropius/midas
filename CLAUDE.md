@@ -255,6 +255,10 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   upsets (−1.46 points at a $10,000 floor, +0.33 at $500). With too few
   trades (or fewer than 12 entry months for equities) no interval is given,
   and a strategy whose interval includes zero stays shadow-only.
+- A backtest priced at midpoints without a spread and volume-tier control
+  can pass falsely (one pre-registered test did, 2026-12-21). Record the
+  controls with the run, or say it has none; a midpoint pass earns a forward
+  test at real quotes, never a trade.
 - `carry.settled` learns from resolutions only, one observation per market;
   `undefined` from `carrySettledScore` is not "safe".
 - The reward scanner writes income **estimates** to `opportunity`; they are
