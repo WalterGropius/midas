@@ -305,6 +305,19 @@ export const config = {
   bands: {
     maxAgeMin: num('MIDAS_BAND_MAX_AGE_MIN', 30),
   },
+
+  // Shadow book for liquidity rewards (intel/shadowbook.ts): hypothetical
+  // quotes on the best markets of the structural scan. Never places an order.
+  shadow: {
+    // markets quoted at once, under every policy (0 = off)
+    markets: num('MIDAS_SHADOW_MARKETS', 8),
+    // cash each hypothetical bid commits, and the most one policy may hold in a market
+    budgetUsd: num('MIDAS_SHADOW_BUDGET_USD', 250),
+    capUsd: num('MIDAS_SHADOW_CAP_USD', 500),
+    // how long the pulling policy stays out after news, and after a fast move
+    newsPauseMin: num('MIDAS_SHADOW_NEWS_PAUSE_MIN', 30),
+    movePauseMin: num('MIDAS_SHADOW_MOVE_PAUSE_MIN', 10),
+  },
 };
 
 export type Config = typeof config;

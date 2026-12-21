@@ -99,11 +99,11 @@ sequenceDiagram
 
 | Plane | Tables | Rule |
 |---|---|---|
-| control | `session`, `session_market`, `seed_file`, `global_flag`, `operator(_request)` | humans own money and risk; agents never write them |
+| control | `session`, `session_market`, `seed_file`, `global_flag`, `operator`, `operator_invite`, `session_access`, `session_lease` | humans own money and risk; agents never write them |
 | execution | `agent_task` (the ledger), `engine_heartbeat` | leases, retries, dependency cascade, pausable cognition |
 | artifact | `signal`, `agent_forecast`, `path_forecast`, `decision`, `trade_order`, `position`, `equity_point` | every output traceable to news, agents, gates and a fill |
 | graph | `mem_node`, `mem_edge` | bi-temporal, provenance on every edge, reversible merges, point-in-time reads |
-| evaluation | `decision.verdict/reasons`, `calibration_sample`, `calibrator`, `reflex`, `agent` fitness, `evolution_trial` | only ground truth teaches; ratchet or revert |
+| evaluation | `decision.verdict/reasons`, `calibration_sample`, `calibrator`, `reflex`, `agent` fitness, `evolution_trial`, `path_band`, `backtest_run`, `feed_health`, `shadow_quote(_day)` | only ground truth teaches; ratchet or revert |
 
 "Every important output can be traced to an objective, a plan, an artifact, a
 source, a graph path, an evaluator decision, and a bounded execution record."
@@ -176,6 +176,58 @@ Task kinds: `triage`, `swarm`, `deliberate`, `decide`, `reflect`, `calibrate`,
 Portfolio loop: mark to the bid, settle resolutions, exits, daily-loss pause,
 drawdown kill switch, equity curve.
 
+What the wave added to this plane:
+
+- **Session lock across processes.** `sessionLock` is a mutex, then the
+  `session_lease` row (TTL 15 s, renewed every 5 s, wait at most 30 s, then
+  the task retries). A BUY placed after the lease was lost is refused in
+  `execute()`; exits do not take the lease.
+- **Strategy budgets.** `session.strategyCaps` caps each strategy's share of
+  equity; `strategyRoom` refuses or shrinks a signal trade, a basket or a
+  carry buy at the cap. Defaults for new sessions: 20% reaction, 20% value,
+  10% arb, 10% carry (judgement, not measured). There is no UI to edit caps
+  yet, and older sessions have none.
+- **Noise band from storage.** The `forecast` task stores path forecasts and
+  two scored samples per market and horizon in `path_band` (the model's and
+  `logit-random-walk`'s). `noiseHalfWidth` reads the stored band, never calls
+  a forecaster, ignores one older than `MIDAS_BAND_MAX_AGE_MIN`, and uses the
+  random walk's band until the model beats it out of sample
+  (`core/pathscore.ts`). `path_forecast.model` reads "…, band
+  logit-random-walk" when the line is the model's and the band is not.
+- **The tape has both tokens.** A trade prints on the token the taker traded,
+  so the hub subscribes to YES and NO and restates NO prints in YES terms
+  (`market/tape.ts`). Paper resting orders fill from that tape with a queue
+  position; a paper resting SELL still fills only on a cross.
+- **Live fills** (`trade/reconcile.ts`, every `MIDAS_LIVE_RECONCILE_SEC`) are
+  booked only from venue trade records through `bookVenueFill`, keyed
+  `<tradeId>:<orderId>`; a disagreement between wallet and ledger pauses the
+  session with `reconcile: …`. Built against a faked venue; not yet run with
+  a real account.
+- **Halt.** Engaging the global halt is open to the UI, HTTP, Telegram and
+  MCP; releasing it needs an admin (UI, or `MIDAS_ADMIN_TOKEN`).
+- **Budgets.** LLM spend is read from `llm_usage` across workers per UTC day.
+  Worst-case overshoot: the calls already admitted when the limit is reached.
+
+## Learning (what counts as better)
+
+- **Agent fitness** = mean log-score improvement over the market price at
+  forecast time, in nats per market, one observation per market; truth is the
+  resolution, or the realized price two hours after the news until the market
+  resolves; shrunk toward the population mean by `n / (n + k)`, `k` ≥ 100
+  markets (`core/fitness.ts`). It replaced `20 × reaction error + 2 × Brier`
+  per forecast, which never looked at the market price. A child replaces its
+  parent only with > 0.005 nats per market on ≥ 20 held-out markets at 95%
+  confidence. Evolution trials carry the metric `log loss vs market` (lower
+  is better, below zero beats the market). Agent rows in the UI still show
+  reaction error and Brier; those describe an agent but no longer drive its
+  weight. Caveat: on an unresolved market a forecaster who is right against
+  an unmoved price scores negative; separating the two needs a `resolved`
+  column on the stored case.
+- **Reflex coach**: a rewrite is kept only when it wins on held-out
+  ground-truth cases; the scoreboard is `evolution_trial` rows with decision
+  `measured`. `news.relevance` and `news.urgency` are never retuned from
+  outcomes. `carry.settled` learns from resolutions only.
+
 The playbooks that read a signal are a registry (`trade/strategies.ts`): each
 is a pure function from (signal, fresh quote, limits) to a candidate with its
 blockers, so a new strategy is one entry and inherits every gate above. A
@@ -217,7 +269,7 @@ position, and its legs stay out of the readiness gate's trade sample.
 ## Code map
 
 ```
-spacetimedb/src/            schema.ts (28 tables) · index.ts (52 reducers)
+spacetimedb/src/            schema.ts (40 tables) · index.ts (66 reducers) · access.ts (who may read what)
 packages/core/src/          pure, tested math: prob, aggregate, calibration,
                             kelly, arb (baskets), risk, graph (PPR), reaction, reflex,
                             evolution (Pareto + ratchet), seed folders
@@ -227,13 +279,19 @@ apps/engine/src/
   stdb.ts · config.ts       connection, env
   s1/                       System-1 clients (Jev/Laya/Flash/heuristic), reflex engine
   llm/                      Gemini (direct or AI Gateway), alt family, prompts, usage meter
-  feeds/rss.ts              verified feed registry, conditional GET
+  feeds/                    feed registry, conditional GET, health (feed_health), lag
+  backtest/                 npm run backtest: carry, reaction, value, equity-supply, equity-ipo
+  equities/                 EDGAR links, price chain, IPO screen, paper/sim orders, backtest
+  report.ts                 the results report (CLI, GET /api/report, daily digest)
+  record-export/import.ts   save and restore the paper record
+  access-check.ts           connects as a stranger and fails on any leak
   venues/                   Polymarket (+WS, CLOB V2), Manifold, Kalshi
-  market/hub.ts             watched markets, live prices, 1-min bars
+  market/hub.ts · tape.ts   watched markets, live prices, 1-min bars, YES+NO trade tape
   intel/                    ingest, triage, swarm, deliberate, forecast,
-                            arb (basket scanner)
+                            arb (basket scanner), structural, shadowbook
   trade/                    decide, strategies (registry), basket (arbitrage),
-                            account, executor, portfolio, readiness
+                            account (session lock + lease), executor, portfolio,
+                            readiness, reconcile (live fills), makerfill
   learn/                    score, calibrate, reflect, evolve (+ reflex coach)
   memory/                   graph, wiki, dream
   ledger/                   worker, scheduler, task helpers
@@ -253,19 +311,45 @@ Three things run beside the news pipeline, all as ordinary `agent_task` work:
   estimate of liquidity-reward income for a modelled two-sided quote, and
   carry candidates (95–99¢ favourites near resolution). Paper sessions whose
   strategy is `carry` buy the best candidates through the normal trade plane —
-  fresh book, session lock, one position per event, ≤1% of bankroll each.
-  Reward rows are estimates only; nothing quotes for rewards yet.
+  fresh book, session lock, one position per cluster (event, series or
+  telling tag), ≤1% of bankroll for the whole possible loss, inside the carry
+  strategy cap. The edge is the lower end of the measured interval in the
+  stored `backtest_run` (zero or less = no buy), so with today's measurement
+  carry buys nothing; without a stored run it falls back to
+  `MIDAS_CARRY_EDGE`. A held position is sold when its market is disputed or
+  the best offer falls under 0.85. Reward rows are estimates only; nothing
+  quotes for rewards. The **shadow book** (`intel/shadowbook.ts`, a loop on
+  the leader, not a ledger task) tests it: every minute it holds hypothetical
+  two-sided quotes on the scanner's best `MIDAS_SHADOW_MARKETS` under four
+  fixed policies, fills them from its own YES+NO trade tape and from offers
+  that arrive at or through the quote, takes markouts at 1, 5 and 30 minutes,
+  and writes only `shadow_quote` and `shadow_quote_day`. It places no order.
+  Net = rewards + fill PnL + the last inventory mark at the bid after the
+  exit fee; no rate or verdict is given below 250 market-days, 20 events and
+  20 days (about a month at the default).
 - **`equity-links` / `equity-scan` / `equity-score`** (`equities/`) read SEC
   10-K filings for supplier → customer links, turn a customer's move into a
   lagged signal on its supplier, screen recent IPOs by fixed rules, and score
   every recorded signal once against realized prices net of costs. Shadow
-  only; optional orders go to a broker's paper account.
-- **`npm run report`** prints the record per strategy: realized PnL net of
-  fees, open positions at mark, why the live gate is or is not open, and the
-  equity signals' realized score. It is the single place to answer "does any
-  of this work yet".
+  only. **`equity-orders`** (hourly: settle, exits, entries) runs the round
+  trip in `equity_order` — on Alpaca's paper account, or as a simulation from
+  daily bars — and keeps running while a position is open even if the plane
+  is switched off.
+- **`digest`** (once per UTC day from `MIDAS_DIGEST_UTC_HOUR`) sends the
+  report to the alert channels.
+- **`npm run report`** (`-- --json`; `GET /api/report` with the control
+  token) gives the record per strategy: realized PnL net of fees, open
+  positions at mark, why the live gate is or is not open, band coverage per
+  model, reaction results by news age, the equity signals' realized score.
+  Every section is labelled `result` or `estimate` with its basis. The web
+  page `/record` (`?tab=results|opportunities|equities|evidence`) computes
+  the same numbers in the browser from subscriptions, and a test holds the
+  two together. It is the single place to answer "does any of this work yet".
 
-Schema note: this adds tables (`opportunity`, `equity_link`, `equity_signal`)
-and columns (`session.dayKey`, `position.mode`, market reward fields, order
-plan fields), so an existing database must be republished with
-`--delete-data=always`.
+Schema note: wave 1 adds tables (`session_lease`, `shadow_quote`,
+`shadow_quote_day`, `backtest_run`, `path_band`, `equity_order`,
+`feed_health`, `venue_fill`, `session_access`, `operator_invite`), the column
+`session.strategyCaps`, and removes `operator_request`. It migrates in place
+from the previous schema; for a change that does not, export the record,
+publish with `--delete-data=always`, import, then start the engine
+(`docs/DEPLOY.md`).

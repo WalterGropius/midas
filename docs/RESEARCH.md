@@ -33,6 +33,47 @@ citations, evidence grades and what could not be verified) are in
 MIDAS is therefore built as a disciplined harness first — paper by default,
 live only behind a readiness gate — with the intelligence layered on top.
 
+## What MIDAS has measured itself
+
+Measured 2026-12-21 on public market data; intervals are 95%. Nothing below
+shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
+`docs/research/2026-12-21-sota.md`, and the `backtest_run` rows a run stores.
+
+| Question | Result | n | Verdict |
+|---|---|---|---|
+| Carry: buy 95–99¢ non-sports favourites, hold to resolution | +0.33 points [−0.91, +1.20] | 4,182 markets, 979 events, 119 losses | no measured edge; re-run from scratch reproduced it |
+| …as carry would trade it (live screen, one per event, after fee) | +0.20% of stake [−1.53, +1.74] | 402 | no edge |
+| Carry with a price floor (offer < 0.85, sold at the next bid) | −0.05% of stake [−0.50, +0.45] | 979 events | limits losses, earns nothing |
+| The same floor on the midpoint | costs 3.66% [2.98, 4.38] | 979 events | never exit on a thin book's midpoint |
+| Carry with resting bids, every bid filled (best case) | +0.83 points [−0.41, +1.70] | 979 events | no edge shown |
+| TimesFM 2.5 band vs logit random walk (P09) | pinball −1.1% [−3.5%, +1.8%]; coverage 78% vs 88% | 6,776 forecasts, 242 markets | no edge |
+| …pre-registered audit, a week of context (`modal/eval/`) | pinball +1.2% [−2.0%, +5.8%]; coverage 76.7% vs 84.2% | 8,574 scores, 4,287 moments, 310 markets | correctly configured, no edge; the gate stays on the random walk |
+| …exploratory: TimesFM 3.0 (non-commercial weights) | +0.4% [−2.5%, +4.5%] | same | no edge |
+| Empirical-quantile band vs Gaussian √h band (pre-registered) | pinball difference −0.000011 [−0.000139, +0.000180]; coverage 85.6% vs 90.0% | 59,552 cases, 86 markets, 53 events | null; not adopted |
+| Explainer scenario: share of 6-month runs ended by the 15% stop, edge case | 77.5% [76.2, 78.8] with the default strategy caps (90.9% without) | 4,000 simulated paths | a simulation, and it turns on assumed trade rate and holding time |
+| …no-edge / losing cases, with caps | 95.4% [94.7, 96.0] / 99.5% [99.3, 99.7] | 4,000 paths | — |
+| Share of trade prints on the NO token | 40% ± 8 and 52% | 155 and 994 markets | a YES-only stream sees about half the tape |
+| Naive reward quoting (earlier replay) | ≈ 0 after adverse fills | — | no quoting until the shadow book says otherwise; it now runs and reports "insufficient data" until 250 market-days |
+| Equity supply-chain and IPO rules | no result | 0 | backtests need Alpaca keys; not run |
+| Structural consistency, live scan (taker) | 3 YES baskets worth $2.06 in total, 0 NO baskets, 0 ladder violations | 7,554 open events, 214 exhaustive neg-risk events, 1,067 ladder pairs | nothing for a taker |
+| Mid-range calibration at 48 h of market age, buy NO | +3.14 points [+1.49, +4.84] on midpoints; clean subset +0.39 [−2.21, +3.09] gross, −0.84 net | 3,017 markets / 1,095 events; clean 1,148 / 530 | **a false pass**: it sits in untradable midpoints |
+| Long-dated YES premium, buy NO and hold (two fresh half-years) | +8.18 [+4.34, +11.42] and +7.44 [+3.66, +11.05] points on **midpoints** | 1,534 markets / 821 events and 867 / 500 | a finding, **not an edge and not a strategy** (see the review in the next row) |
+| …adversarial review, at the NO price takers actually paid | +6.16 points [+1.11, +11.12]; at the mid with ≥ $1K traded before entry the interval includes zero (n = 148) | 233 markets / 165 events | the mispricing survives, **the trade as specified does not**: at 3% per position the 15% drawdown switch trips in 19 of 19 start months (losses resolve in a median 46 days, wins in 103); capacity ≈ $16K a month. Next: maker-side NO and small sizing (#86, #87), not adoption |
+| News feeds, one live hour | 9 of 10 feeds never failed; `cnbc:top` answered 403 every time; lag measurable on 10 items (`bloomberg:markets` median 331 s, n = 6) | 118 rounds, 10 feeds | too few dated items for a lag figure |
+
+The last four rows come from `docs/strategy/2026-12-21-where-edge-could-come-from.md`
+(with its stop list) and the P15 feed run. **A backtest priced at a midpoint
+without a spread control can produce a significant, pre-registered, false
+pass** — one did here, and the carry numbers above are midpoint-priced too.
+
+Lessons that became rules: a backtest sample chosen by *final* volume selects
+upsets (−1.46 points at a $10,000 floor against +0.33 at $500); eight cuts of
+one sample are not eight hypotheses (NO favourites, +0.51 [−0.07, +1.04], was
+not pre-registered and is not an edge); `screenCarry`'s 0.005 is a fee
+filter, not an edge test. Known limits of the carry number: disputed markets
+could not be filtered historically, and the 0.25¢ half-spread flatters it
+(−0.42 [−1.03, +0.15] at 1¢).
+
 ## Findings → decisions → code
 
 | Evidence | Decision | Where |
@@ -48,7 +89,7 @@ live only behind a readiness gate — with the intelligence layered on top.
 | trade only mid-range (0.15–0.85), ≥3 days out; never longshots <10¢ | value-strategy filters | `trade/decide.ts` |
 | assume RSS is late; skip if ≥50% of the predicted move happened | reaction-strategy "already priced" gate | `trade/decide.ts` |
 | edge > half-spread + fee + 2 pp; ≥70% of ensemble on the side; >1.5σ ensemble | hurdle + agreement gate | `trade/decide.ts` |
-| fee = rate × p(1−p), takers only; makers 0 + rebates | per-market `feeRate`; post-only for value trades | `trade/executor.ts` |
+| fee = rate × p(1−p), takers only (0.05 / 0.01 / 0 by category since 2026-11-20); makers 0, rebates only from $200K of 30-day maker volume | per-market `feeRate`; post-only for value trades | `trade/executor.ts` |
 | quarter Kelly; shrinking to market ≡ fractional Kelly | Kelly × 0.25 × confirmation confidence on the blended p | `core/kelly.ts`, `trade/decide.ts` |
 | hard limits in code: ~2%/market, 10%/cluster, 40% gross, stop at 15% DD | defaults + presets; cluster cap; kill switch | `core/risk.ts`, `trade/portfolio.ts` |
 | ≤20% of visible depth | depth cap in sizing | `trade/decide.ts` |

@@ -35,7 +35,22 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
    share count client-side and write it back. Fills go through `bookFill`,
    marks through `markToMarket`; everything that sizes against a session
    (signal decisions, arbitrage baskets) is serialized per session
-   (`sessionLock` in `trade/account.ts`).
+   (`sessionLock` in `trade/account.ts`), which holds across processes: a
+   mutex, then the `session_lease` row (TTL 15 s, renewed every 5 s). A BUY
+   placed after the lease was lost is refused in `execute()`; exits never
+   take the lease.
+8. **A global halt is one-way for agents and chats.** MCP and Telegram can
+   engage it; only an admin releases it (Command page, or `POST /api/halt`
+   with `MIDAS_ADMIN_TOKEN`). With `MIDAS_CONTROL_TOKEN` unset every write on
+   the control surface is off, Telegram commands included.
+9. **Budgets come from the ledger.** LLM spend is read from `llm_usage` (all
+   workers, UTC day), never from process memory; session spend is tagged in
+   the route as `<route>#s<sessionId>`.
+10. **Capital is budgeted per strategy.** `session.strategyCaps` caps each
+    strategy's share of equity (`strategyRoom` in `packages/core`); signal
+    trades and baskets are refused or shrunk at the cap. `[]` means no
+    budget. New sessions get 20% reaction, 20% value, 10% arb, 10% carry —
+    judgement, not measurement; sessions created before the wave have none.
 
 ## SpacetimeDB 2.x (TypeScript) — verified API, do not invent others
 
@@ -56,9 +71,29 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   (see the price-bar cache in `apps/engine/src/market/hub.ts`).
 - **Gotcha:** column names with a digit followed by letters become camel-cased
   oddly in bindings (`x2h` → `x2H`). Avoid digits in column names.
-- After any schema change: `npm run stdb:publish:local` (add
-  `--delete-data=always` for breaking changes) and `npm run stdb:generate`.
-  Never edit `packages/stdb-bindings/src` by hand.
+- After any schema change: `npm run stdb:publish:local` and
+  `npm run stdb:generate`. Never edit `packages/stdb-bindings/src` by hand.
+- **Breaking change = export, wipe, import.** `npm run record:export -- out/record.json`,
+  publish with `--delete-data=always`, `npm run record:import -- out/record.json`,
+  *then* start the engine. Verified on 2.10.1 (2026-12-21): new tables, a new
+  last column with `.default(…)`, new reducer arguments and public ↔ private
+  migrate in place; a new field in a struct used as a column, a column that
+  is not last, or one without a default needs the wipe.
+- `RiskConfig` and `IntelConfig` are frozen structs: a new session setting is
+  a new last column on `session` with a default (as `strategyCaps` is).
+- Inserting an explicit id into an auto-inc column does not advance the
+  counter (a later insert fails with `UniqueAlreadyExists`).
+- **Access (F2).** Every client-callable reducer starts with a `require…`
+  check and is listed in `apps/engine/test/access.test.ts`. A new table is
+  readable by anyone until `spacetimedb/src/access.ts` has a rule for it; give
+  owner data an indexed `sessionId`. Row rules need an indexed equality join
+  with `session_access` first — one-off SQL accepts rules that subscriptions
+  refuse, so test with a subscription. An identity without a role is refused
+  by every reducer and sees owner tables as **empty**: "no rows" can mean "no
+  role", so tools that read the record call `ensureEngineRole`. Roles are
+  granted by an admin (`grantOperator`); the publisher is the first admin.
+- CI pins the CLI to the version in `spacetimedb/package.json` (2.10.1); a
+  newer CLI generates different bindings.
 
 ## Gemini (verified 2026-09)
 
@@ -96,8 +131,31 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   `@polymarket/clob-client-v2` with a viem signer; the V1 client is dead.
 - `/book`: bids ascending and asks descending — best is LAST. Normalize.
 - WebSocket keepalive: send text `PING` every 10 s; first book arrives as an array.
+- **A trade prints once, on the token the taker traded** (measured 2026-12-21:
+  0 of 1,000 public trades on both; the NO token carries 40–52% of prints).
+  Subscribe to YES **and** NO and restate NO prints in YES terms
+  (`apps/engine/src/market/tape.ts`); a YES-only stream sees about half the tape.
 - Taker fee = `shares × feeRate × p × (1 − p)` (per-market `feeSchedule.rate`);
-  makers pay 0.
+  makers pay 0. Tiers since 2026-11-20 (docs, read 2026-12-21): 0.05 sports,
+  finance, tech, elections and 5/15-minute BTC; 0.01 other crypto,
+  non-election politics, economics, culture, weather, mentions; 0
+  geopolitics. Some sports markets still showed 0.03 — always read the
+  market's own rate. `fee_rate_bps` on trade records is deprecated and 0.
+- Verified 2026-12-21: Gamma `/markets` answers 422 on deep offsets — page
+  with `/markets/keyset` (`next_cursor` → `after_cursor`). Tags come only with
+  `include_tag=true`; a `condition_ids` lookup returns open markets unless
+  `closed=true` is also asked. `/v2/prices-history` takes an explicit window
+  of at most 15 days (`interval=max` = whole life at 12-hour points); 1-minute
+  grain is kept ≥7 days, 5-minute ≥60, 30-minute ≥90, and an expired grain
+  returns an empty page. Data API v1 is retired: `/v2/trades` takes
+  `condition=`, pages by `next_cursor`, returns taker rows only.
+- Live fills (read in docs and SDK 1.2.0 on 2026-12-21, **not tested with a
+  live account**): book them only from venue trade records through
+  `bookVenueFill`, keyed `<tradeId>:<orderId>` — one trade can cover several
+  maker orders, `bucket_index` changes between statuses, CONFIRMED can arrive
+  before MATCHED, and a market BUY is a USD amount. Never book from the order
+  answer. The live wallet holds nothing but MIDAS positions; a session paused
+  with `reconcile: …` needs a person to compare wallet and ledger.
 - Verified 2026-12: CLOB `/prices-history` is gone (410). Use
   `data-api.polymarket.com/v2/prices-history?token_id=&start=&end=&bucket_seconds=`
   (cursor-paged; `parsePriceHistory`). Gamma `/markets` serves at most 100 rows
@@ -105,9 +163,19 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 - Liquidity rewards: order score `((v − s)/v)² · size` inside the market's band
   `v`, two-sided minimum with `c = 3` for mids in [0.10, 0.90], sampled each
   minute (`packages/core/src/rewards.ts`). Gamma's band is in cents. Maker
-  rebates are 0% below $200K 30-day volume — do not count them.
+  rebates start at $200K of 30-day maker volume — do not count them.
 - A 50/50 `outcomePrices` is a resolution only when `umaResolutionStatus` is
   `resolved`; otherwise the market is just closed.
+
+## Other venues (verified live 2026-12-21; `npm run venues:check`)
+
+- **Kalshi**: prices are `*_dollars` strings, quantities `*_fp` strings; the
+  book has bids only on both sides, best LAST. Only `finalized` is ground
+  truth (`result` appears at `determined`). Taker fee 0.07 × series
+  `fee_multiplier` × p(1−p). `mutually_exclusive` never implies exhaustive.
+- **Manifold**: binary markets are cpmm-1; `resolutionProbability` is present
+  on every resolution, so only `MKT` may use it.
+- Behind a proxy Node's `fetch` needs `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21).
 
 ## Forecasting method (research-backed; see docs/RESEARCH.md)
 
@@ -120,6 +188,25 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   (a reaction trade pays the fee on entry *and* exit — count both);
   skip if ≥50% of the predicted move already happened; value trades only for
   prices in [0.15, 0.85], ≥72 h from resolution, never buy under 10¢.
+- **Nothing on the trade path calls a forecaster.** The `forecast` task stores
+  bands; `noiseHalfWidth` reads them and ignores one older than
+  `MIDAS_BAND_MAX_AGE_MIN` (30), saying so in the decision. The gate uses the
+  random walk's band until the model beats it out of sample: ≥200 paired
+  forecasts, 8 markets, 5 days, 95% interval of the pinball-loss difference
+  wholly below zero (`packages/core/src/pathscore.ts`). Measured 2026-12-21:
+  TimesFM 2.5 does **not beat the random walk** (242 markets, n = 6,776:
+  pinball −1.1% [−3.5%, +1.8%], coverage 78% vs 88%). A pre-registered audit
+  found it correctly configured and still without an edge (310 markets,
+  n = 8,574: +1.2% [−2.0%, +5.8%]; `modal/eval/results/RESULTS.md`). A model
+  band with zero width never reaches the gate (`hasWidth`).
+- **Agent fitness** is the mean log-score improvement over the market price at
+  forecast time, in nats, one observation per market, shrunk by `n / (n + k)`
+  (`packages/core/src/fitness.ts`). A child replaces its parent only with
+  > 0.005 nats per market on ≥20 held-out markets at 95% confidence. On an
+  unresolved market the truth is the price two hours later, so a negative
+  score there is not evidence of no skill.
+- Replays show memory and time left as of the news, and leave out anything
+  without a date (operator notes).
 
 ## Structural arbitrage (baskets)
 
@@ -151,30 +238,91 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   (`makerfill.ts`), never from a touch of the quote.
 - Carry (`risk.strategy: 'carry'`, `intel/structural.ts`) is opt-in and
   paper-only: favourites at 95–99¢, no sports, no disputed markets, one
-  position per event, 1% of bankroll at most per position, held to resolution.
+  position per **cluster** (markets sharing an event, a series or a telling
+  tag word — `clusterKeys`; an unknown word links, which costs a trade and
+  never stacks a loss), 1% of bankroll at most for the whole possible loss
+  including the fee and a walk up the book. Held to resolution with two
+  exits: the market is disputed, or the best **offer** for the side falls
+  under `CARRY_FLOOR` (0.85) — never the midpoint of a thin book.
+- **Carry needs a stored backtest run.** Its edge is the lower end of the
+  category's 95% interval from `backtest_run` (`carryEdge`,
+  `measuredCarryEdge`); zero or less means no buy. `MIDAS_CARRY_EDGE` (0.005)
+  applies only while no run is stored. Measured 2026-12-21 (4,182 non-sports
+  markets, 979 events): +0.33 points [−0.91, +1.20] — **no measured edge**, so
+  with a stored run carry buys nothing.
+- Never judge a backtest sample chosen by *final* volume without comparing
+  floors: a collapsing favourite is traded heavily, so a high floor selects
+  upsets (−1.46 points at a $10,000 floor, +0.33 at $500). With too few
+  trades (or fewer than 12 entry months for equities) no interval is given,
+  and a strategy whose interval includes zero stays shadow-only.
+- A backtest priced at midpoints without a spread and volume-tier control
+  can pass falsely (one pre-registered test did, 2026-12-21). Record the
+  controls with the run, or say it has none; a midpoint pass earns a forward
+  test at real quotes, never a trade.
+- `carry.settled` learns from resolutions only, one observation per market;
+  `undefined` from `carrySettledScore` is not "safe".
 - The reward scanner writes income **estimates** to `opportunity`; they are
   never a result. A measured replay of naive reward quoting netted ≈ 0 after
   adverse fills, so no quoting strategy trades until a shadow book says otherwise.
+- The shadow book (`intel/shadowbook.ts`, `packages/core/src/quoting.ts`)
+  writes only `shadow_quote` and `shadow_quote_day` and never places an order.
+  A policy id names a fixed rule: change a rule under a new id, or old and
+  new results mix. It gives no rate or verdict below 250 market-days, 20
+  events and 20 days. Net = rewards + fill PnL + last inventory mark; never
+  add `markoutUsd`.
 - Reflex coaching and agent evolution accept a change only when it wins on
   held-out, ground-truth cases at 95% confidence. `news.relevance` and
-  `news.urgency` are selection-biased and never calibrated from outcomes.
+  `news.urgency` are selection-biased and never calibrated or retuned from
+  outcomes. Scoreboard rows in `evolution_trial` have decision `measured`;
+  anything counting rewrites filters on `metric = 'Brier (replayed)'`.
+- **Result or estimate.** Every report section (`apps/engine/src/report.ts`)
+  and every card on the web `/record` page is labelled `result` or `estimate`
+  with a one-line basis; the two are never summed. The web page recomputes
+  the report in the browser (`apps/web/src/features/record/data.ts`) and a
+  test compares the two — change them together.
+- News lag is measured only on dated items that appear while watching, never
+  on the backlog after a start. Feed requests carry no contact or repository
+  address.
 
 ## Equities (shadow only)
 
-- `apps/engine/src/equities`: supplier → customer links from SEC 10-K
-  customer-concentration text, a rules-based IPO screen from the Nasdaq
-  calendar, daily bars from Alpaca's data API. Pure math in
-  `packages/core/src/equity.ts`.
+- `apps/engine/src/equities`: supplier → customer links from SEC 10-K (and
+  newer 10-Q) customer-concentration text, a rules-based IPO screen from the
+  Nasdaq calendar, daily bars from a source chain (`fetchDailyBars`: Alpaca,
+  then Yahoo only with `MIDAS_EQUITY_YAHOO`) that answers "unknown" rather
+  than guess and refuses a series staler than `MIDAS_EQUITY_MAX_STALE_DAYS`.
+  Pure math in `packages/core/src/equity.ts`.
 - Signals are recorded in `equity_signal` and scored once against realized
-  prices net of costs and a benchmark. Orders go to Alpaca's **paper**
-  endpoint only, behind `MIDAS_EQUITY_PAPER_ORDERS`; the client refuses any
-  other base URL. There is no live equity path.
+  prices net of costs and a benchmark. `equity_order` holds the round trip,
+  one row per order, written before anything is sent; refs
+  (`<signalRef>:entry`, `:exit`, `:exit:2`…) double as the broker's client
+  order id. `MIDAS_EQUITY_PAPER_ORDERS` on with Alpaca keys = the paper
+  account; otherwise the same rules run as a simulation from daily bars
+  (`mode = 'sim'`). `AlpacaClient` accepts only
+  `https://paper-api.alpaca.markets`; there is no `allowLive` option and no
+  live equity path — do not add one.
+- One open position per name. Exit order: stop, reversed signal, horizon. An
+  open position that can't be priced blocks new entries, never exits. A paper
+  sell never exceeds what the account holds. Do not pick a winner between two
+  workers by row timestamps: write, re-check the caps, stand down.
+- No equity rule has a measured result yet: the backtests
+  (`npm run backtest -- equity-supply | equity-ipo`) need Alpaca keys and
+  have not run on real data. Costs (5 bp slippage, 1 bp fee per side) are
+  assumptions.
 - SEC requires a contact in the User-Agent: it comes from
   `MIDAS_SEC_USER_AGENT`, never from code.
 
 ## Workflow
 
-- `npm test` (core math + engine, 75+ tests) and `npm run typecheck` must pass.
+- `npm test` (core, engine and web: 640+ tests) and `npm run typecheck` must
+  pass. Reducers are also tested against a real server:
+  `cd apps/engine && npx vitest run --config test/stdb/vitest.config.ts`
+  (needs `spacetime` 2.10.x and `faketime`); `scripts/smoke.sh` runs the
+  engine for 75 s on a throwaway database with no provider keys. Both run in
+  the CI job `spacetimedb`, not in `npm test`.
+- External facts are verified against the live service or current docs and
+  written down with the date; evidence is reported as measured, with n and an
+  interval, and a null result is reported as null.
 - Keep `packages/core` pure (no I/O) and tested; put I/O in `apps/engine`.
 - Match the surrounding style: small modules, a header comment saying why the
   module exists, comments only where the reason is not obvious.

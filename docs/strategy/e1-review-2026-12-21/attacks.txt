@@ -1,0 +1,89 @@
+fetched: 4713 standalone non-sports markets with life ≥ 50 d; {"scored":4690,"open":23}
+
+0. BASELINE (author rule, explored ids NOT excluded)        markets / events   net pts at 1¢ [95%]
+   all                                2520 / 1308   8.26 [5.55, 10.82]
+   YES rate / mean price             0.322 / 0.416
+
+A1. SURVIVORSHIP — markets with an end date in the window the author could not score
+   pass the entry rule: 10 {"open":10} = 0.4% of the rule population; no price history at all: 18
+   their last YES price: mean 0.349  entry price: mean 0.456
+   + unscored at their last price     2530 / 1312   8.27 [5.70, 10.71]
+   + unscored as full losses (YES)    2530 / 1312   8.01 [5.44, 10.47]
+
+A2. RESOLUTION READING
+   UMA status of scored rule markets: {"resolved":2520}  50/50 payouts: 7
+   only uma = resolved, 0/1 payout    2513 / 1308   8.35 [5.65, 10.85]
+
+A3(i). FINAL-VOLUME FLOOR (look-ahead)                      markets / events   net pts at 1¢
+   final volume $500–5000              645 /  235   11.87 [8.10, 15.73]
+   final volume $500–Infinity         3165 / 1442   9.00 [6.70, 11.27]
+   final volume $5000–50000           1104 /  586   9.66 [4.51, 14.08]
+   final volume $50000–500000          966 /  633   6.83 [3.89, 9.61]
+   final volume $500000–Infinity       450 /  294   7.89 [2.06, 13.25]
+
+A6. DEPENDENCE                                             markets / clusters net pts at 1¢
+   clustered by event                 2520 / 1308   8.26 [5.55, 10.82]
+   clustered by theme                 2520 /  391   8.26 [5.73, 11.28]
+   clustered by entry month           2520 /   23   8.26 [6.59, 9.91]
+   clustered by category              2520 /   10   8.26 [4.84, 11.02]
+   themes: 391; largest by markets: trump (326), iran (137), awards (129), ukraine map (120), music (85), russia (53), google (51), mrbeast (39)
+   top 5 themes by profit: awards 8% (n 129, 12.14); token launch 6% (n 35, 33.54); russia 5% (n 53, 19.91); ukraine map 4% (n 120, 6.84); music 4% (n 85, 8.81)
+   worst 5 themes: france (n 12, -20.42); uk (n 16, -16.84); venezuela (n 11, -28.94); measles (n 6, -61.67); iran (n 137, -2.90)
+   without the top 5 themes (theme)   2098 /  386   7.37 [4.94, 10.74]
+   profit share by category: geopolitics 27%, crypto 26%, culture 15%, politics 15%, tech 10%, finance 7%, weather 2%, economics 2%, mentions -0%, other -5%
+   by entry month: 2024-12 28.50 (1) | 2025-01 7.76 (136) | 2025-02 6.18 (78) | 2025-03 12.00 (60) | 2025-04 11.16 (50) | 2025-05 4.86 (50) | 2025-06 2.44 (51) | 2025-07 4.14 (94) | 2025-08 10.94 (84) | 2025-09 12.14 (184) | 2025-10 13.08 (146) | 2025-11 9.36 (209) | 2025-12 4.30 (250) | 2026-01 13.26 (193) | 2026-02 5.28 (126) | 2026-03 7.96 (209) | 2026-04 -4.32 (60) | 2026-05 10.86 (124) | 2026-06 6.45 (100) | 2026-07 4.65 (85) | 2026-08 11.80 (91) | 2026-09 8.78 (111) | 2026-10 2.16 (28)
+   by RESOLUTION month (sum of pts, n): 2025-01 0.7 (9) | 2025-02 -4.0 (43) | 2025-03 2.4 (23) | 2025-04 -3.7 (15) | 2025-05 -4.0 (16) | 2025-06 -1.1 (4) | 2025-07 -4.8 (26) | 2025-08 -6.7 (22) | 2025-09 -10.7 (41) | 2025-10 -10.3 (62) | 2025-11 -11.1 (76) | 2025-12 -8.6 (84) | 2026-01 102.7 (614) | 2026-02 -13.4 (105) | 2026-03 0.5 (43) | 2026-04 43.4 (255) | 2026-05 14.9 (183) | 2026-06 -17.5 (110) | 2026-07 61.1 (282) | 2026-08 2.4 (63) | 2026-09 1.2 (72) | 2026-10 32.7 (130) | 2026-11 25.4 (162) | 2026-12 16.6 (80)
+
+A8. PERIODS SPLIT BY ENTRY DATE (disjoint)                  markets / events   net pts at 1¢
+   entered 2025-01 → 2025-07           425 /  276   7.49 [3.57, 12.01]  theme-clustered: [4.01, 12.18]
+   entered 2025-07 → 2026-01           967 /  535   8.77 [3.21, 13.78]  theme-clustered: [4.81, 13.59]
+   entered 2026-01 → 2026-07           812 /  390   8.16 [4.53, 11.44]  theme-clustered: [3.93, 12.60]
+   entered 2026-07 → 2027-01           315 /  195   7.95 [2.35, 13.03]  theme-clustered: [2.67, 14.25]
+   2024Q4                                1 /    1   28.50 [28.50, 28.50]
+   2025Q1                              274 /  170   8.24 [3.61, 13.76]
+   2025Q2                              151 /  107   6.13 [-0.83, 13.12]
+   2025Q3                              362 /  211   9.78 [4.26, 15.10]
+   2025Q4                              605 /  343   8.16 [-0.04, 15.32]
+   2026Q1                              528 /  234   9.26 [4.73, 13.53]
+   2026Q2                              284 /  183   6.10 [0.55, 11.70]
+   2026Q3                              287 /  173   8.51 [2.78, 13.99]
+   2026Q4                               28 /   28   2.16 [-15.34, 19.36]
+
+TRADE-TAPE SAMPLE: 500 rule markets by event hash (final volume ≥ $500), 4 tapes cut at the page cap (dropped), 496 complete; 413 of them have final volume ≥ $5K
+   baseline on the sample (≥ $5K)      413 /  216   5.50 [1.05, 9.79]
+
+A3(ii). VOLUME KNOWN AT ENTRY (USD traded before the entry timestamp)
+   pre-entry volume, final ≥ $5K markets: median $321, p25 $34, p75 $2208; share with < $1K before entry: 65%, zero trades: 14%
+   pre-entry volume $0–1000, any final           348 /  155   5.81 [0.51, 10.57]
+   pre-entry volume $1000–Infinity, any final    148 /  112   5.54 [-1.09, 11.94]
+   pre-entry volume $5000–Infinity, any final     62 /   45   6.55 [-3.62, 15.48]
+
+A4. EXECUTABILITY — what takers paid for NO after the entry timestamp (final ≥ $5K markets)
+   a taker bought NO within 24 h: 233/413 (56%); within 7 d: 358 (87%); never in 7 d: 55
+   NO paid (24 h, size-weighted) − (1 − mid): mean 0.67¢, median 1.30¢, p25 -0.50¢, p75 4.14¢, p90 7.97¢
+   |12-h "mid" − size-weighted trade price in that bucket|: median 1.66¢, p75 4.32¢, p90 10.07¢ (n 284; 129 markets had no trade in the bucket)
+   same markets at the mid, 0¢         233 /  165   6.83 [1.54, 12.39]
+   EDGE AT THE ASK: paid NO, 24 h      233 /  165   6.16 [1.11, 11.12]   theme-clustered: [0.54, 11.26]
+   at first NO purchase within 7 d     358 /  207   5.14 [0.52, 9.57]  (median wait 11.3 h)
+   paid NO within 7 d (size-wtd)       358 /  207   4.69 [0.43, 8.69]
+   7 d paid, else mid + 5¢             413 /  216   4.54 [0.38, 8.49]
+   exploratory (prereg excluded it wrongly — a taker SELL of YES hits the YES bid, which IS the NO ask): BUY NO or SELL YES, 24 h   262 /  180   6.54 [1.40, 11.28]
+   VERDICT ROW: paid NO 24 h AND ≥ $1K traded before entry (any final volume), theme-clustered   127 /   60   8.65 [2.34, 13.98]
+                same, ≥ $5K before entry    58 /   30   9.96 [-1.22, 18.23]
+
+A5. DEPTH — USD of taker NO purchases in the 7 d after entry at ≤ paid + 2¢ (final ≥ $5K markets)
+   per market: median $183, p25 $17, p75 $1050, p90 $3567, mean $4760
+   rule markets per entry month: 110; at 25% of that NO flow: $130396 / month uncapped (mean, driven by a few big markets); capped at $500 a market: $16252 / month; at $2,000: $31218 / month
+
+A7. AN ACCOUNT, CHRONOLOGICALLY (one position per event, ≤ 20% of equity per theme, no leverage; NO bought at 1 − mid + 0.67¢ + fee)
+   3% per position, carried at cost      : final 2.031 over 1.97 y (CAGR 43.2%), max drawdown 23.3%, 15% switch TRIPS 2025-08-26, taken 163, skipped 2357, profit per dollar-year locked 57.1%
+   3% per position, marked to the 12-h mid: final 1.845 over 1.96 y (CAGR 36.7%), max drawdown 15.9%, 15% switch TRIPS 2026-07-14, taken 153, skipped 2367, profit per dollar-year locked 47.8%
+   1% per position, carried at cost      : final 2.174 over 1.98 y (CAGR 48.2%), max drawdown 17.6%, 15% switch TRIPS 2025-10-01, taken 496, skipped 2024, profit per dollar-year locked 60.7%
+   1% per position, marked to the 12-h mid: final 2.322 over 1.98 y (CAGR 53.2%), max drawdown 13.2%, 15% switch never trips, taken 465, skipped 2055, profit per dollar-year locked 66.6%
+   3%, marked, NO at mid + 3¢: final 1.461 over 1.96 y (CAGR 21.4%), max drawdown 21.1%, 15% switch TRIPS 2026-07-14, taken 158, skipped 2362, profit per dollar-year locked 27.3%
+   started in each of 19 entry months (3%, marked): switch trips in 19; max drawdown range 15.5%–29.1%
+   FAIR WINDOW, entries from 2025-11-01, 3%, at cost: final 2.403 over 1.09 y (CAGR 123.8%), max drawdown 24.4%, 15% switch TRIPS 2025-11-21, taken 151, skipped 1435, profit per dollar-year locked 115.7%
+   FAIR WINDOW, entries from 2025-11-01, 3%, marked : final 2.302 over 1.09 y (CAGR 115.1%), max drawdown 20.0%, 15% switch TRIPS 2025-11-27, taken 139, skipped 1447, profit per dollar-year locked 109.1%
+   FAIR WINDOW, entries from 2025-11-01, 1%, at cost: final 1.909 over 1.11 y (CAGR 79.4%), max drawdown 17.7%, 15% switch TRIPS 2025-12-16, taken 405, skipped 1181, profit per dollar-year locked 86.4%
+   FAIR WINDOW, entries from 2025-11-01, 1%, marked : final 1.945 over 1.11 y (CAGR 82.4%), max drawdown 13.2%, 15% switch never trips, taken 370, skipped 1216, profit per dollar-year locked 88.4%
+   days held: all median 84; NO wins 103 (n 1706); NO losses 46 (n 807)

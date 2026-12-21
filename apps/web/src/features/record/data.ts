@@ -410,7 +410,8 @@ export function shadowRows(days: Rows<ShadowQuoteDay>): ShadowRow[] {
       fillPnlUsd,
       inventoryMarkUsd,
       markoutUsd: sum(ds.map(d => d.markoutUsd)),
-      marketDays: ds.length,
+      // time in the book, not rows: one hour on 8 markets is a third of a market-day
+      marketDays: sum(ds.map(d => d.minutesQuoted)) / 1440,
       days: new Set(ds.map(d => d.utcDay)).size,
     };
   });

@@ -72,7 +72,7 @@ export function OpportunitiesTab() {
               { head: 'Fills', num: true, cell: r => signedUsd(r.fillPnlUsd) },
               { head: 'Inventory', num: true, cell: r => signedUsd(r.inventoryMarkUsd) },
               { head: 'Markout', num: true, title: 'How the price moved after fills. Explains the net, never part of it.', cell: r => signedUsd(r.markoutUsd) },
-              { head: 'Market-days', num: true, cell: r => `${int(r.marketDays)} over ${int(r.days)} d` },
+              { head: 'Market-days', num: true, cell: r => `${r.marketDays.toFixed(2)} over ${int(r.days)} d` },
             ]}
           />
         )}

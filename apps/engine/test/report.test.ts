@@ -146,7 +146,7 @@ describe('results', () => {
 });
 
 describe('estimates', () => {
-  const day = (utcDay: number, conditionId: string, o = {}) => ({ policy: 'naive', utcDay, conditionId, rewardUsd: 10, fillPnlUsd: -6, markoutUsd: -99, inventoryMarkUsd: -1, ...o });
+  const day = (utcDay: number, conditionId: string, o = {}) => ({ policy: 'naive', utcDay, conditionId, rewardUsd: 10, fillPnlUsd: -6, markoutUsd: -99, inventoryMarkUsd: -1, minutesQuoted: 720, ...o });
   const tables = {
     shadowQuoteDay: [day(1, '0xa'), day(2, '0xa', { inventoryMarkUsd: -3 }), day(2, '0xb'), day(2, '0xa', { policy: 'skewed' })],
     opportunity: [
@@ -162,7 +162,7 @@ describe('estimates', () => {
 
   it('nets the shadow book per policy, counting carried inventory once and markouts never', () => {
     const d = buildReportData(fakeConn(tables), NOW);
-    expect(d.shadow!.rows[0]).toMatchObject({ policy: 'naive', netUsd: 30 - 18 + (-3 - 1), marketDays: 3, days: 2 });
+    expect(d.shadow!.rows[0]).toMatchObject({ policy: 'naive', netUsd: 30 - 18 + (-3 - 1), marketDays: 1.5, days: 2 });
     expect(d.shadow!.rows[1]).toMatchObject({ policy: 'skewed', netUsd: 3 });
   });
 

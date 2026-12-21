@@ -146,9 +146,9 @@ describe('agreement with the results report', () => {
     { ref: 's4', strategy: 'ipo', direction: 1, createdAt: at(0) },
   ] as Any[];
   const shadow = [
-    { policy: 'tight', conditionId: '0xa', utcDay: 1, rewardUsd: 2, fillPnlUsd: -1, inventoryMarkUsd: -5, markoutUsd: -3 },
-    { policy: 'tight', conditionId: '0xa', utcDay: 2, rewardUsd: 1, fillPnlUsd: 0, inventoryMarkUsd: -2, markoutUsd: 0 },
-    { policy: 'wide', conditionId: '0xa', utcDay: 2, rewardUsd: 0.5, fillPnlUsd: 0, inventoryMarkUsd: 0, markoutUsd: 0 },
+    { policy: 'tight', conditionId: '0xa', utcDay: 1, rewardUsd: 2, fillPnlUsd: -1, inventoryMarkUsd: -5, markoutUsd: -3, minutesQuoted: 60 },
+    { policy: 'tight', conditionId: '0xa', utcDay: 2, rewardUsd: 1, fillPnlUsd: 0, inventoryMarkUsd: -2, markoutUsd: 0, minutesQuoted: 1440 },
+    { policy: 'wide', conditionId: '0xa', utcDay: 2, rewardUsd: 0.5, fillPnlUsd: 0, inventoryMarkUsd: 0, markoutUsd: 0, minutesQuoted: 30 },
   ] as Any[];
   const band = (o: Any) => ({ model: 'timesfm', horizonMin: 60, conditionId: '0xa', q10: 0.4, q90: 0.6, realized: 0.5, ...o });
   const bands = [band({}), band({ realized: 0.7, conditionId: '0xb' }), band({ realized: undefined }), band({ horizonMin: 240 }), band({ model: 'naive', realized: undefined })] as Any[];

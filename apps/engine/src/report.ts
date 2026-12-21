@@ -261,7 +261,8 @@ function shadowRows(conn: Conn): ShadowRow[] {
       fillPnlUsd,
       inventoryMarkUsd,
       markoutUsd: sum(ds.map(d => d.markoutUsd)),
-      marketDays: ds.length,
+      // time in the book, not rows: one hour on 8 markets is a third of a market-day
+      marketDays: sum(ds.map(d => d.minutesQuoted)) / 1440,
       days: new Set(ds.map(d => d.utcDay)).size,
     };
   });
@@ -468,7 +469,7 @@ export function renderReport(d: ReportData): string {
   for (const o of d.rewards.rows.slice(0, 8)) out.push(`  ${usd(o.usdPerDay).padStart(8)}/day on ${usd(o.capitalUsd).padStart(8)}  ${o.title.slice(0, 70)}${o.reasons.length ? `  [${o.reasons[0].slice(0, 50)}]` : ''}`);
   if (d.shadow) {
     head('REWARD QUOTING, SHADOW BOOK', d.shadow);
-    for (const s of d.shadow.rows) out.push(`  ${s.policy.padEnd(18)} net ${usd(s.netUsd).padStart(9)} = rewards ${usd(s.rewardUsd)} + fills ${usd(s.fillPnlUsd)} + inventory ${usd(s.inventoryMarkUsd)}  over ${s.marketDays} market-days, ${s.days} days`);
+    for (const s of d.shadow.rows) out.push(`  ${s.policy.padEnd(18)} net ${usd(s.netUsd).padStart(9)} = rewards ${usd(s.rewardUsd)} + fills ${usd(s.fillPnlUsd)} + inventory ${usd(s.inventoryMarkUsd)}  over ${s.marketDays.toFixed(2)} market-days, ${s.days} days`);
   }
   head(`CARRY CANDIDATES (${d.carry.rows.length} of ${d.carry.listed} pass the screen)`, d.carry);
   for (const o of d.carry.rows.slice(0, 8)) out.push(`  ${pct(o.annualYield).padStart(7)}/yr  ${o.title.slice(0, 80)}`);
@@ -516,7 +517,7 @@ export function renderDigest(d: ReportData): string {
   // the evidence so far, not an income: a long list would only invite adding it up
   if (d.shadow) {
     out.push('', 'Estimates, not results');
-    for (const s of d.shadow.rows.slice(0, 4)) out.push(`  shadow quoting, ${s.policy}: ${usd(s.netUsd)} over ${s.marketDays} market-days`);
+    for (const s of d.shadow.rows.slice(0, 4)) out.push(`  shadow quoting, ${s.policy}: ${usd(s.netUsd)} over ${s.marketDays.toFixed(2)} market-days`);
   }
   const attention = [
     ...d.sessions.rows.filter(s => s.status === 'paused' || s.status === 'killed').map(s => `session "${s.name.slice(0, 40)}" is ${s.status}${s.statusReason ? `: ${s.statusReason.slice(0, 80)}` : ''}`),
