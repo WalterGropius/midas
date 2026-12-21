@@ -9,7 +9,7 @@ import { Sparkline } from '@/components/charts/sparkline';
 import { ModeBadge, SessionStatusBadge } from '@/components/status';
 import { Empty, Segmented, Stat } from '@/components/ui';
 import { pct, pnlClass, points, relTime, signedPct, signedUsd, truncate, tsMs, usd } from '@/lib/format';
-import { sameIdentity, useCutoff, useNow } from '@/lib/stdb';
+import { sameIdentity, useCutoff, useMyRole, useNow } from '@/lib/stdb';
 import { SessionControls } from '../session-controls';
 
 const STATUS_ORDER = ['running', 'pending_approval', 'paused', 'stopped', 'killed', 'archived'];
@@ -23,6 +23,7 @@ export function SessionsGrid() {
   const [sessions, ready] = useTable(tables.session);
   const [openPositions] = useTable(tables.position.where(r => r.closed.eq(false)));
   const [markets] = useTable(tables.market);
+  const { role, ready: roleReady } = useMyRole();
   const [scope, setScope] = useState<'all' | 'mine' | 'archived'>('all');
 
   const marketMap = useMemo(() => new Map(markets.map(m => [m.conditionId, m])), [markets]);
@@ -56,6 +57,13 @@ export function SessionsGrid() {
       </div>
       {!ready ? (
         <div className="text-xs text-muted">subscribing to sessions…</div>
+      ) : roleReady && !role ? (
+        <Empty title="Sessions are hidden from this browser">
+          It has no role yet, so the database shows it no sessions and cannot let it start one.{' '}
+          <Link className="text-accent hover:underline" href="/settings">
+            How to get a role
+          </Link>
+        </Empty>
       ) : shown.length === 0 ? (
         <Empty title={scope === 'archived' ? 'No archived sessions' : 'No sessions yet'}>
           A session is one bankroll trading a set of markets with its own knowledge folder. Sessions run in parallel.{' '}

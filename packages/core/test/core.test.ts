@@ -460,3 +460,22 @@ describe('point-in-time graph reads', () => {
     expect(present.out.get('a')?.map(e => e.to)).toEqual(['c']);
   });
 });
+
+describe('empiricalWalkForecast', () => {
+  it('reads the band off the changes in the window and falls back when history is short', async () => {
+    const { empiricalWalkForecast, randomWalkForecast, logit } = await import('../src/index');
+    // flat with one jump every 20 steps: most 1-step changes are exactly zero
+    const closes = Array.from({ length: 200 }, (_, i) => 0.4 + 0.02 * (Math.floor(i / 20) % 2));
+    const e = empiricalWalkForecast(closes, 3);
+    const g = randomWalkForecast(closes, 3);
+    expect(e.model).toBe('logit-empirical-walk');
+    expect(e.point).toEqual(g.point);
+    // 95% of 1-step changes are zero, so the 80% band is the floor: narrower than the Gaussian
+    expect(e.q90[0] - e.q10[0]).toBeLessThan(g.q90[0] - g.q10[0]);
+    expect(e.q10[0]).toBeLessThan(closes[199]);
+    // symmetric in log-odds around the last price
+    expect(logit(e.q90[2]) - logit(closes[199])).toBeCloseTo(logit(closes[199]) - logit(e.q10[2]), 9);
+    const short = closes.slice(0, 20);
+    expect(empiricalWalkForecast(short, 3).q10).toEqual(randomWalkForecast(short, 3).q10);
+  });
+});

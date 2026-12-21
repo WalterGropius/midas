@@ -4,6 +4,7 @@ import './globals.css';
 import { ClientOnly, Providers } from './providers';
 import { Nav } from '@/components/nav';
 import { HaltBanner } from '@/components/halt-banner';
+import { RoleBanner } from '@/components/role-banner';
 
 export const metadata: Metadata = {
   title: 'MIDAS',
@@ -30,6 +31,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <Nav />
           <ClientOnly>
             <HaltBanner />
+            <RoleBanner />
           </ClientOnly>
           <main className="mx-auto w-full max-w-[1400px] px-4 pb-16 pt-4">
             <ClientOnly fallback={<div className="py-20 text-center font-mono text-xs text-muted">loading…</div>}>

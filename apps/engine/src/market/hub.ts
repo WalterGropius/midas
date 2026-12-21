@@ -10,6 +10,7 @@ import type { Conn } from '../stdb';
 import { logger } from '../log';
 import { msFromTs, tsFromMs } from '../util/time';
 import { PolymarketStream, type TopOfBook } from '../venues/polymarket-stream';
+import { PrintTape, streamTokens, type Print } from './tape';
 import { midOf, venueFor, VENUES, type Book, type VenueMarket } from '../venues';
 
 const log = logger('hub');
@@ -23,16 +24,7 @@ interface Live {
   tsMs: number;
 }
 
-/** A trade on the YES token: the tape paper maker fills are replayed from. */
-export interface Print {
-  conditionId: string;
-  /** YES price */
-  price: number;
-  size: number;
-  /** what the taker did with YES */
-  takerSide: 'BUY' | 'SELL';
-  tsMs: number;
-}
+export type { Print } from './tape';
 
 /** A quote older than this is not evidence of where the market is. */
 export const QUOTE_MAX_AGE_MS = 5 * 60_000;
@@ -113,7 +105,9 @@ export function rowToVenueMarket(r: Market): VenueMarket {
 export class MarketHub {
   private live = new Map<string, Live>();
   private bars = new Map<string, OpenBar>();
-  private tokenToCondition = new Map<string, string>();
+  // Quotes come from the YES token (the NO book is its mirror); trades come
+  // from both, because each trade prints only on the token the taker traded.
+  private tape = new PrintTape();
   private backfilled = new Set<string>();
   readonly stream: PolymarketStream;
 
@@ -125,12 +119,7 @@ export class MarketHub {
     this.stream = new PolymarketStream(
       top => this.onTop(top),
       winningToken => log.info('resolution event', { token: winningToken.slice(0, 12) }),
-      t => {
-        const conditionId = this.tokenToCondition.get(t.tokenId);
-        if (!conditionId) return;
-        this.prints.push({ conditionId, price: t.price, size: t.size, takerSide: t.side, tsMs: t.tsMs });
-        if (this.prints.length > 5000) this.prints.splice(0, this.prints.length - 5000);
-      }
+      t => void this.tape.add(t)
     );
     conn.db.priceBar.onInsert((_ctx, row) => {
       if (!this.barCache) return;
@@ -149,11 +138,9 @@ export class MarketHub {
     });
   }
 
-  private prints: Print[] = [];
-
-  /** Hand over the trade prints seen since the last call. */
+  /** Hand over the trade prints (YES terms, both tokens) seen since the last call. */
   drainPrints(): Print[] {
-    return this.prints.splice(0, this.prints.length);
+    return this.tape.drain();
   }
 
   /** Is the last quote for this market recent enough to act on? */
@@ -204,14 +191,14 @@ export class MarketHub {
       if (m.resolvedYes !== undefined && !this.market(m.conditionId)?.resolved) {
         await this.conn.reducers.setMarketResolution({ conditionId: m.conditionId, outcomeYes: m.resolvedYes });
       }
-      if (m.yesTokenId) this.tokenToCondition.set(m.yesTokenId, m.conditionId);
+      this.tape.watch(m);
       // seed live prices from metadata until the stream speaks
       if (!this.live.has(m.conditionId) && Number.isFinite(m.bestBid) && Number.isFinite(m.bestAsk)) {
         this.live.set(m.conditionId, { bid: m.bestBid, ask: m.bestAsk, mid: (m.bestBid + m.bestAsk) / 2, tsMs: Date.now() });
       }
     }
     // A failed fetch says nothing about which tokens to watch: keep the stream as it is.
-    if (streamedOk) this.stream.setTokens(fetched.filter(m => m.conditionId.startsWith('0x') && m.active).map(m => m.yesTokenId));
+    if (streamedOk) this.stream.setTokens(streamTokens(fetched.filter(m => m.conditionId.startsWith('0x') && m.active)));
     this.stream.reconnectIfSilent(90_000);
     for (const m of fetched) if (!this.backfilled.has(m.conditionId)) await this.backfill(m);
   }
@@ -242,8 +229,9 @@ export class MarketHub {
   }
 
   private onTop(top: TopOfBook) {
-    const cid = this.tokenToCondition.get(top.tokenId);
-    if (!cid) return;
+    const tok = this.tape.tokenOf(top.tokenId);
+    if (!tok || tok.outcome !== 'YES') return;
+    const cid = tok.conditionId;
     // A one-sided book has no mid. The last two-sided quote stays, and ages,
     // rather than a made-up bid of 0 or ask of 1 marking positions and firing stops.
     if (!Number.isFinite(top.bestBid) || !Number.isFinite(top.bestAsk)) return;

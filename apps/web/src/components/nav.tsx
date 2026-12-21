@@ -8,6 +8,7 @@ import { cx } from './ui';
 
 const LINKS = [
   { href: '/', label: 'Command' },
+  { href: '/record', label: 'Record' },
   { href: '/intel', label: 'Intel' },
   { href: '/memory', label: 'Memory' },
   { href: '/ledger', label: 'Ledger' },
