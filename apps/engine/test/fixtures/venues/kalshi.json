@@ -1,0 +1,658 @@
+{
+  "recorded": "2026-12-21",
+  "active": {
+    "can_close_early": true,
+    "close_time": "2099-08-01T04:59:00Z",
+    "early_close_condition": "This market will close and expire early if the event occurs.",
+    "event_ticker": "KXELONMARS-99",
+    "expected_expiration_time": "2099-08-01T15:00:00Z",
+    "expiration_value": "",
+    "last_price_dollars": "0.1200",
+    "market_type": "binary",
+    "no_ask_dollars": "0.9000",
+    "no_bid_dollars": "0.8800",
+    "notional_value_dollars": "1.0000",
+    "open_interest_fp": "39940.78",
+    "open_time": "2025-08-28T20:45:00Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "",
+    "rules_primary": "If Elon Musk visits Mars before the earlier of his death or Aug 1, 2099, then the market resolves to Yes.",
+    "rules_secondary": " ",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 1800,
+    "status": "active",
+    "ticker": "KXELONMARS-99",
+    "title": "Will Elon Musk visit Mars before Aug 1, 2099?",
+    "volume_24h_fp": "0.40",
+    "volume_fp": "128919.14",
+    "yes_ask_dollars": "0.1200",
+    "yes_ask_size_fp": "504.20",
+    "yes_bid_dollars": "0.1000",
+    "yes_bid_size_fp": "760.30",
+    "yes_sub_title": "Mars"
+  },
+  "oneSided": {
+    "can_close_early": true,
+    "close_time": "2026-12-27T19:30:00Z",
+    "early_close_condition": "This market will close and expire early if the event occurs.",
+    "event_ticker": "KXNBATOTAL-26DEC25MIABOS",
+    "expected_expiration_time": "2026-12-25T22:30:00Z",
+    "expiration_value": "",
+    "floor_strike": 252.5,
+    "last_price_dollars": "0.0000",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0300",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-25T22:30:00Z",
+    "open_interest_fp": "0.00",
+    "open_time": "2026-12-21T19:36:30.71657Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "",
+    "rules_primary": "If over 252.5 total points are scored in the Miami vs Boston Pro Basketball game originally scheduled for Dec 25, 2026, then the market resolves to Yes.",
+    "rules_secondary": "If the game is postponed but begins within 48 hours of its originally scheduled start time, the market will remain open and resolve based on the official final result. If the game is cancelled or not started within 48 hours of its originally scheduled start, all markets will resolve to a fair price. If the game is postponed or abandoned after play starts and does not resume within 48 hours, markets on totals already reached resolve to Yes.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 45,
+    "status": "active",
+    "strike_type": "greater",
+    "ticker": "KXNBATOTAL-26DEC25MIABOS-253",
+    "title": "Full Game: Over 252.5 points scored",
+    "volume_24h_fp": "0.00",
+    "volume_fp": "0.00",
+    "yes_ask_dollars": "0.9700",
+    "yes_ask_size_fp": "80.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Over 252.5 points"
+  },
+  "determined": {
+    "can_close_early": true,
+    "close_time": "2026-12-21T19:41:15Z",
+    "early_close_condition": "This market will close and expire early if the event occurs.",
+    "event_ticker": "KXISLTOTAL-26DEC211300EILINZ",
+    "expected_expiration_time": "2026-12-21T21:00:00Z",
+    "expiration_value": "145",
+    "floor_strike": 139.5,
+    "last_price_dollars": "0.9900",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0000",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-21T21:00:00Z",
+    "open_interest_fp": "176.00",
+    "open_time": "2026-12-21T11:06:00Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "yes",
+    "rules_primary": "If over 139.5 total points are scored in the Hapoel Eilat vs Ironi Ness Ziona men's professional Israel Super League basketball game originally scheduled for Dec 21, 2026 at 1:00 PM EST, then the market resolves to Yes.",
+    "rules_secondary": "If the game is postponed but begins within 48 hours of its originally scheduled start time, the market will remain open and resolve based on the official final result. If the game is cancelled or not started within 48 hours of its originally scheduled start, all markets will resolve to a fair price. This market includes overtime.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 180,
+    "settlement_value_dollars": "1.0000",
+    "status": "determined",
+    "strike_type": "greater",
+    "ticker": "KXISLTOTAL-26DEC211300EILINZ-140",
+    "title": "Over 139.5 points scored",
+    "volume_24h_fp": "176.00",
+    "volume_fp": "176.00",
+    "yes_ask_dollars": "1.0000",
+    "yes_ask_size_fp": "0.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Over 139.5 points scored"
+  },
+  "closed": {
+    "can_close_early": true,
+    "close_time": "2026-12-21T19:30:00Z",
+    "early_close_condition": "This market will close and expire early if the event occurs.",
+    "event_ticker": "KXSWISSLEAGUETOTAL-26DEC19FCBFCZ",
+    "expected_expiration_time": "2026-12-20T01:30:00Z",
+    "expiration_value": "",
+    "floor_strike": 8.5,
+    "last_price_dollars": "0.1800",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0000",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-19T23:30:00Z",
+    "open_interest_fp": "20.00",
+    "open_time": "2026-12-19T20:33:19Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "",
+    "rules_primary": "If over 8.5 goals are scored in the Basel vs Zurich professional Swiss Super League soccer game originally scheduled for Dec 19, 2026 after 90 minutes plus stoppage time (does not include extra time or penalties), then the market resolves to Yes.",
+    "rules_secondary": "If the match is cancelled before kickoff or kickoff is delayed by more than 48 hours from its originally scheduled time, this market settles at the fair market price.\n\nIf the match begins play and is suspended or abandoned and does not resume within 48 hours of the originally scheduled kickoff, any market whose outcome is already certain settles on that result. All remaining markets settle at the fair market price at the time of suspension.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 180,
+    "status": "closed",
+    "strike_type": "greater",
+    "ticker": "KXSWISSLEAGUETOTAL-26DEC19FCBFCZ-9",
+    "title": "Will over 8.5 goals be scored?",
+    "volume_24h_fp": "20.00",
+    "volume_fp": "20.00",
+    "yes_ask_dollars": "1.0000",
+    "yes_ask_size_fp": "0.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Over 8.5 goals scored"
+  },
+  "yes": {
+    "can_close_early": true,
+    "close_time": "2026-12-01T19:42:13Z",
+    "custom_strike": {
+      "soccer_team": "770b8490-950d-46e7-bee9-52f4f1935e01"
+    },
+    "early_close_condition": "This market will close and expire after a winner is declared.",
+    "event_ticker": "KXISRPLGAME-26DEC01HJRHAI",
+    "expected_expiration_time": "2026-12-01T20:45:00Z",
+    "expiration_value": "Hapoel Haifa",
+    "last_price_dollars": "0.9900",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0000",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-01T20:45:00Z",
+    "open_interest_fp": "28598.97",
+    "open_time": "2026-11-27T00:36:00Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "yes",
+    "rules_primary": "If Hapoel Haifa wins the Hapoel Jerusalem vs Hapoel Haifa professional Israeli Premier League soccer game originally scheduled for Dec 1, 2026 after 90 minutes plus stoppage time (does not include extra time or penalties), then the market resolves to Yes.",
+    "rules_secondary": "The following market refers to the Hapoel Jerusalem vs Hapoel Haifa professional Israeli Premier League soccer game originally scheduled for Dec 1, 2026 after 90 minutes plus stoppage time (does not include extra time or penalties). If the game ends in a tie, the market called \"Tie\" resolves to Yes. If the game is cancelled or rescheduled to over 48 hours away, the market will resolve to a fair price in accordance with the rules.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 0,
+    "settlement_ts": "2026-12-01T19:43:15.856033Z",
+    "settlement_value_dollars": "1.0000",
+    "status": "finalized",
+    "strike_type": "structured",
+    "ticker": "KXISRPLGAME-26DEC01HJRHAI-HAI",
+    "title": "Hapoel Haifa wins",
+    "volume_24h_fp": "0.00",
+    "volume_fp": "73672.12",
+    "yes_ask_dollars": "1.0000",
+    "yes_ask_size_fp": "0.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Hapoel Haifa"
+  },
+  "no": {
+    "can_close_early": true,
+    "close_time": "2026-12-01T19:42:13Z",
+    "custom_strike": {
+      "soccer_team": "111193d4-9b1f-4bd8-ab7c-9de252737f05"
+    },
+    "early_close_condition": "This market will close and expire after a winner is declared.",
+    "event_ticker": "KXISRPLGAME-26DEC01HJRHAI",
+    "expected_expiration_time": "2026-12-01T20:45:00Z",
+    "expiration_value": "Hapoel Haifa",
+    "last_price_dollars": "0.0100",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0000",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-01T20:45:00Z",
+    "open_interest_fp": "23780.54",
+    "open_time": "2026-11-27T00:36:00Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "no",
+    "rules_primary": "If Tie is the result of the Hapoel Jerusalem vs Hapoel Haifa professional Israeli Premier League soccer game originally scheduled for Dec 1, 2026 after 90 minutes plus stoppage time (does not include extra time or penalties), then the market resolves to Yes.",
+    "rules_secondary": "The following market refers to the Hapoel Jerusalem vs Hapoel Haifa professional Israeli Premier League soccer game originally scheduled for Dec 1, 2026 after 90 minutes plus stoppage time (does not include extra time or penalties). If the game ends in a tie, the market called \"Tie\" resolves to Yes. If the game is cancelled or rescheduled to over 48 hours away, the market will resolve to a fair price in accordance with the rules.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 0,
+    "settlement_ts": "2026-12-01T19:43:15.856033Z",
+    "settlement_value_dollars": "0.0000",
+    "status": "finalized",
+    "strike_type": "structured",
+    "ticker": "KXISRPLGAME-26DEC01HJRHAI-TIE",
+    "title": "Tie is the result",
+    "volume_24h_fp": "0.00",
+    "volume_fp": "46842.21",
+    "yes_ask_dollars": "1.0000",
+    "yes_ask_size_fp": "0.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Tie"
+  },
+  "scalar": {
+    "can_close_early": true,
+    "close_time": "2026-12-01T19:40:27Z",
+    "custom_strike": {
+      "esports_competitor": "6a7def02-08dd-4105-b3b0-da293927cdac"
+    },
+    "early_close_condition": "This market will close and expire after a winner is declared.",
+    "event_ticker": "KXESOCCERGAME-26DEC011434VANCCORV",
+    "expected_expiration_time": "2026-12-01T22:34:00Z",
+    "expiration_value": "Match cancelled",
+    "last_price_dollars": "0.0000",
+    "market_type": "binary",
+    "no_ask_dollars": "1.0000",
+    "no_bid_dollars": "0.0000",
+    "notional_value_dollars": "1.0000",
+    "occurrence_datetime": "2026-12-01T22:34:00Z",
+    "open_interest_fp": "0.00",
+    "open_time": "2026-12-01T16:53:00Z",
+    "price_level_structure": "linear_cent",
+    "price_ranges": [
+      {
+        "end": "1.0000",
+        "start": "0.0000",
+        "step": "0.0100"
+      }
+    ],
+    "result": "scalar",
+    "rules_primary": "If Liverpool (Vance) wins the Liverpool (Vance) vs Slavia Praha (Corvan) professional Valhalla Cup 6 2026 Week #49 eSoccer match originally scheduled for Dec 1, 2026 at 2:34 PM EST, then the market resolves to Yes.",
+    "rules_secondary": "This market is based on the outcome after 90 minutes plus stoppage time. This does not include extra time or penalties. If the match is cancelled or postponed more than 2 weeks from its originally scheduled start, all markets will resolve to $0.33. If the match is postponed but begins within 2 weeks of its originally scheduled start time, the market will remain open and resolve based on the official final result.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+    "settlement_bounds_type": "default",
+    "settlement_timer_seconds": 180,
+    "settlement_ts": "2026-12-01T19:44:30.847202Z",
+    "settlement_value_dollars": "0.3300",
+    "status": "finalized",
+    "strike_type": "structured",
+    "ticker": "KXESOCCERGAME-26DEC011434VANCCORV-VANC",
+    "title": "Liverpool (Vance) wins",
+    "volume_24h_fp": "0.00",
+    "volume_fp": "0.00",
+    "yes_ask_dollars": "1.0000",
+    "yes_ask_size_fp": "0.00",
+    "yes_bid_dollars": "0.0000",
+    "yes_bid_size_fp": "0.00",
+    "yes_sub_title": "Liverpool (Vance)"
+  },
+  "series": {
+    "ticker": "KXELONMARS",
+    "category": "Science and Technology",
+    "fee_type": "quadratic",
+    "fee_multiplier": 1
+  },
+  "book": {
+    "orderbook_fp": {
+      "no_dollars": [
+        [
+          "0.8500",
+          "10.00"
+        ],
+        [
+          "0.8600",
+          "112.55"
+        ],
+        [
+          "0.8700",
+          "1278.27"
+        ],
+        [
+          "0.8800",
+          "504.20"
+        ]
+      ],
+      "yes_dollars": [
+        [
+          "0.0700",
+          "889.31"
+        ],
+        [
+          "0.0800",
+          "1446.69"
+        ],
+        [
+          "0.0900",
+          "1538.10"
+        ],
+        [
+          "0.1000",
+          "760.30"
+        ]
+      ]
+    }
+  },
+  "bookOneSided": {
+    "orderbook_fp": {
+      "no_dollars": [
+        [
+          "0.0100",
+          "403.00"
+        ],
+        [
+          "0.0200",
+          "10.00"
+        ],
+        [
+          "0.0300",
+          "80.00"
+        ]
+      ],
+      "yes_dollars": []
+    }
+  },
+  "candles": {
+    "candlesticks": [
+      {
+        "end_period_ts": 1797022800,
+        "open_interest_fp": "39910.82",
+        "price": {
+          "close_dollars": "0.1000",
+          "high_dollars": "0.1100",
+          "low_dollars": "0.1000",
+          "mean_dollars": "0.1038",
+          "open_dollars": "0.1100",
+          "previous_dollars": "0.1100"
+        },
+        "volume_fp": "79.00",
+        "yes_ask": {
+          "close_dollars": "0.1200",
+          "high_dollars": "0.1200",
+          "low_dollars": "0.1200",
+          "open_dollars": "0.1200"
+        },
+        "yes_bid": {
+          "close_dollars": "0.1000",
+          "high_dollars": "0.1100",
+          "low_dollars": "0.1000",
+          "open_dollars": "0.1100"
+        }
+      },
+      {
+        "end_period_ts": 1797879600,
+        "open_interest_fp": "39940.78",
+        "price": {
+          "previous_dollars": "0.1200"
+        },
+        "volume_fp": "0.00",
+        "yes_ask": {
+          "close_dollars": "0.1200",
+          "high_dollars": "0.1200",
+          "low_dollars": "0.1200",
+          "open_dollars": "0.1200"
+        },
+        "yes_bid": {
+          "close_dollars": "0.1000",
+          "high_dollars": "0.1000",
+          "low_dollars": "0.1000",
+          "open_dollars": "0.1000"
+        }
+      }
+    ]
+  },
+  "event": {
+    "category": "Elections",
+    "collateral_return_type": "MECNET",
+    "event_ticker": "KXNEWPOPE-70",
+    "exchange_index": 0,
+    "last_updated_ts": "2026-11-30T23:22:11.51841Z",
+    "markets": [
+      {
+        "ticker": "KXNEWPOPE-70-PPIZ",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Pierbattista Pizzaballa",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0300",
+        "yes_bid_size_fp": "698.44",
+        "yes_ask_dollars": "0.0450",
+        "yes_ask_size_fp": "686.00",
+        "last_price_dollars": "0.0310",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-PPAR",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Pietro Parolin",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0350",
+        "yes_bid_size_fp": "425.51",
+        "yes_ask_dollars": "0.0550",
+        "yes_ask_size_fp": "313.00",
+        "last_price_dollars": "0.0550",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-FAMB",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Fridolin Ambongo",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0200",
+        "yes_bid_size_fp": "1158.00",
+        "yes_ask_dollars": "0.0330",
+        "yes_ask_size_fp": "58.17",
+        "last_price_dollars": "0.0330",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-LANT",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Luis Antonio Tagle",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0610",
+        "yes_bid_size_fp": "28.53",
+        "yes_ask_dollars": "0.0660",
+        "yes_ask_size_fp": "426.90",
+        "last_price_dollars": "0.0660",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-MZUP",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Matteo Zuppi",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0200",
+        "yes_bid_size_fp": "1924.00",
+        "yes_ask_dollars": "0.0390",
+        "yes_ask_size_fp": "767.95",
+        "last_price_dollars": "0.0390",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-PERD",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Peter Erdo",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0150",
+        "yes_bid_size_fp": "341.00",
+        "yes_ask_dollars": "0.0400",
+        "yes_ask_size_fp": "100.00",
+        "last_price_dollars": "0.0390",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      },
+      {
+        "ticker": "KXNEWPOPE-70-AARB",
+        "event_ticker": "KXNEWPOPE-70",
+        "title": "Who will the next Pope be?",
+        "yes_sub_title": "Anders Arborelius",
+        "status": "active",
+        "result": "",
+        "market_type": "binary",
+        "close_time": "2070-01-01T15:00:00Z",
+        "yes_bid_dollars": "0.0150",
+        "yes_bid_size_fp": "393.40",
+        "yes_ask_dollars": "0.0360",
+        "yes_ask_size_fp": "318.35",
+        "last_price_dollars": "0.0360",
+        "price_ranges": [
+          {
+            "end": "0.1000",
+            "start": "0.0000",
+            "step": "0.0010"
+          },
+          {
+            "end": "0.9000",
+            "start": "0.1000",
+            "step": "0.0100"
+          },
+          {
+            "end": "1.0000",
+            "start": "0.9000",
+            "step": "0.0010"
+          }
+        ],
+        "volume_24h_fp": "0.00"
+      }
+    ],
+    "mutually_exclusive": true,
+    "series_ticker": "KXNEWPOPE",
+    "sub_title": "Before 2070",
+    "title": "Who will the next Pope be?"
+  }
+}

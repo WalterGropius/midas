@@ -22,6 +22,7 @@
     "engine:dev": "npm run dev -w @midas/engine",
     "web": "npm run dev -w @midas/web",
     "seed:import": "npm run seed:import -w @midas/engine --",
+    "venues:check": "npm run venues:check -w @midas/engine",
     "report": "npm run report -w @midas/engine",
     "record:export": "npm run record:export -w @midas/engine --",
     "record:import": "npm run record:import -w @midas/engine --",

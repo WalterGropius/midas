@@ -1,0 +1,124 @@
+{
+  "recorded": "2026-12-21",
+  "open": {
+    "id": "7803012",
+    "conditionId": "0x02bfd9b3ecf437bdd96a7def1cdef026e1000300000000000000000000000000",
+    "question": "Will Chelsea FC win on 2026-12-21?",
+    "slug": "epl-che-ast-2026-12-21-che",
+    "outcomes": "[\"Yes\", \"No\"]",
+    "outcomePrices": "[\"0.465\", \"0.535\"]",
+    "clobTokenIds": "[\"1243596016281077341075231010628725202106849935740360368898871238496947798016\", \"1243596016281077341075231010628725202106849935740360368898871238496947798017\"]",
+    "active": true,
+    "closed": false,
+    "acceptingOrders": true,
+    "negRisk": true,
+    "feesEnabled": true,
+    "feeSchedule": {
+      "exponent": 1,
+      "rate": 0.05,
+      "takerOnly": true,
+      "rebateRate": 0.15
+    },
+    "orderPriceMinTickSize": 0.01,
+    "orderMinSize": 5,
+    "bestBid": 0.46,
+    "bestAsk": 0.47,
+    "lastTradePrice": 0.47,
+    "volume24hr": 769742.10838,
+    "liquidityNum": 1965675.36140087,
+    "endDate": "2026-12-21T20:00:00Z"
+  },
+  "yes": {
+    "id": "7943288",
+    "conditionId": "0x01f7fe83eddf8c740c97044b3af805ceeb000000000000000000000000000000",
+    "question": "Games Total: O/U 2.5",
+    "slug": "dota2-trolld-v2-2026-12-21-total-games-2pt5",
+    "outcomes": "[\"Over\", \"Under\"]",
+    "outcomePrices": "[\"1\", \"0\"]",
+    "clobTokenIds": "[\"890480673959601222013631897032063819156581578957726178787946150316755386368\", \"890480673959601222013631897032063819156581578957726178787946150316755386369\"]",
+    "active": true,
+    "closed": true,
+    "acceptingOrders": false,
+    "negRisk": false,
+    "feesEnabled": true,
+    "feeSchedule": {
+      "exponent": 1,
+      "rate": 0.05,
+      "takerOnly": true,
+      "rebateRate": 0.15
+    },
+    "orderPriceMinTickSize": 0.001,
+    "orderMinSize": 5,
+    "bestBid": 0.999,
+    "bestAsk": 1,
+    "lastTradePrice": 0.999,
+    "volume24hr": 356.111335,
+    "liquidityNum": 0,
+    "endDate": "2026-12-21T21:15:00Z"
+  },
+  "no": {
+    "id": "7651103",
+    "conditionId": "0x019686d108a07c3230684fcdceb778bc8b000000000000000000000000000000",
+    "question": "Massachusetts-Boston Beacons vs. Massachusetts Minutemen",
+    "slug": "cbb-msbos-umass-2026-12-21",
+    "outcomes": "[\"Massachusetts-Boston Beacons\", \"Massachusetts Minutemen\"]",
+    "outcomePrices": "[\"0\", \"1\"]",
+    "clobTokenIds": "[\"718270377847865498842880401988795216407433929605882927138946146890015571968\", \"718270377847865498842880401988795216407433929605882927138946146890015571969\"]",
+    "active": true,
+    "closed": true,
+    "acceptingOrders": false,
+    "negRisk": false,
+    "feesEnabled": true,
+    "feeSchedule": {
+      "exponent": 1,
+      "rate": 0.05,
+      "takerOnly": true,
+      "rebateRate": 0.15
+    },
+    "orderPriceMinTickSize": 0.001,
+    "orderMinSize": 5,
+    "bestAsk": 0.001,
+    "liquidityNum": 0,
+    "endDate": "2026-12-21T16:00:00Z"
+  },
+  "book": {
+    "tick_size": "0.01",
+    "min_order_size": "5",
+    "bids": [
+      {
+        "price": "0.01",
+        "size": "171048.99"
+      },
+      {
+        "price": "0.02",
+        "size": "19530"
+      },
+      {
+        "price": "0.45",
+        "size": "889579.260308"
+      },
+      {
+        "price": "0.46",
+        "size": "824310.181048"
+      }
+    ],
+    "asks": [
+      {
+        "price": "0.99",
+        "size": "171052.57"
+      },
+      {
+        "price": "0.98",
+        "size": "21921.69"
+      },
+      {
+        "price": "0.48",
+        "size": "944014.18"
+      },
+      {
+        "price": "0.47",
+        "size": "8610.258655"
+      }
+    ]
+  }
+}
