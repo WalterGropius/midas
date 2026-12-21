@@ -42,6 +42,45 @@ export function randomWalkForecast(closes: number[], horizon: number): PathForec
   return { point, q10, q90, model: 'logit-random-walk' };
 }
 
+/** Linear-interpolated quantile of an ascending array. */
+function quantileSorted(xs: number[], q: number): number {
+  const pos = (xs.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo);
+}
+
+export const EMPIRICAL_MIN_CHANGES = 30;
+
+/**
+ * The same driftless walk, but the band at each horizon is read off the h-step
+ * log-odds changes the window actually contains instead of a Gaussian widened
+ * by √h. Forward-filled prices sit still and then jump, which a normal curve
+ * fits badly. Each change counts with both signs, so the band has no drift.
+ * Measured against the random walk in docs/research/2026-12-21-sota.md; the
+ * engine uses whichever that measurement supports.
+ */
+export function empiricalWalkForecast(closes: number[], horizon: number): PathForecast {
+  const base = randomWalkForecast(closes, horizon);
+  const ls = closes.map(logit);
+  const l0 = logit(clampProb(closes[closes.length - 1] ?? 0.5));
+  const floor = Z90 * 0.005;
+  const q10 = [...base.q10];
+  const q90 = [...base.q90];
+  for (let h = 1; h <= horizon; h++) {
+    const n = ls.length - h;
+    if (n < EMPIRICAL_MIN_CHANGES) continue; // too little history at this horizon: keep the Gaussian band
+    const abs: number[] = [];
+    for (let i = 0; i < n; i++) abs.push(Math.abs(ls[i + h] - ls[i]));
+    abs.sort((a, b) => a - b);
+    // the 90% point of {+d, −d} is the 80% point of |d|
+    const half = Math.max(floor, quantileSorted(abs, 0.8));
+    q10[h - 1] = sigmoid(l0 - half);
+    q90[h - 1] = sigmoid(l0 + half);
+  }
+  return { point: base.point, q10, q90, model: 'logit-empirical-walk' };
+}
+
 /** Pinball loss of a quantile forecast; lower is better. */
 export function pinball(y: number, q: number, tau: number): number {
   const d = y - q;
