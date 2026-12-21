@@ -40,8 +40,10 @@ import { digest } from './report';
 import { decide } from './trade/decide';
 import { bindSessionLeases } from './trade/lease';
 import { markAll } from './trade/portfolio';
+import { reconcilerFor } from './trade/reconcile';
 import { every } from './util/async';
 import { geminiAvailable, llmBackend } from './llm/gemini';
+import { polymarketLive } from './venues/polymarket';
 
 const log = logger('engine');
 
@@ -115,6 +117,7 @@ async function main() {
       every('schedule', 60_000, () => schedule(ctx), { immediate: false }),
       startTelegram(ctx, ingest)
     );
+    stops.push(reconcilerFor(ctx, polymarketLive).start());
   }
 
   let worker: LedgerWorker | undefined;
@@ -143,6 +146,7 @@ async function main() {
           gemini: llmBackend() ?? false,
           timesfm: Boolean(config.modal.url),
           live: config.live.enabled,
+          liveClient: polymarketLive.configured() ? polymarketLive.status() : undefined,
           done: worker?.completed ?? 0,
           failed: worker?.failed ?? 0,
           spentToday: Number(usage.spent().toFixed(4)),

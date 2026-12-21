@@ -15,6 +15,7 @@ import { logger } from '../log';
 import { activeProviderName } from '../s1/systemone';
 import { haltAll } from '../stdb';
 import { readiness } from '../trade/readiness';
+import { polymarketLive } from '../venues/polymarket';
 
 export function status(ctx: EngineCtx) {
   const sessions = [...ctx.conn.db.session.iter()]
@@ -36,6 +37,7 @@ export function status(ctx: EngineCtx) {
     systemOne: activeProviderName(),
     llmSpendTodayUsd: Number(usage.spent().toFixed(4)),
     watchedMarkets: ctx.hub.watched().size,
+    liveClient: polymarketLive.configured() ? polymarketLive.status() : undefined,
     sessions,
     tasks,
     liveReadiness: { ready: r.ready, reasons: r.reasons, resolved: r.resolved, brierModel: r.brierModel, brierMarket: r.brierMarket },

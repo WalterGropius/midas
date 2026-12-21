@@ -130,6 +130,7 @@ export const config = {
     gammaUrl: str('MIDAS_GAMMA_URL', 'https://gamma-api.polymarket.com'),
     clobUrl: str('MIDAS_CLOB_URL', 'https://clob.polymarket.com'),
     wsUrl: str('MIDAS_CLOB_WS_URL', 'wss://ws-subscriptions-clob.polymarket.com/ws/market'),
+    userWsUrl: str('MIDAS_CLOB_USER_WS_URL', 'wss://ws-subscriptions-clob.polymarket.com/ws/user'),
     dataApiUrl: str('MIDAS_DATA_API_URL', 'https://data-api.polymarket.com'),
     // fallback when a market carries no feeSchedule (Fee Structure V2 default)
     defaultFeeRate: num('MIDAS_DEFAULT_TAKER_FEE_RATE', 0.05),
@@ -147,6 +148,11 @@ export const config = {
     requireReadiness: bool('MIDAS_LIVE_REQUIRE_READINESS', true),
     maxOrderUsd: num('MIDAS_LIVE_MAX_ORDER_USD', 25),
     maxSessionBankrollUsd: num('MIDAS_LIVE_MAX_BANKROLL_USD', 500),
+    // OWNER ONLY, leave off: lets live orders rest on the book. Agents never turn this on.
+    // Every fill of a resting order is adverse until the shadow book says otherwise.
+    restingOrders: bool('MIDAS_LIVE_RESTING_ORDERS', false),
+    // how often fills, open orders and positions are read back from the venue
+    reconcileSec: num('MIDAS_LIVE_RECONCILE_SEC', 30),
   },
 
   // Structural arbitrage (intel/arb.ts → trade/basket.ts). Paper sessions
