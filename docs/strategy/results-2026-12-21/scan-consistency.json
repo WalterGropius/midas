@@ -1,0 +1,67 @@
+{
+ "summary": {
+  "fetchedAt": "2026-12-21T20:36:47.236Z",
+  "events": 7554,
+  "negRisk": {
+   "events": 1426,
+   "exhaustive": 214,
+   "yesBasketsAtQuote": 3,
+   "yesBasketsOnFreshBook": 3,
+   "yesBasketProfitUsdAtDepth": 2.060202278211178,
+   "noBasketsAtQuote": 0,
+   "overround": {
+    "p10": 0.01399999999999979,
+    "median": 0.10399999999999987,
+    "p90": 1.2619999999999996
+   },
+   "underround": {
+    "p10": 0.015000000000000013,
+    "median": 0.09599999999999997,
+    "p90": 0.683
+   }
+  },
+  "ladders": {
+   "ladders": 329,
+   "events": 329,
+   "pairs": 1067,
+   "adjacentPairs": 623,
+   "violationsAtQuote": 0,
+   "eventsWithViolation": 0,
+   "confirmedOnFreshBook": 0,
+   "profitUsdAtDepth": 0,
+   "nearMiss": {
+    "within1c": 3,
+    "within2c": 12
+   }
+  }
+ },
+ "baskets": [
+  {
+   "id": "200252",
+   "title": "OpenAI IPO Closing Market Cap",
+   "k": 7,
+   "quoteEdge": 0.006364949999999925,
+   "freshEdge": 0.006364949999999925,
+   "sets": 239.626666,
+   "profitUsd": 0.8748925272111968
+  },
+  {
+   "id": "1353477",
+   "title": "Big Game: Gatorade Shower Color",
+   "k": 7,
+   "quoteEdge": 0.0008595099999998967,
+   "freshEdge": 0.0008595099999998412,
+   "sets": 5.1,
+   "profitUsd": 0.00438350099999919
+  },
+  {
+   "id": "1418651",
+   "title": "Alexandria Ocasio-Cortez 2028 election exact outcome?",
+   "k": 4,
+   "quoteEdge": 0.008046299999999902,
+   "freshEdge": 0.00804629999999984,
+   "sets": 210,
+   "profitUsd": 1.180926249999982
+  }
+ ]
+}

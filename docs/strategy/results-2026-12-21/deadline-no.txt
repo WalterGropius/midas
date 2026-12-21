@@ -1,0 +1,57 @@
+{"usable":2401,"drop":{"explored":891,"negRisk":11364,"sports":735,"noEntry":53,"price":813,"horizon":3,"untraded":247,"volume":0}}
+
+EARLIER half-year (end date before split)                    markets / events   points [95%]
+  buy NO gross            1534 /  821   9.25 [5.42, 12.51]
+  buy NO NET, 1¢ spread   1534 /  821   8.18 [4.34, 11.42]    ← decides
+  buy NO NET, 3¢ spread   1534 /  821   6.18 [2.34, 9.42]
+  YES rate / mean price   0.320 / 0.413
+  secondary: deadline wording, net 1¢  599 /  378   7.65 [0.16, 14.54]
+  secondary: other wording, net 1¢     935 /  456   8.52 [5.39, 11.42]
+  secondary: crypto       net 1¢  245 /  149   10.11 [3.71, 16.82]
+  secondary: culture      net 1¢  277 /   93   12.08 [6.95, 16.48]
+  secondary: economics    net 1¢   74 /   45   5.16 [-5.37, 14.04]
+  secondary: finance      net 1¢  128 /   54   4.96 [-2.18, 12.38]
+  secondary: geopolitics  net 1¢  303 /  201   13.52 [9.46, 17.88]
+  secondary: mentions     net 1¢   66 /   20   -1.34 [-15.64, 14.87]
+  secondary: other        net 1¢   76 /   16   -12.11 [-35.74, 32.17]
+  secondary: politics     net 1¢  261 /  179   6.08 [0.65, 12.12]
+  secondary: tech         net 1¢   95 /   55   10.19 [-2.71, 22.27]
+  secondary: weather      net 1¢    9 /    9   7.44 [-17.50, 32.17]
+  median days to published end 115, actually held 81; mean net return on NO stake per year at 1¢: -117%
+
+SAME half-year, unexplored windows                    markets / events   points [95%]
+  buy NO gross             867 /  500   8.74 [4.96, 12.36]
+  buy NO NET, 1¢ spread    867 /  500   7.44 [3.66, 11.05]    ← decides
+  buy NO NET, 3¢ spread    867 /  500   5.44 [1.66, 9.05]
+  YES rate / mean price   0.337 / 0.425
+  secondary: deadline wording, net 1¢  636 /  426   6.90 [2.44, 11.27]
+  secondary: other wording, net 1¢     231 /   76   8.93 [3.46, 14.10]
+  secondary: crypto       net 1¢   85 /   43   25.27 [14.27, 38.96]
+  secondary: culture      net 1¢   25 /   18   -2.27 [-21.70, 21.53]
+  secondary: economics    net 1¢   29 /   20   1.82 [-21.25, 24.22]
+  secondary: finance      net 1¢   94 /   28   8.19 [-0.87, 18.99]
+  secondary: geopolitics  net 1¢  312 /  222   2.00 [-4.95, 8.33]
+  secondary: other        net 1¢    2 /    2   -41.52 [-49.00, -34.05]
+  secondary: politics     net 1¢  181 /   98   7.58 [0.92, 13.96]
+  secondary: tech         net 1¢  130 /   63   9.36 [0.86, 17.55]
+  secondary: weather      net 1¢    9 /    6   45.35 [28.37, 59.39]
+  median days to published end 106, actually held 88; mean net return on NO stake per year at 1¢: -427%
+
+both                    markets / events   points [95%]
+  buy NO gross            2401 / 1260   9.07 [6.26, 11.62]
+  buy NO NET, 1¢ spread   2401 / 1260   7.91 [5.11, 10.44]    ← decides
+  buy NO NET, 3¢ spread   2401 / 1260   5.91 [3.11, 8.44]
+  YES rate / mean price   0.326 / 0.417
+  secondary: deadline wording, net 1¢ 1235 /  749   7.27 [2.60, 11.40]
+  secondary: other wording, net 1¢    1166 /  531   8.60 [5.84, 11.35]
+  secondary: crypto       net 1¢  330 /  182   14.02 [8.30, 20.12]
+  secondary: culture      net 1¢  302 /  110   10.90 [5.53, 15.39]
+  secondary: economics    net 1¢  103 /   64   4.22 [-6.01, 13.86]
+  secondary: finance      net 1¢  222 /   81   6.33 [0.61, 12.38]
+  secondary: geopolitics  net 1¢  615 /  390   7.68 [3.40, 11.70]
+  secondary: mentions     net 1¢   66 /   20   -1.34 [-15.64, 14.87]
+  secondary: other        net 1¢   78 /   17   -12.86 [-36.35, 29.82]
+  secondary: politics     net 1¢  442 /  266   6.69 [2.42, 11.08]
+  secondary: tech         net 1¢  225 /  115   9.71 [2.41, 17.17]
+  secondary: weather      net 1¢   18 /   15   26.40 [4.99, 43.91]
+  median days to published end 113, actually held 84; mean net return on NO stake per year at 1¢: -229%
