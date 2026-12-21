@@ -53,7 +53,7 @@ shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
 | Explainer scenario: share of 6-month runs ended by the 15% stop, edge case | 77.5% [76.2, 78.8] with the default strategy caps (90.9% without) | 4,000 simulated paths | a simulation, and it turns on assumed trade rate and holding time |
 | …no-edge / losing cases, with caps | 95.4% [94.7, 96.0] / 99.5% [99.3, 99.7] | 4,000 paths | — |
 | Share of trade prints on the NO token | 40% ± 8 and 52% | 155 and 994 markets | a YES-only stream sees about half the tape |
-| Naive reward quoting (earlier replay) | ≈ 0 after adverse fills | — | no quoting until a shadow book says otherwise; the shadow book is not built |
+| Naive reward quoting (earlier replay) | ≈ 0 after adverse fills | — | no quoting until the shadow book says otherwise; it now runs and reports "insufficient data" until 250 market-days |
 | Equity supply-chain and IPO rules | no result | 0 | backtests need Alpaca keys; not run |
 | Structural consistency, live scan (taker) | 3 YES baskets worth $2.06 in total, 0 NO baskets, 0 ladder violations | 7,554 open events, 214 exhaustive neg-risk events, 1,067 ladder pairs | nothing for a taker |
 | Mid-range calibration at 48 h of market age, buy NO | +3.14 points [+1.49, +4.84] on midpoints; clean subset +0.39 [−2.21, +3.09] gross, −0.84 net | 3,017 markets / 1,095 events; clean 1,148 / 530 | **a false pass**: it sits in untradable midpoints |

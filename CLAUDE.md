@@ -264,6 +264,12 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 - The reward scanner writes income **estimates** to `opportunity`; they are
   never a result. A measured replay of naive reward quoting netted ≈ 0 after
   adverse fills, so no quoting strategy trades until a shadow book says otherwise.
+- The shadow book (`intel/shadowbook.ts`, `packages/core/src/quoting.ts`)
+  writes only `shadow_quote` and `shadow_quote_day` and never places an order.
+  A policy id names a fixed rule: change a rule under a new id, or old and
+  new results mix. It gives no rate or verdict below 250 market-days, 20
+  events and 20 days. Net = rewards + fill PnL + last inventory mark; never
+  add `markoutUsd`.
 - Reflex coaching and agent evolution accept a change only when it wins on
   held-out, ground-truth cases at 95% confidence. `news.relevance` and
   `news.urgency` are selection-biased and never calibrated or retuned from

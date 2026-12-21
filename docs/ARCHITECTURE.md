@@ -288,7 +288,7 @@ apps/engine/src/
   venues/                   Polymarket (+WS, CLOB V2), Manifold, Kalshi
   market/hub.ts · tape.ts   watched markets, live prices, 1-min bars, YES+NO trade tape
   intel/                    ingest, triage, swarm, deliberate, forecast,
-                            arb (basket scanner)
+                            arb (basket scanner), structural, shadowbook
   trade/                    decide, strategies (registry), basket (arbitrage),
                             account (session lock + lease), executor, portfolio,
                             readiness, reconcile (live fills), makerfill
@@ -318,8 +318,15 @@ Three things run beside the news pipeline, all as ordinary `agent_task` work:
   carry buys nothing; without a stored run it falls back to
   `MIDAS_CARRY_EDGE`. A held position is sold when its market is disputed or
   the best offer falls under 0.85. Reward rows are estimates only; nothing
-  quotes for rewards, and the shadow book that would test it (`shadow_quote`
-  tables, P05) has a schema but no writer yet.
+  quotes for rewards. The **shadow book** (`intel/shadowbook.ts`, a loop on
+  the leader, not a ledger task) tests it: every minute it holds hypothetical
+  two-sided quotes on the scanner's best `MIDAS_SHADOW_MARKETS` under four
+  fixed policies, fills them from its own YES+NO trade tape and from offers
+  that arrive at or through the quote, takes markouts at 1, 5 and 30 minutes,
+  and writes only `shadow_quote` and `shadow_quote_day`. It places no order.
+  Net = rewards + fill PnL + the last inventory mark at the bid after the
+  exit fee; no rate or verdict is given below 250 market-days, 20 events and
+  20 days (about a month at the default).
 - **`equity-links` / `equity-scan` / `equity-score`** (`equities/`) read SEC
   10-K filings for supplier → customer links, turn a customer's move into a
   lagged signal on its supplier, screen recent IPOs by fixed rules, and score
