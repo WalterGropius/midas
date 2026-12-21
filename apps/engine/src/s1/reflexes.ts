@@ -17,7 +17,7 @@ import { decide, type S1Image } from './systemone';
 
 const log = logger('reflex');
 
-const SELECTION_BIASED = new Set(['news.relevance', 'news.urgency']);
+export const SELECTION_BIASED = new Set(['news.relevance', 'news.urgency']);
 
 export interface ReflexFiring extends ReflexVerdict {
   key: string;

@@ -21,7 +21,15 @@ export interface StreamTrade {
   size: number;
   /** taker side */
   side: 'BUY' | 'SELL';
+  /** venue time of the trade; our receive time only when the venue gives none */
   tsMs: number;
+  txHash?: string;
+}
+
+/** The venue stamps trades in ms. A stamp far from our clock is not one. */
+export function venueTradeMs(raw: unknown, nowMs: number): number {
+  const t = Number(raw);
+  return Number.isFinite(t) && Math.abs(t - nowMs) < 10 * 60_000 ? t : nowMs;
 }
 
 type Side = Map<number, number>; // price → size
@@ -161,7 +169,7 @@ export class PolymarketStream {
         const size = Number(m.size);
         const side = String(m.side ?? '').toUpperCase();
         if (Number.isFinite(price) && size > 0 && (side === 'BUY' || side === 'SELL')) {
-          this.onTrade?.({ tokenId: String(m.asset_id), price, size, side, tsMs: now });
+          this.onTrade?.({ tokenId: String(m.asset_id), price, size, side, tsMs: venueTradeMs(m.timestamp, now), txHash: m.transaction_hash ? String(m.transaction_hash) : undefined });
         }
         break;
       }

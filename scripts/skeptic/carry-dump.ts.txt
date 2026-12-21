@@ -1,0 +1,21 @@
+// audit-only: the carry sample, one row per entry, for offline re-checks
+import { writeFileSync } from 'node:fs';
+import { DEFAULT_CARRY_LIMITS, firstInBand, firstScreened } from '@midas/core';
+import { measureCarry, feesNow, carryTable } from './carry';
+import { listResolved, sampleEvents, withTapes } from './history';
+const a = { halfSpread: 0.0025, assumedEdge: 0.005 };
+const fromMs = Date.parse('2025-12-15'), toMs = Date.parse('2026-12-14');
+const listed = await listResolved(fromMs, toMs, { minVolume: 500, minDays: DEFAULT_CARRY_LIMITS.minDays });
+const fees = feesNow(listed.rows);
+const rows = sampleEvents(listed.rows, 12000);
+const { markets, noHistory, failed } = await withTapes(rows);
+const out = markets.map(m => {
+  const e = firstInBand(m, a); const s = firstScreened(m, a);
+  const sNow = firstScreened({ ...m, feeRate: fees.get(m.category) ?? m.feeRate }, a);
+  const next = e ? m.tape.after(e.tMs)[0] : undefined;
+  return { id: m.id, event: m.event, category: m.category, sports: m.sports, q: (m as any).question, yes: (m as any).yesTokenId, startMs: (m as any).startMs, endMs: m.endMs, closedMs: m.closedMs, payoutYes: m.payoutYes, feeRate: m.feeRate, vol: (m as any).volumeUsd, points: m.tape.size, e, s, sNow, next };
+});
+writeFileSync(process.argv[2], JSON.stringify({ seen: listed.seen, eligible: listed.rows.length, sampled: rows.length, noHistory, failed, fees: [...fees], out }));
+const d = measureCarry(markets, a, fees);
+console.log(carryTable({ universe: { seen: listed.seen, eligible: listed.rows.length, sampled: rows.length, noHistory, failed, replayed: markets.length }, assumptions: { halfSpread: 0.0025, halfSpreadSource: 'fixed 0.25c as in PR 71', assumedEdge: 0.005, stakeUsd: 100 }, ...d } as any));
+process.exit(0);

@@ -7,6 +7,7 @@
 // records (trade/reconcile.ts), now or whenever they arrive; it places no
 // resting orders unless the owner has switched them on.
 // Positions, cash and PnL are kept in SpacetimeDB either way.
+import { printForOutcome } from '../market/tape';
 import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
 import type { Market, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
@@ -322,8 +323,7 @@ export async function simulateRestingOrders(ctx: EngineCtx) {
     let queueAhead = o.queueAhead;
     if (o.side === 'BUY') {
       for (const t of tape.get(o.conditionId) ?? []) {
-        // the tape is in YES terms: a YES buyer is the taker who sells NO at 1 − p
-        const print = o.outcome === 'YES' ? t : { price: 1 - t.price, size: t.size, takerSide: t.takerSide === 'BUY' ? ('SELL' as const) : ('BUY' as const) };
+        const print = printForOutcome(o.outcome as 'YES' | 'NO', t);
         const r = fillRestingBuy({ price: o.price, remaining: remaining - fill, queueAhead }, print);
         fill += r.fill;
         queueAhead = r.queueAhead;

@@ -1,9 +1,10 @@
 // L0 ingest: RSS (and pushed news) → dedupe → news_item rows → triage tasks.
 // Pure code, no model calls: hashing, near-duplicate detection, freshness and
 // regex urgency decide the queue order.
-import { isNearDuplicate, newsHash, parseSeedYaml, regexUrgency, truncate } from '@midas/core';
+import { newsHash, parseSeedYaml, regexUrgency, truncate } from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { config } from '../config';
+import { sameHeadline } from '../feeds/dedupe';
 import { DEFAULT_FEED_IDS, RssPoller, type FeedItem } from '../feeds/rss';
 import { logger } from '../log';
 import { tsFromMs } from '../util/time';
@@ -50,13 +51,10 @@ export class Ingest {
       if (byUnique(this.ctx.conn.db.newsItem.hash, hash)) continue;
       if (fresh.some(f => f.hash === hash)) continue;
       // the same story from another outlet is not new information
-      if (this.recentTitles.some(t => isNearDuplicate(t, it.title))) continue;
+      if (this.recentTitles.some(t => sameHeadline(t, it.title)) || fresh.some(f => sameHeadline(f.title, it.title))) continue;
       fresh.push({ ...it, hash, urgency: regexUrgency(`${it.title} ${it.summary}`) });
     }
     if (fresh.length === 0) return 0;
-    this.recentTitles.push(...fresh.map(f => f.title));
-    if (this.recentTitles.length > 400) this.recentTitles.splice(0, this.recentTitles.length - 400);
-
     await this.ctx.conn.reducers.insertNews({
       items: fresh.map(f => ({
         hash: f.hash,
@@ -69,6 +67,9 @@ export class Ingest {
         urgency: f.urgency,
       })),
     });
+    // remembered only once stored: a failed insert must not make the retry drop its own item
+    this.recentTitles.push(...fresh.map(f => f.title));
+    if (this.recentTitles.length > 400) this.recentTitles.splice(0, this.recentTitles.length - 400);
     // urgent headlines jump the queue
     await this.ctx.conn.reducers.enqueueTasks({
       tasks: fresh.map(f => ({
