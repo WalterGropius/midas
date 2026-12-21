@@ -110,6 +110,16 @@ export const config = {
     timeoutMs: num('MIDAS_S1_TIMEOUT_MS', 4000),
   },
 
+  // Image input for System-1 reflexes (s1/systemone.ts). Off while the list is empty.
+  s1Vision: {
+    // exact model ids that may be sent images (GET https://ai-gateway.vercel.sh/v1/models, tag "vision")
+    models: list('MIDAS_JEV_VISION_MODELS', []),
+    maxImages: num('MIDAS_JEV_MAX_IMAGES', 2),
+    maxImageBytes: num('MIDAS_JEV_MAX_IMAGE_BYTES', 2_000_000),
+    // $ per 1M input tokens, used when the provider reports tokens but no cost
+    jevPriceIn: num('MIDAS_JEV_PRICE_IN', 0.042),
+  },
+
   modal: {
     url: str('MIDAS_MODAL_URL'),
     token: str('MIDAS_MODAL_TOKEN'),
