@@ -71,6 +71,7 @@ async function main() {
 
   const stdb = await connectStdb();
   await ensureEngineRole(stdb);
+  usage.attach(stdb.conn); // before any model call: budgets start at the day's real spend
   const activity = new ActivityBuffer();
   const ctx: EngineCtx = {
     conn: stdb.conn,
