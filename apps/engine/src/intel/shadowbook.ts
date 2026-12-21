@@ -4,15 +4,16 @@
 // it. This loop finds out what happens when they do. Every minute it keeps
 // hypothetical two-sided quotes on the scanner's best markets, under several
 // policies at once; fills them from the trades that really printed, behind the
-// queue that was really there; samples the reward share against the real
-// book; and marks what each fill was worth 1, 5 and 30 minutes later.
+// queue that was really there, and from offers that would have crossed them;
+// samples the reward share against the real book; and marks what each fill was
+// worth 1, 5 and 30 minutes later.
 //
 // It places no order of any kind, paper or live: it writes `shadow_quote` and
 // `shadow_quote_day` and nothing else.
 //
 // Why it has its own stream: the hub's tape is handed to the paper executor
-// and emptied by it, covers only watched markets, and only their YES token,
-// while about a tenth of trades print on the NO token.
+// and emptied by it, and covers only the markets a session watches, which are
+// not the ones that pay the best rewards.
 //
 // Restarts: positions and day totals are rebuilt from the two tables every
 // minute. What cannot be recovered is the tape while nobody listened, so
@@ -29,8 +30,8 @@ import {
   rebuildPosition,
   replayQuotes,
   summarizeShadow,
-  toYesPrint,
   type BookLevel,
+  type BookMoment,
   type Outcome,
   type PolicyResult,
   type PricePoint,
@@ -51,6 +52,7 @@ import type {
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
+import { PrintTape, streamTokens } from '../market/tape';
 import type { Conn } from '../stdb';
 import { msFromTs } from '../util/time';
 import { venueFor, type VenueMarket } from '../venues';
@@ -86,8 +88,8 @@ export interface YesBook {
 /** Everything the book learns about the outside world, so a test can script it. */
 export interface ShadowFeed {
   follow(markets: VenueMarket[]): void;
-  /** prints since the last call, in YES terms */
-  drain(conditionId: string): YesPrint[];
+  /** since the last call: prints in YES terms, and the book each time its best prices changed */
+  drain(conditionId: string): { prints: YesPrint[]; books: BookMoment[] };
   /** midpoints, oldest first */
   mids(conditionId: string): PricePoint[];
   book(conditionId: string): YesBook | undefined;
@@ -96,18 +98,23 @@ export interface ShadowFeed {
   close(): void;
 }
 
+/** levels kept of each side of a moment: a quote further out than this is not reached by one */
+const DEPTH = 10;
+
 /** The live feed: one socket carrying both tokens of every market in the book. */
 class StreamFeed implements ShadowFeed {
-  private byToken = new Map<string, { conditionId: string; outcome: Outcome }>();
+  private tape = new PrintTape();
   private yesToken = new Map<string, string>();
   private prints = new Map<string, YesPrint[]>();
+  private books = new Map<string, BookMoment[]>();
   private points = new Map<string, PricePoint[]>();
   private since = new Map<string, number>();
   private stream = new PolymarketStream(
     top => {
-      const t = this.byToken.get(top.tokenId);
+      const t = this.tape.tokenOf(top.tokenId);
       if (!t || t.outcome !== 'YES') return;
       if (!this.since.has(t.conditionId)) this.since.set(t.conditionId, top.tsMs);
+      this.remember(t.conditionId, top.tsMs);
       const p = (top.bestBid + top.bestAsk) / 2;
       const list = this.points.get(t.conditionId) ?? [];
       if (!Number.isFinite(p) || list[list.length - 1]?.p === p) return;
@@ -116,31 +123,42 @@ class StreamFeed implements ShadowFeed {
     },
     undefined,
     trade => {
-      const t = this.byToken.get(trade.tokenId);
-      if (!t) return;
-      const list = this.prints.get(t.conditionId) ?? [];
-      list.push(toYesPrint(t.outcome, { tMs: trade.tsMs, price: trade.price, size: trade.size, takerSide: trade.side }));
-      this.prints.set(t.conditionId, list);
+      if (!this.tape.add(trade)) return;
+      for (const { conditionId, tsMs, ...p } of this.tape.drain()) {
+        const list = this.prints.get(conditionId) ?? [];
+        list.push({ ...p, tMs: tsMs });
+        this.prints.set(conditionId, list);
+      }
     }
   );
+  private remember(conditionId: string, tMs: number) {
+    const now = this.book(conditionId);
+    const bid = now?.bids[0]?.price;
+    const ask = now?.asks[0]?.price;
+    // a book that crosses itself has missed an update and would fill quotes that nobody hit
+    if (!now || (bid !== undefined && ask !== undefined && bid >= ask)) return;
+    const list = this.books.get(conditionId) ?? [];
+    const last = list[list.length - 1];
+    if (last && last.bids[0]?.price === bid && last.asks[0]?.price === ask) return;
+    list.push({ tMs, bids: now.bids.slice(0, DEPTH), asks: now.asks.slice(0, DEPTH) });
+    this.books.set(conditionId, list);
+  }
   private watchdog = setInterval(() => {
     if (this.stream.lastMessageMs > 0 && Date.now() - this.stream.lastMessageMs > SILENT_MS) this.since.clear();
     this.stream.reconnectIfSilent(SILENT_MS);
   }, 5_000);
 
   follow(markets: VenueMarket[]) {
-    this.byToken = new Map();
-    for (const m of markets) {
-      this.byToken.set(m.yesTokenId, { conditionId: m.conditionId, outcome: 'YES' });
-      this.byToken.set(m.noTokenId, { conditionId: m.conditionId, outcome: 'NO' });
-    }
+    this.tape = new PrintTape();
+    for (const m of markets) this.tape.watch(m);
     this.yesToken = new Map(markets.map(m => [m.conditionId, m.yesTokenId]));
-    for (const map of [this.prints, this.points, this.since]) for (const id of map.keys()) if (!this.yesToken.has(id)) map.delete(id);
-    this.stream.setTokens([...this.byToken.keys()]);
+    for (const map of [this.prints, this.books, this.points, this.since]) for (const id of map.keys()) if (!this.yesToken.has(id)) map.delete(id);
+    this.stream.setTokens(streamTokens(markets));
   }
   drain(conditionId: string) {
-    const out = this.prints.get(conditionId) ?? [];
+    const out = { prints: this.prints.get(conditionId) ?? [], books: this.books.get(conditionId) ?? [] };
     this.prints.delete(conditionId);
+    this.books.delete(conditionId);
     return out;
   }
   mids(conditionId: string) {
@@ -181,14 +199,20 @@ export function chooseMarkets(opportunities: Pick<Opportunity, 'kind' | 'conditi
   return [...out];
 }
 
-/** Results so far, one line per policy. Shadow income: hypothetical, never part of a track record. */
-export function shadowReport(conn: Conn): PolicyResult[] {
-  return summarizeShadow([...conn.db.shadowQuoteDay.iter()]);
+/**
+ * Results so far, one line per policy. Shadow income: hypothetical, never part
+ * of a track record. `events` names the event of markets the engine does not
+ * otherwise track.
+ */
+export function shadowReport(conn: Conn, events: ReadonlyMap<string, string> = new Map()): PolicyResult[] {
+  return summarizeShadow([...conn.db.shadowQuoteDay.iter()], id => events.get(id) ?? conn.db.market.conditionId.find(id)?.eventId);
 }
 
 export class ShadowBook {
   private markets = new Map<string, VenueMarket>();
   private marketsAt = 0;
+  /** market → event, for the report; the tables have no column for it */
+  private events = new Map<string, string>();
   private lastTickMs?: number;
   /** when a fill really printed; the table only knows when it was written down */
   private fillMs = new Map<string, number>();
@@ -214,6 +238,7 @@ export class ShadowBook {
     const rows = ids.length ? await this.loadMarkets(ids) : [];
     this.markets = new Map(rows.map(m => [m.conditionId, m]));
     this.marketsAt = now;
+    for (const m of rows) this.events.set(m.conditionId, m.eventId);
     this.feed.follow(rows);
   }
 
@@ -222,6 +247,9 @@ export class ShadowBook {
     const { conn } = this.ctx;
     const started = this.now();
     const today = dayOf(started);
+    // from the start of the tick, which is what comes once a minute: loading markets takes time,
+    // and could push a sample into a minute already counted or a day already closed
+    const sampleMin = minuteOf(started);
     await this.refreshMarkets(started, today);
     const now = this.now();
     const from = this.lastTickMs;
@@ -244,14 +272,14 @@ export class ShadowBook {
     const items: ShadowAccrualInput[] = [];
     const placed: ShadowQuoteInput[] = [];
     // two minutes before midnight everything comes down, so no quote's fills belong to two days
-    const closing = minuteOf(now) % DAY_MIN >= DAY_MIN - 2;
+    const closing = sampleMin % DAY_MIN >= DAY_MIN - 2;
 
     // quotes on a market the book no longer follows have no tape
     for (const list of quotes.values()) for (const q of list) if (q.status === 'open' && !this.markets.has(q.conditionId)) updates.push({ ref: q.ref, filledShares: q.filledShares, queueAhead: q.queueAhead, cancel: true });
 
     for (const m of this.markets.values()) {
       const id = m.conditionId;
-      const prints = this.feed.drain(id);
+      const { prints, books } = this.feed.drain(id);
       const mids = this.feed.mids(id);
       const book = this.feed.book(id);
       const since = this.feed.coveredSince(id);
@@ -278,7 +306,7 @@ export class ShadowBook {
 
         // ── fills, from the prints since the last minute
         const until = policy.pull && moved !== undefined ? moved + REACTION_MS : Infinity;
-        const progress = seen ? replayQuotes(open.map(resting), prints, until) : [];
+        const progress = seen ? replayQuotes(open.map(resting), prints, until, books) : [];
         const after = new Map(progress.map(p => [p.ref, p]));
         for (const p of progress) if (p.firstFillMs !== undefined && !this.fillMs.has(p.ref)) this.fillMs.set(p.ref, p.firstFillMs);
         const filledOf = (q: ShadowQuote) => after.get(q.ref)?.filledShares ?? q.filledShares;
@@ -309,7 +337,7 @@ export class ShadowBook {
           today
         );
         const accrue = (a: { minutes: number; rewardUsd: number; fillPnlUsd: number; inventoryShares: number; inventoryMarkUsd: number }) =>
-          items.push({ ...a, policy: policy.id, conditionId: id, sampleMin: minuteOf(now), fillPnlUsd: a.fillPnlUsd - (row?.fillPnlUsd ?? 0), markoutUsd: markoutUsd - (row?.markoutUsd ?? 0) });
+          items.push({ ...a, policy: policy.id, conditionId: id, sampleMin, fillPnlUsd: a.fillPnlUsd - (row?.fillPnlUsd ?? 0), markoutUsd: markoutUsd - (row?.markoutUsd ?? 0) });
 
         if (m.resolvedYes !== undefined) {
           for (const q of open) updates.push({ ref: q.ref, filledShares: filledOf(q), queueAhead: q.queueAhead, cancel: true });
@@ -351,12 +379,12 @@ export class ShadowBook {
         }
         for (const w of wanted) {
           const bids = w.token === 'YES' ? book!.bids : book!.asks.map(l => ({ price: 1 - l.price, size: l.size }));
-          placed.push({ ref: `${policy.id}:${id}:${w.token}:${minuteOf(now)}`, policy: policy.id, conditionId: id, outcome: w.token, side: 'BUY', price: w.price, size: w.size, queueAhead: initialQueueAhead(bids, w.price) });
+          placed.push({ ref: `${policy.id}:${id}:${w.token}:${sampleMin}`, policy: policy.id, conditionId: id, outcome: w.token, side: 'BUY', price: w.price, size: w.size, queueAhead: initialQueueAhead(bids, w.price) });
         }
 
         if (!rested.length && !row && pos.net === 0 && pos.realizedUsd === 0) continue;
         // no two-sided book: keep the last mark rather than invent one
-        const markUsd = bid !== undefined && ask !== undefined ? markAtBid(pos, bid, ask) : (row?.inventoryMarkUsd ?? 0);
+        const markUsd = bid !== undefined && ask !== undefined ? markAtBid(pos, bid, ask, m.feeRate) : (row?.inventoryMarkUsd ?? 0);
         accrue({ minutes: rested.length ? 1 : 0, rewardUsd, fillPnlUsd: pos.realizedUsd, inventoryShares: pos.net, inventoryMarkUsd: markUsd });
       }
     }
@@ -369,7 +397,7 @@ export class ShadowBook {
     if (items.length) await r.accrueShadowDays({ items });
     if (placed.length) await r.insertShadowQuotes({ quotes: placed });
     log.debug('minute', { markets: this.markets.size, updates: updates.length, placed: placed.length, scored: scores.length });
-    this.report(now);
+    await this.report(now);
   }
 
   private pause(id: string, untilMs: number) {
@@ -394,20 +422,31 @@ export class ShadowBook {
     return [p.yes, p.no].filter((q): q is NonNullable<typeof q> => q !== null);
   }
 
-  private report(now: number) {
+  private async report(now: number) {
     const hour = Math.floor(now / (60 * MIN));
     if (hour === this.reportedHour) return;
     this.reportedHour = hour;
-    for (const p of shadowReport(this.ctx.conn)) {
+    const { db } = this.ctx.conn;
+    const unknown = [...new Set([...db.shadowQuoteDay.iter()].map(d => d.conditionId))].filter(id => !this.events.has(id) && !db.market.conditionId.find(id));
+    if (unknown.length) {
+      try {
+        for (const m of await this.loadMarkets(unknown)) this.events.set(m.conditionId, m.eventId);
+      } catch (err) {
+        log.warn('events unknown; those markets count as separate', { markets: unknown.length, err: String(err) });
+      }
+    }
+    for (const p of shadowReport(this.ctx.conn, this.events)) {
       log.info('shadow result (hypothetical)', {
         policy: p.policy,
-        marketDays: p.marketDays,
+        verdict: p.verdict,
+        marketDays: p.marketDays.toFixed(2),
+        markets: p.markets,
+        events: p.events,
         reward: p.rewardUsd.toFixed(2),
         fills: p.fillPnlUsd.toFixed(2),
         mark: p.inventoryMarkUsd.toFixed(2),
         net: p.netUsd.toFixed(2),
-        markets: p.markets,
-        perMarketDay: `${p.netPerMarketDay.toFixed(2)} [${p.low?.toFixed(2) ?? '?'}, ${p.high?.toFixed(2) ?? '?'}]`,
+        ...(p.netPerMarketDay === undefined ? {} : { perMarketDay: `${p.netPerMarketDay.toFixed(2)} [${p.low!.toFixed(2)}, ${p.high!.toFixed(2)}]` }),
       });
     }
   }

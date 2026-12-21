@@ -1,6 +1,6 @@
 // The shadow book on a scripted tape: fills, markouts, the daily roll-up, a
 // restart, and proof that the only reducers it can reach are the shadow ones.
-import { QUOTE_POLICIES, type PricePoint, type YesPrint } from '@midas/core';
+import { QUOTE_POLICIES, type BookMoment, type PricePoint, type YesPrint } from '@midas/core';
 import { describe, expect, it } from 'vitest';
 import type { EngineCtx } from '../src/ctx';
 import { chooseMarkets, ShadowBook, shadowReport, type ShadowFeed, type YesBook } from '../src/intel/shadowbook';
@@ -54,6 +54,7 @@ class FakeDb {
       shadowQuoteDay: { iter: () => this.days.values() },
       opportunity: { iter: () => [{ kind: 'reward', conditionId: ID, ok: true, score: 1 }].values() },
       newsItem: { iter: () => this.news.values() },
+      market: { conditionId: { find: () => undefined } },
     },
     // any reducer but these four, an order above all, fails the test
     reducers: new Proxy({} as Record<string, unknown>, {
@@ -116,12 +117,13 @@ class FakeDb {
 
 class FakeFeed implements ShadowFeed {
   tape: YesPrint[] = [];
+  moments: BookMoment[] = [];
   points: PricePoint[] = [];
   yesBook: YesBook | undefined = { bids: [{ price: 0.49, size: 1000 }, { price: 0.48, size: 50 }], asks: [{ price: 0.51, size: 1000 }, { price: 0.52, size: 50 }] };
   constructor(public since: number | undefined) {}
   follow() {}
   drain() {
-    return this.tape.splice(0);
+    return { prints: this.tape.splice(0), books: this.moments.splice(0) };
   }
   mids() {
     return this.points;
@@ -133,9 +135,10 @@ class FakeFeed implements ShadowFeed {
     return this.since;
   }
   close() {}
-  setMid(tMs: number, p: number) {
+  setMid(tMs: number, p: number, half = 0.01) {
     this.points.push({ tMs, p });
-    this.yesBook = { bids: [{ price: p - 0.01, size: 1000 }, { price: p - 0.02, size: 50 }], asks: [{ price: p + 0.01, size: 1000 }, { price: p + 0.02, size: 50 }] };
+    this.yesBook = { bids: [{ price: p - half, size: 1000 }, { price: p - half - 0.01, size: 50 }], asks: [{ price: p + half, size: 1000 }, { price: p + half + 0.01, size: 50 }] };
+    this.moments.push({ tMs, ...this.yesBook });
   }
 }
 
@@ -202,11 +205,11 @@ describe('ShadowBook', () => {
     const t = db.now + 1000;
     feed.tape.push({ tMs: t, price: 0.48, size: 150, takerSide: 'SELL' });
     await minute();
-    feed.setMid(t + 30_000, 0.47); // after 1 minute: −0.01
+    feed.setMid(t + 30_000, 0.47, 0.02); // after 1 minute: −0.01
     await minute();
-    feed.setMid(t + 4 * MIN, 0.45); // after 5: −0.03
+    feed.setMid(t + 4 * MIN, 0.45, 0.02); // after 5: −0.03
     await minute(4);
-    feed.setMid(t + 20 * MIN, 0.52); // after 30: +0.04
+    feed.setMid(t + 20 * MIN, 0.52, 0.06); // after 30: +0.04
     await minute(26);
     const q = db.list('half-a').find(x => x.outcome === 'YES' && x.price === 0.48 && x.filledShares > 0)!;
     expect(q.filledShares).toBeCloseTo(100, 9);
@@ -215,11 +218,13 @@ describe('ShadowBook', () => {
     expect(q.markoutThirtyMin).toBeCloseTo(0.04, 9);
     const [d] = db.day('half-a');
     expect(d.markoutUsd).toBeCloseTo(-3, 9);
-    // held 100 at 0.48 with the bid at 0.51
-    expect(d.inventoryMarkUsd).toBeCloseTo(3, 9);
+    // held 100 at 0.48: the midpoint is up, but the bid is 0.46
+    expect(d.inventoryMarkUsd).toBeCloseTo(-2, 9);
     const r = shadowReport(db.conn as any).find(x => x.policy === 'half-a')!;
     expect(r.netUsd).toBeCloseTo(d.rewardUsd + d.fillPnlUsd + d.inventoryMarkUsd, 9);
-    expect(r).toMatchObject({ marketDays: 1, markets: 1 });
+    expect(r).toMatchObject({ verdict: 'insufficient data', markets: 1, events: 1 });
+    expect(r.marketDays).toBeCloseTo(32 / 1440, 9);
+    expect(r.netPerMarketDay).toBeUndefined();
   });
 
   it('locks in a pair when both sides fill', async () => {
@@ -238,7 +243,7 @@ describe('ShadowBook', () => {
     const { db, feed, book, minute } = setup();
     await book.tick();
     const t = db.now + 5000;
-    feed.setMid(t, 0.45);
+    feed.setMid(t, 0.475); // a fast move that stops short of the bids at 0.48
     // lands ten seconds after the move: too late for the quotes that were taken down
     feed.tape.push({ tMs: t + 10_000, price: 0.44, size: 500, takerSide: 'SELL' });
     await minute();
@@ -250,6 +255,20 @@ describe('ShadowBook', () => {
     await minute();
     expect(db.list('pull-a').some(q => q.status === 'open')).toBe(false);
     expect(db.list('half-a').some(q => q.status === 'open')).toBe(true);
+  });
+
+  it('fills quotes the book moved through, print or no print, before any policy could react', async () => {
+    const m = { current: market({ feeRate: 0.05 }) };
+    const { db, feed, book, minute } = setup(m);
+    await book.tick();
+    feed.setMid(db.now + 5000, 0.45); // offers at 0.46, bids of ours at 0.48
+    await minute();
+    for (const p of ['half-a', 'skew-a', 'pull-a']) {
+      const q = db.list(p).find(x => x.outcome === 'YES' && x.filledShares > 0)!;
+      expect(q).toMatchObject({ price: 0.48, filledShares: q.size, queueAhead: 0 });
+      // bought at 0.48, sold at 0.44 by paying the taker fee
+      expect(db.day(p)[0].inventoryMarkUsd).toBeCloseTo(q.size * (0.44 - 0.48 - 0.05 * 0.44 * 0.56), 9);
+    }
   });
 
   it('resumes from the tables after a restart: same position, no reward or fills for the gap', async () => {
@@ -299,16 +318,16 @@ describe('ShadowBook', () => {
     // nothing rests through midnight
     expect([...s.db.quotes.values()].some(q => q.status === 'open')).toBe(false);
     await s.minute(3);
-    s.feed.setMid(s.db.now, 0.55);
+    s.feed.setMid(s.db.now, 0.55, 0.04);
     await s.minute(2);
     const days = s.db.day('half-a').sort((a, b) => a.utcDay - b.utcDay);
     expect(days).toHaveLength(2);
     expect(days[0].inventoryMarkUsd).toBeCloseTo(100 * (0.49 - 0.48), 9);
-    // 100 shares bought at 0.48, bid now 0.54: six dollars in all, and the report says so
+    // 100 shares bought at 0.48, bid now 0.51: three dollars in all, and the report says so
     expect(days[1]).toMatchObject({ fillPnlUsd: 0, inventoryShares: 100 });
-    expect(days[1].inventoryMarkUsd).toBeCloseTo(6, 9);
+    expect(days[1].inventoryMarkUsd).toBeCloseTo(3, 9);
     const r = shadowReport(s.db.conn as any).find(x => x.policy === 'half-a')!;
-    expect(r.netUsd).toBeCloseTo(days[0].rewardUsd + days[1].rewardUsd + 6, 9);
+    expect(r.netUsd).toBeCloseTo(days[0].rewardUsd + days[1].rewardUsd + 3, 9);
   });
 
   it('settles inventory once when the market resolves', async () => {
