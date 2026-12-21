@@ -10,6 +10,7 @@ the wider of resampling markets and resampling days).
     python modal/eval/band_eval.py fetch data.json            # 5-minute history, fixed window
     python modal/eval/band_eval.py run data.json out/ shipped ctx2048 ...
     python modal/eval/band_eval.py report data.json out/
+    python modal/eval/band_eval.py extras data.json out/     # exploratory
 
 Point-in-time: a forecast made at grid point k sees prices[..k] only and is scored on
 prices[k + h]. Nothing is fitted on the scored data, by either forecaster.
@@ -249,10 +250,9 @@ def report(data: dict, out: Path, per_market: int | None, horizons: tuple[int, .
     rw = np.load(out / f"rw-{tag}.npy")
     market = np.array([c["market"] for c in cs])
     t = np.array([c["t"] for c in cs])
-    last = np.array([c["last"] for c in cs]) if "last" in cs[0] else None
-    if last is None:
-        grids = {m["id"]: grid(m) for m in data["markets"] if len(m["history"]) >= MIN_BARS}
-        last = np.array([grids[c["market"]][1][c["k"]] for c in cs])
+    grids = {m["id"]: grid(m) for m in data["markets"] if len(m["history"]) >= MIN_BARS}
+    last = np.array([grids[c["market"]][1][c["k"]] for c in cs])
+    flat = np.array([np.ptp(context(grids, c, ENGINE_POINTS)) == 0 for c in cs])
     vol = np.array([meta[i]["volume24hr"] for i in market])
     closed = np.array([meta[i]["closed"] for i in market])
     end = np.array([_ts(meta[i].get("endDate")) for i in market])
@@ -267,15 +267,15 @@ def report(data: dict, out: Path, per_market: int | None, horizons: tuple[int, .
         def stack(hs: tuple[int, ...], mask: np.ndarray | None = None) -> dict | None:
             parts = []
             for h in hs:
-                y = np.array([c["y"][str(h)] if str(h) in c["y"] else c["y"].get(h) for c in cs], dtype=float)
-                ok = ~np.isnan(y) & (mask if mask is not None else True) if mask is not None else ~np.isnan(y)
+                y = np.array([np.nan if c["y"][str(h)] is None else c["y"][str(h)] for c in cs], dtype=float)
+                ok = ~np.isnan(y) if mask is None else ~np.isnan(y) & mask
                 parts.append((q[ok, :, h - 1], rw[ok, :, h - 1], y[ok], market[ok], (t[ok] // 86400)))
             n = sum(len(p[2]) for p in parts)
             if n < 50:
                 return None
             return compare(*[np.concatenate([p[j] for p in parts]) for j in range(5)])
 
-        y24 = np.array([c["y"]["24"] if "24" in c["y"] else c["y"][24] for c in cs], dtype=float)
+        y24 = np.array([c["y"]["24"] for c in cs], dtype=float)
         seg = {
             "all": stack(horizons),
             **{f"{h * 5} min": stack((h,)) for h in horizons},
@@ -288,8 +288,62 @@ def report(data: dict, out: Path, per_market: int | None, horizons: tuple[int, .
             "72 h or more to end date": stack(horizons, end - t >= 72 * 3600),
             "price moved within 2 h": stack(horizons, y24 != last),
             "price unchanged after 2 h": stack(horizons, y24 == last),
+            # TimesFM answers a history without a single change with a band of zero width
+            "history completely flat": stack(horizons, flat),
+            "history with at least one change": stack(horizons, ~flat),
         }
         res[name] = seg
+    return res
+
+
+def extras(data: dict, out: Path, per_market: int | None) -> dict:
+    """Exploratory only: horizon sweep, the model's width around the walk's median, a calibrated walk."""
+    tag = f"n{per_market or 0}"
+    cs = json.load(open(out / f"cases-{tag}.json"))
+    rw = np.load(out / f"rw-{tag}.npy")
+    market = np.array([c["market"] for c in cs])
+    day = np.array([c["t"] for c in cs]) // 86400
+    grids = {m["id"]: grid(m) for m in data["markets"] if len(m["history"]) >= MIN_BARS}
+    last = np.array([grids[c["market"]][1][c["k"]] for c in cs])
+    res: dict = {}
+
+    def at(h: int) -> tuple[np.ndarray, np.ndarray]:
+        y = np.array([np.nan if c["y"][str(h)] is None else c["y"][str(h)] for c in cs], dtype=float)
+        return y, ~np.isnan(y)
+
+    for f in sorted(out.glob(f"*-{tag}.npy")):
+        name = f.name[: -len(f"-{tag}.npy")]
+        if name == "rw":
+            continue
+        q = np.load(f)
+        r: dict = {"sweep": {}}
+        for h in SWEEP:
+            y, ok = at(h)
+            r["sweep"][f"{h * 5} min"] = compare(q[ok, :, h - 1], rw[ok, :, h - 1], y[ok], market[ok], day[ok])
+        parts_c, parts_k = [], []
+        split = np.median(np.unique(day))
+        for h in HORIZONS:
+            y, ok = at(h)
+            m, b = q[:, :, h - 1], rw[:, :, h - 1]
+            # the model's width, the walk's median: both halves of the band shifted onto the last price
+            lm, ll = cm.logit(m), cm.logit(last)[:, None]
+            centred = cm.sigmoid(lm - lm[:, 1:2] + ll)
+            parts_c.append((centred[ok], b[ok], y[ok], market[ok], day[ok]))
+            # the walk's width scaled, in log-odds, to cover 80% on the first half of the days
+            lb = cm.logit(b)
+            fit = ok & (day <= split)
+            ks = np.linspace(0.2, 1.5, 131)
+            cov = [np.mean((y[fit] >= cm.sigmoid(ll[fit, 0] + k * (lb[fit, 0] - ll[fit, 0])) - 1e-9) & (y[fit] <= cm.sigmoid(ll[fit, 0] + k * (lb[fit, 2] - ll[fit, 0])) + 1e-9)) for k in ks]
+            k = float(ks[int(np.argmin(np.abs(np.array(cov) - 0.8)))])
+            test = ok & (day > split)
+            scaled = cm.sigmoid(ll + k * (lb - ll))
+            parts_k.append((m[test], scaled[test], y[test], market[test], day[test], k))
+        r["model width around the last price"] = compare(*[np.concatenate([x[j] for x in parts_c]) for j in range(5)])
+        r["against a walk fitted to 80% on the first half of the days"] = {
+            **compare(*[np.concatenate([x[j] for x in parts_k]) for j in range(5)]),
+            "width_scale": [x[5] for x in parts_k],
+        }
+        res[name] = r
     return res
 
 
@@ -320,11 +374,20 @@ if __name__ == "__main__":
         Path(sys.argv[3]).mkdir(parents=True, exist_ok=True)
         run(json.load(open(sys.argv[2])), Path(sys.argv[3]), sys.argv[4:], per)
     elif cmd == "report":
-        hs = tuple(int(h) for h in os.environ["HORIZON_STEPS"].split(",")) if os.environ.get("HORIZON_STEPS") else HORIZONS
-        res = report(json.load(open(sys.argv[2])), Path(sys.argv[3]), per, hs)
+        res = report(json.load(open(sys.argv[2])), Path(sys.argv[3]), per)
         for name, seg in res.items():
             print(f"\n### {name}\n\n| | n (markets) | coverage, model / random walk | half-width in points, model / random walk | pinball loss, model vs random walk (95%) |\n|---|---|---|---|---|")
             for k, r in seg.items():
                 print(_row(k, r))
             print("\nshares of the difference from q10, q50, q90:", ", ".join(f"{x:+.1f}%" for x in seg["all"]["by_quantile_pct"]))
-        json.dump(res, open(Path(sys.argv[3]) / f"report-n{per or 0}{'-h' + '_'.join(map(str, hs)) if hs != HORIZONS else ''}.json", "w"), indent=1)
+        json.dump(res, open(Path(sys.argv[3]) / f"report-n{per or 0}.json", "w"), indent=1)
+    elif cmd == "extras":
+        res = extras(json.load(open(sys.argv[2])), Path(sys.argv[3]), per)
+        for name, r in res.items():
+            print(f"\n### {name} (exploratory)\n\n| | n (markets) | coverage, model / random walk | half-width in points, model / random walk | pinball loss, model vs random walk (95%) |\n|---|---|---|---|---|")
+            for k, v in r["sweep"].items():
+                print(_row(k, v))
+            for k in list(r)[1:]:
+                print(_row(k, r[k]))
+            print("width scale fitted:", r[list(r)[2]]["width_scale"])
+        json.dump(res, open(Path(sys.argv[3]) / f"extras-n{per or 0}.json", "w"), indent=1)
