@@ -291,6 +291,12 @@ export const config = {
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
   },
+
+  // Path-forecast bands as the trade gate reads them (intel/forecast.ts writes
+  // one every MIDAS_FORECAST_EVERY_MIN; trade/decide.ts never waits for one).
+  bands: {
+    maxAgeMin: num('MIDAS_BAND_MAX_AGE_MIN', 30),
+  },
 };
 
 export type Config = typeof config;

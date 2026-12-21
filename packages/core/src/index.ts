@@ -7,6 +7,7 @@ export * from './risk';
 export * from './graph';
 export * from './reaction';
 export * from './forecast-local';
+export * from './pathscore';
 export * from './text';
 export * from './rng';
 export * from './evolution';
