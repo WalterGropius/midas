@@ -133,6 +133,13 @@ describe('forecast task', () => {
     expect((await run(good.ctx)).result.gateBand).toBe(MODEL);
     expect(good.tables.pathForecast![0]).toMatchObject({ model: MODEL });
     expect(good.tables.pathForecast![0].q90[0]).toBeCloseTo(0.57, 9);
+    // a model that has earned the gate still cannot hand it a band without width
+    vi.stubGlobal('fetch', vi.fn(answer(0)));
+    const flat = fakeCtx({ market: [market()], pathBand: record('naive') }, { '0xa': wiggle(NOW, 600) });
+    expect((await run(flat.ctx)).result.gateBand).toBe(MODEL);
+    expect(flat.tables.pathForecast![0]).toMatchObject({ model: `${MODEL}, band ${NAIVE}` });
+    expect(flat.tables.pathForecast![0].q90[0]).toBeGreaterThan(flat.tables.pathForecast![0].q10[0]);
+    vi.stubGlobal('fetch', vi.fn(answer(0.07)));
     const bad = fakeCtx({ market: [market()], pathBand: record('model') }, { '0xa': wiggle(NOW, 600) });
     expect((await run(bad.ctx)).result.gateBand).toBe(NAIVE);
     // the report says who sets the gate and why

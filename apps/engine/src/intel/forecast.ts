@@ -203,7 +203,10 @@ export const forecastPaths: Handler = async ctx => {
       point = overlayShock(point, stepSec, sig.expectedDelta, sig.halfLifeMin, elapsedMin);
       adjusted = true;
     }
-    const earned = f !== undefined && report.gateBand === f.model;
+    // TimesFM answers a history without a single change with q10 = q90. A band without width
+    // would switch the noise gate off for exactly the markets nobody is trading, so it never
+    // reaches the gate, whatever the model has earned elsewhere.
+    const earned = f !== undefined && report.gateBand === f.model && hasWidth(f);
     const band: Band = earned ? f : rw;
     await ctx.conn.reducers.insertPathForecast({
       forecast: {
@@ -237,6 +240,9 @@ export const forecastPaths: Handler = async ctx => {
   }
   return { result: { written: series.length, scored, sampled: live.length, model: model ?? NAIVE, gateBand: report.gateBand, bands: versus ?? report.naive } };
 };
+
+/** every step of the band is wider than nothing */
+export const hasWidth = (b: Band) => b.q10.length > 0 && b.q10.length === b.q90.length && b.q10.every((lo, i) => b.q90[i] - lo > 1e-9);
 
 function clampUnit(x: number): number {
   return Math.min(1, Math.max(0, x));
