@@ -12,6 +12,7 @@ import AddCalibrationSamplesReducer from "../add_calibration_samples_reducer";
 import AddSessionMarketReducer from "../add_session_market_reducer";
 import ApproveLiveReducer from "../approve_live_reducer";
 import BookFillReducer from "../book_fill_reducer";
+import BookVenueFillReducer from "../book_venue_fill_reducer";
 import CancelTasksReducer from "../cancel_tasks_reducer";
 import ClaimTasksReducer from "../claim_tasks_reducer";
 import CompleteTaskReducer from "../complete_task_reducer";
@@ -77,6 +78,7 @@ export type AddCalibrationSamplesParams = __Infer<typeof AddCalibrationSamplesRe
 export type AddSessionMarketParams = __Infer<typeof AddSessionMarketReducer>;
 export type ApproveLiveParams = __Infer<typeof ApproveLiveReducer>;
 export type BookFillParams = __Infer<typeof BookFillReducer>;
+export type BookVenueFillParams = __Infer<typeof BookVenueFillReducer>;
 export type CancelTasksParams = __Infer<typeof CancelTasksReducer>;
 export type ClaimTasksParams = __Infer<typeof ClaimTasksReducer>;
 export type CompleteTaskParams = __Infer<typeof CompleteTaskReducer>;

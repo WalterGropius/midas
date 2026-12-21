@@ -1,6 +1,6 @@
 // The accounting reducers, run by a real SpacetimeDB: cash, cost basis and the
-// trading day are decided inside `bookFill` and `markToMarket`, so only the
-// published module can show they are right.
+// trading day are decided inside `bookFill`, `bookVenueFill` and `markToMarket`,
+// so only the published module can show they are right.
 //
 // The day roll is tested by moving the server's clock, not by faking a row: the
 // server starts one day in the past (faketime), is stopped, and starts again
@@ -13,9 +13,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DbConnection } from '@midas/stdb-bindings';
-import type { FillInput, Position, Session } from '@midas/stdb-bindings/types';
+import type { FillInput, OrderInput, Position, Session } from '@midas/stdb-bindings/types';
 import { DEFAULT_INTEL, DEFAULT_RISK } from '@midas/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RECORD_TABLES } from '../../src/record-export';
 
 const REPO = path.resolve(import.meta.dirname, '../../../..');
 const PORT = Number(process.env.MIDAS_TEST_STDB_PORT ?? 3177);
@@ -142,6 +143,113 @@ describe('bookFill', () => {
       await expect(conn.reducers.bookFill(fill(id, bad))).rejects.toThrow(/bad (fill|side)/);
     }
     expect(session(id).cashUsd).toBe(100);
+  });
+});
+
+describe('bookVenueFill', () => {
+  const orderOf = (ref: string) => [...conn.db.tradeOrder.iter()].find(o => o.ref === ref)!;
+  const fillsOf = (id: bigint) => [...conn.db.venueFill.iter()].filter(f => f.sessionId === id);
+
+  /** A live session with one order at the venue, `v-<ref>` there. */
+  async function liveOrder(ref: string, o: Partial<OrderInput> = {}) {
+    const sessionId = o.sessionId ?? (await newSession(ref, 'live'));
+    await conn.reducers.upsertOrders({
+      orders: [
+        {
+          ref, sessionId, decisionRef: '', conditionId: '0xa', tokenId: 'Y', outcome: 'YES', side: 'BUY', price: 0.4, size: 100, status: 'open', mode: 'live',
+          externalId: `v-${ref}`, filledSize: 0, avgFillPrice: 0, feeUsd: 0, note: '', strategy: 'value', targetPrice: 0.6, stopPrice: 0.3, timeStopMicros: 0n, queueAhead: 0, ...o,
+        },
+      ],
+    });
+    const book = (tradeId: string, f: Partial<FillInput> = {}, key = `${tradeId}:v-${ref}`) => conn.reducers.bookVenueFill({ key, orderRef: ref, tradeId, ...fill(sessionId, f) });
+    return { sessionId, book };
+  }
+  /** Everything a fill can change. */
+  const ledger = (id: bigint, ref: string) => ({ session: session(id), positions: positions(id), fills: fillsOf(id), order: orderOf(ref) });
+
+  it('books money, key and order totals together, and a repeated report changes nothing', async () => {
+    const { sessionId, book } = await liveOrder('once');
+    await book('t1', { shares: 40, price: 0.4, fee: 0.5 });
+    const first = ledger(sessionId, 'once');
+    expect(first.session.cashUsd).toBeCloseTo(83.5, 9);
+    expect(first.positions).toMatchObject([{ shares: 40, mode: 'live', strategy: 'value' }]);
+    expect(first.fills).toMatchObject([{ key: 't1:v-once', orderRef: 'once', tradeId: 't1', shares: 40, price: 0.4, fee: 0.5 }]);
+
+    await Promise.all([book('t1', { shares: 40, fee: 0.5 }), book('t1', { shares: 40, fee: 0.5 })]);
+    await book('t1', { shares: 7, price: 0.9 }); // the key decides, not the numbers
+    expect(ledger(sessionId, 'once')).toEqual(first);
+
+    await book('t2', { shares: 60, price: 0.3, fee: 0.25 });
+    expect(positions(sessionId)[0].shares).toBe(100);
+    expect(session(sessionId).cashUsd).toBeCloseTo(65.25, 9);
+    const o = orderOf('once');
+    expect([o.filledSize, o.avgFillPrice, o.feeUsd].map(x => +x.toFixed(9))).toEqual([100, 0.34, 0.75]);
+    expect(o.status).toBe('open'); // whether more will come is the reconciler's to say
+  });
+
+  it('leaves the same session behind as bookFill does', async () => {
+    const plain = await newSession('plain', 'live');
+    const { sessionId, book } = await liveOrder('keyed');
+    const { book: sell } = await liveOrder('keyed-out', { sessionId, side: 'SELL', size: 30 });
+    await conn.reducers.bookFill(fill(plain));
+    await conn.reducers.bookFill(fill(plain, { side: 'SELL', shares: 30, price: 0.55, fee: 0.3 }));
+    await book('t1');
+    await sell('t2', { side: 'SELL', shares: 30, price: 0.55, fee: 0.3 });
+    const money = (id: bigint) => {
+      const { cashUsd, equityUsd, exposureUsd, realizedPnlUsd, feesPaidUsd, peakEquityUsd } = session(id);
+      const [{ shares, avgPrice, costUsd, markPrice, unrealizedPnlUsd }] = positions(id);
+      return { cashUsd, equityUsd, exposureUsd, realizedPnlUsd, feesPaidUsd, peakEquityUsd, shares, avgPrice, costUsd, markPrice, unrealizedPnlUsd };
+    };
+    expect(money(sessionId)).toEqual(money(plain));
+  });
+
+  it('books one trade against each of our orders it filled', async () => {
+    const { sessionId, book } = await liveOrder('leg-a');
+    const { book: other } = await liveOrder('leg-b', { sessionId });
+    await book('shared', { shares: 10, fee: 0 });
+    await other('shared', { shares: 20, fee: 0 });
+    expect(fillsOf(sessionId).map(f => f.key).sort()).toEqual(['shared:v-leg-a', 'shared:v-leg-b']);
+    expect(positions(sessionId)[0].shares).toBe(30);
+  });
+
+  it('refuses what it cannot place, changes nothing, and books the fill once the cause is gone', async () => {
+    const { sessionId, book } = await liveOrder('strict');
+    const before = ledger(sessionId, 'strict');
+    await expect(conn.reducers.bookVenueFill({ key: 't1:v-none', orderRef: 'none', tradeId: 't1', ...fill(sessionId) })).rejects.toThrow(/unknown order/);
+    for (const key of ['t1', 't1:strict', 'T1:v-strict', '']) await expect(book('t1', {}, key)).rejects.toThrow(/does not name/);
+    for (const wrong of [{ outcome: 'NO' }, { side: 'SELL' }, { conditionId: '0xb' }, { sessionId: sessionId - 1n }]) await expect(book('t1', wrong)).rejects.toThrow(/does not belong/);
+    await expect(book('t1', { shares: -5 })).rejects.toThrow(/bad fill/);
+    await expect(book('t1', { shares: 1000 })).rejects.toThrow(/insufficient cash/);
+    expect(ledger(sessionId, 'strict')).toEqual(before);
+    await book('t1');
+    expect(fillsOf(sessionId)).toHaveLength(1);
+  });
+
+  it('refuses a sale when nothing is held, so its proceeds are not lost behind the key', async () => {
+    const { sessionId, book } = await liveOrder('short', { side: 'SELL' });
+    await expect(book('t1', { side: 'SELL', shares: 10 })).rejects.toThrow(/no open position/);
+    expect(fillsOf(sessionId)).toHaveLength(0);
+    expect(session(sessionId).cashUsd).toBe(100);
+  });
+
+  it('keeps live fills out of the paper record', async () => {
+    const { sessionId, book } = await liveOrder('left-live');
+    await conn.reducers.setSessionMode({ sessionId, mode: 'paper' });
+    await expect(book('t1')).rejects.toThrow(/live mode only/);
+    const { book: paper } = await liveOrder('paper-order', { mode: 'paper' });
+    await expect(paper('t1')).rejects.toThrow(/live mode only/);
+    expect(positions(sessionId)).toHaveLength(0);
+  });
+
+  it('knows a fill it booked before the record was restored', async () => {
+    const { sessionId, book } = await liveOrder('restored');
+    await conn.reducers.restoreRecord({
+      ...(Object.fromEntries(Object.keys(RECORD_TABLES).map(t => [t, []])) as unknown as Parameters<typeof conn.reducers.restoreRecord>[0]),
+      venueFill: [{ key: 't1:v-restored', sessionId, orderRef: 'restored', tradeId: 't1', shares: 100, price: 0.4, fee: 1, bookedAt: orderOf('restored').createdAt }],
+    });
+    await book('t1');
+    expect(session(sessionId).cashUsd).toBe(100);
+    expect(positions(sessionId)).toHaveLength(0);
   });
 });
 

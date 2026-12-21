@@ -38,8 +38,7 @@ export function HaltCard() {
         </Button>
         {!isOperator && (
           <div className="text-[11px] text-muted">
-            Only operators (admin / engine) can flip this. <Link className="text-accent hover:underline" href="/settings">Claim admin</Link>{' '}
-            on a fresh deployment.
+            Only operators (admin / engine) can flip this. <Link className="text-accent hover:underline" href="/settings">How to get a role</Link>
           </div>
         )}
         <ErrorText error={error} onClose={clear} />

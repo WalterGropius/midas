@@ -7,7 +7,7 @@
 //   control    → session, session_lease, session_market, seed_file, global_flag, operator
 //   access     → session_access, operator_invite (who may read what: access.ts)
 //   execution  → agent_task (the synaptic ledger / task DAG), engine_heartbeat, feed_health
-//   artifact   → signal, agent_forecast, path_forecast, decision, trade_order
+//   artifact   → signal, agent_forecast, path_forecast, decision, trade_order, venue_fill
 //   graph      → mem_node, mem_edge (canonical vs draft, bi-temporal edges)
 //   evaluation → decision.verdict/reasons, evolution_trial, agent fitness,
 //                backtest_run, path_band, shadow_quote, shadow_quote_day
@@ -924,6 +924,25 @@ const position = table(
   }
 );
 
+// One row per fill a live venue reported for one of our orders. The key is what
+// makes booking it repeatable: the user channel, the polling pass and a restarted
+// engine all report the same fill, and only the first report moves money. Rows
+// are never pruned, or an old report would be booked again.
+const venueFill = table(
+  { name: 'venue_fill', public: true },
+  {
+    // '<venue trade id>:<venue order id>'; one trade can fill several of our orders
+    key: t.string().primaryKey(),
+    sessionId: t.u64().index('btree'),
+    orderRef: t.string(),
+    tradeId: t.string(),
+    shares: t.f64(),
+    price: t.f64(),
+    fee: t.f64(),
+    bookedAt: t.timestamp(),
+  }
+);
+
 const equityPoint = table(
   { name: 'equity_point', public: true },
   {
@@ -1417,6 +1436,7 @@ const spacetimedb = schema({
   pathForecast,
   decision,
   tradeOrder,
+  venueFill,
   position,
   equityPoint,
   agent,
@@ -1457,6 +1477,7 @@ export const recordRows = {
   agentForecast: agentForecast.rowType,
   decision: decision.rowType,
   tradeOrder: tradeOrder.rowType,
+  venueFill: venueFill.rowType,
   position: position.rowType,
   equityPoint: equityPoint.rowType,
   agent: agent.rowType,
