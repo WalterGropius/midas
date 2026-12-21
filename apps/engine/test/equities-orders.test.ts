@@ -43,7 +43,7 @@ function world() {
       const closedAt = FINAL.includes(o.status) ? now : undefined;
       const old = orders.get(o.ref);
       if (!old) {
-        orders.set(o.ref, { ...o, sessionId: 0n, submittedAt: now, closedAt, updatedAt: now });
+        orders.set(o.ref, { ...o, submittedAt: now, closedAt, updatedAt: now, sessionId: 0n });
         continue;
       }
       if (FINAL.includes(old.status)) continue;
