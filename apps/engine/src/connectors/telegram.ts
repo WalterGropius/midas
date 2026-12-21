@@ -1,12 +1,13 @@
 // Telegram bot: alerts go out through Alerts; commands come in here via long
 // polling (no public webhook needed). Only chat ids listed in
-// TELEGRAM_ALLOWED_CHATS may command the engine.
+// TELEGRAM_ALLOWED_CHATS may command the engine, and only while the control
+// token is configured. A chat can halt all orders but never lift the halt.
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import type { Ingest } from '../intel/ingest';
 import { logger } from '../log';
 import { sleep } from '../util/async';
-import { pushNews, setHalt, setStatus, status } from './control';
+import { COMMAND_STATUSES, engageHalt, parseNews, pushNews, releaseHalt, setStatus, status, writesEnabled } from './control';
 
 const log = logger('telegram');
 
@@ -14,7 +15,7 @@ const HELP = `MIDAS commands:
 /status — engine + sessions summary
 /sessions — list sessions
 /pause <id> · /resume <id> · /stop <id> · /kill <id>
-/halt · /unhalt — global kill switch for all orders
+/halt — stop all orders everywhere (only an admin can lift it, in the UI)
 /news <text> — inject a headline into the pipeline`;
 
 async function api<T>(method: string, body: unknown): Promise<T> {
@@ -34,11 +35,15 @@ async function reply(chatId: number | string, text: string) {
   );
 }
 
-async function handle(ctx: EngineCtx, ingest: Ingest | undefined, chatId: number, text: string) {
+const WRITES = new Set(['/pause', '/resume', '/stop', '/kill', '/halt', '/unhalt', '/news']);
+
+/** One command from an allowed chat. */
+export async function handle(ctx: EngineCtx, ingest: Ingest | undefined, chatId: number, text: string) {
   const [cmdRaw, ...rest] = text.trim().split(/\s+/);
   const cmd = cmdRaw.replace(/@.*$/, '').toLowerCase();
   const arg = rest.join(' ');
-  const statuses: Record<string, string> = { '/pause': 'paused', '/resume': 'running', '/stop': 'stopped', '/kill': 'killed' };
+  const who = `Telegram chat …${String(chatId).slice(-4)}`;
+  const statuses: Record<string, (typeof COMMAND_STATUSES)[number]> = { '/pause': 'paused', '/resume': 'running', '/stop': 'stopped', '/kill': 'killed' };
   try {
     if (cmd === '/start' || cmd === '/help') return reply(chatId, HELP);
     if (cmd === '/status') {
@@ -50,18 +55,21 @@ async function handle(ctx: EngineCtx, ingest: Ingest | undefined, chatId: number
       );
     }
     if (cmd === '/sessions') return reply(chatId, status(ctx).sessions.map(x => `#${x.id} ${x.name} — ${x.status}`).join('\n') || 'no sessions');
+    if (WRITES.has(cmd) && !writesEnabled()) return reply(chatId, 'refused: MIDAS_CONTROL_TOKEN is not set on the engine, so commands that change anything are off');
     if (statuses[cmd]) {
       if (!/^\d+$/.test(arg)) return reply(chatId, `usage: ${cmd} <session id>`);
-      await setStatus(ctx, arg, statuses[cmd], `via Telegram`);
+      await setStatus(ctx, arg, { status: statuses[cmd] }, who);
       return reply(chatId, `session #${arg} → ${statuses[cmd]}`);
     }
-    if (cmd === '/halt' || cmd === '/unhalt') {
-      await setHalt(ctx, cmd === '/halt', 'Telegram');
-      return reply(chatId, `global halt ${cmd === '/halt' ? 'ON' : 'OFF'}`);
+    if (cmd === '/halt') {
+      await engageHalt(ctx, who);
+      return reply(chatId, 'global halt ON — only an admin can lift it');
     }
+    // a chat is a list of people, not an authenticated admin: always refused, and logged
+    if (cmd === '/unhalt') return await releaseHalt(ctx, who, 'control');
     if (cmd === '/news') {
       if (!ingest) return reply(chatId, 'this worker does not ingest news');
-      const n = await pushNews(ingest, [{ title: arg, source: 'telegram' }], 'telegram');
+      const n = await pushNews(ingest, parseNews({ title: arg, source: 'telegram' }), 'telegram');
       return reply(chatId, n > 0 ? 'queued for triage' : 'duplicate or empty — ignored');
     }
     return reply(chatId, HELP);
