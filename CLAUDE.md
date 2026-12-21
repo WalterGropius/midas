@@ -199,6 +199,12 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   found it correctly configured and still without an edge (310 markets,
   n = 8,574: +1.2% [−2.0%, +5.8%]; `modal/eval/results/RESULTS.md`). A model
   band with zero width never reaches the gate (`hasWidth`).
+- **Do not narrow the walk's band by one scale.** The walk over-covers (88%
+  for a nominal 80%), but a single scale fitted for 80% (0.44) failed its
+  pre-registered test 2026-12-21: pinball −6.3% [−12.9%, −2.0%], coverage at
+  120 min 76.3% under the 77% guard (4,396 moments, 80 events;
+  `modal/eval/results/RESULTS-rw-calibration.md`). Prices unchanged after 30
+  min in 80% of moments make coverage a near-empty fitting target there.
 - **Agent fitness** is the mean log-score improvement over the market price at
   forecast time, in nats, one observation per market, shrunk by `n / (n + k)`
   (`packages/core/src/fitness.ts`). A child replaces its parent only with
