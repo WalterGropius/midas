@@ -10,6 +10,7 @@
     "seed:import": "node --env-file-if-exists=../../.env --import tsx src/seed-import.ts",
     "record:export": "node --env-file-if-exists=../../.env --import tsx src/record-export.ts",
     "record:import": "node --env-file-if-exists=../../.env --import tsx src/record-import.ts",
+    "venues:check": "node --env-file-if-exists=../../.env --import tsx src/venues/check.ts",
     "report": "node --env-file-if-exists=../../.env --import tsx src/report.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
