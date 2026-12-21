@@ -221,7 +221,19 @@ export const DEFAULT_REFLEXES: ReflexDef[] = [
     'Is the wiki PAGE below contradicted by, or made outdated by, the NEW FACTS listed after it?',
     0.6
   ),
+  // Fires on danger. The judge is the resolution, so the question asks about the
+  // final outcome and not about whether the headlines sound alarming.
+  d(
+    'carry.settled',
+    'noul',
+    'Traders treat the FAVOURED outcome of the market below as nearly certain. Do the HEADLINES report that this outcome is being contested, recounted, appealed, corrected, postponed past the deadline or reversed, so that the market may finally resolve the other way? Answer false if the headlines are about something else or merely repeat the expected outcome.',
+    0.3
+  ),
 ];
+
+/** Words of a result that is not final yet. Used only when no decision model answers. */
+const CONTESTED =
+  /\b(contest(?:s|ed|ing)?|disput(?:e|es|ed|ing)|recount(?:s|ed)?|appeal(?:s|ed|ing)?|overturn(?:s|ed|ing)?|revers(?:e|es|ed|al|ing)|annul(?:s|led|ment)?|nullif(?:y|ies|ied)|invalidat(?:e|es|ed)|retract(?:s|ed|ion)?|withdr(?:aw|aws|awn|ew)|suspend(?:s|ed)?|postpon(?:e|es|ed)|delay(?:s|ed)?|injunction|blocked|disqualif(?:y|ies|ied)|collaps(?:e|es|ed))\b/i;
 
 // ───────────────────────────── heuristic fallback ─────────────────────────────
 
@@ -288,6 +300,13 @@ export function heuristicAnswer(def: ReflexDef, state: ReflexState): S1Answer {
       const a = String(f?.a ?? '');
       const b = String(f?.b ?? '');
       const p = a.toLowerCase() === b.toLowerCase() ? 0.98 : overlap(a, b) > 0.8 ? 0.7 : 0.05;
+      return { noul: p, confidence: Math.max(p, 1 - p), provider };
+    }
+    case 'carry.settled': {
+      // a dispute counts only in a headline about this market's subject
+      const question = String(f?.question ?? '');
+      const hits = strs(f, 'headlines').filter(h => CONTESTED.test(h) && overlap(h, question) >= 0.3).length;
+      const p = hits === 0 ? 0.03 : Math.min(0.8, 0.35 + 0.15 * (hits - 1));
       return { noul: p, confidence: Math.max(p, 1 - p), provider };
     }
     default:

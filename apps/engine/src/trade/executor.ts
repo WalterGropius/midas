@@ -15,6 +15,7 @@ import { logger } from '../log';
 import { ref } from '../util/time';
 import { venueFor, type OrderType } from '../venues';
 import { rowToVenueMarket } from '../market/hub';
+import { leaseProblem } from './lease';
 import { readiness } from './readiness';
 
 const log = logger('exec');
@@ -155,6 +156,11 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
     const held = openPosition(ctx, req.session.id, req.market.conditionId, req.outcome)?.shares ?? 0;
     if (!(held > 0)) return rejected('no position to sell');
     if (req.size > held) req = { ...req, size: held };
+  }
+  if (req.side === 'BUY') {
+    // the sizing behind this order is only good while no other worker can size too
+    const lost = leaseProblem();
+    if (lost) return rejected(lost);
   }
   if (live) {
     const block = liveBlock(ctx, req.session, req.side);

@@ -1,0 +1,157 @@
+{
+  "recorded": "2026-12-21",
+  "open": {
+    "id": "i95HLfK9N6hu5H7orfNj",
+    "question": "Will AI wipe out humanity by 2030? [resolves N/A in 2027]",
+    "slug": "will-ai-wipe-out-humanity-by-2030-r",
+    "outcomeType": "BINARY",
+    "mechanism": "cpmm-1",
+    "token": "MANA",
+    "pool": {
+      "NO": 4062.2234682088083,
+      "YES": 4509.506726912472
+    },
+    "p": 0.21268149044584242,
+    "probability": 0.1957149500493905,
+    "totalLiquidity": 4235,
+    "volume24Hours": 594.85,
+    "isResolved": false,
+    "closeTime": 1798876740000
+  },
+  "yes": {
+    "id": "UlCR2LPQ0g",
+    "question": "Alavés vs Elche, Dec 20: Over 1.5 goals",
+    "slug": "alaves-vs-elche-dec-20-over-15-goal",
+    "outcomeType": "BINARY",
+    "mechanism": "cpmm-1",
+    "token": "MANA",
+    "pool": {
+      "NO": 152.38069862293128,
+      "YES": 59.76114878950592
+    },
+    "p": 0.45,
+    "probability": 0.6759794039646816,
+    "totalLiquidity": 100,
+    "volume24Hours": 0,
+    "isResolved": true,
+    "resolution": "YES",
+    "resolutionProbability": 0.6759794039646816,
+    "closeTime": 1797794682858
+  },
+  "no": {
+    "id": "Su5tyu0IL8",
+    "question": "Will Bitcoin (BTC) be at or above $44,761.45 at 19:30 UTC?",
+    "slug": "will-bitcoin-btc-be-at-or-above-447",
+    "outcomeType": "BINARY",
+    "mechanism": "cpmm-1",
+    "token": "MANA",
+    "pool": {
+      "NO": 100,
+      "YES": 100
+    },
+    "p": 0.5,
+    "probability": 0.5,
+    "totalLiquidity": 100,
+    "volume24Hours": 0,
+    "isResolved": true,
+    "resolution": "NO",
+    "resolutionProbability": 0.5,
+    "closeTime": 1797881400000
+  },
+  "mkt": {
+    "id": "PglRcRgcu9",
+    "question": "Free lottery (Shimony 1963)",
+    "slug": "free-lottery-shimony-1963",
+    "outcomeType": "BINARY",
+    "mechanism": "cpmm-1",
+    "token": "MANA",
+    "pool": {
+      "NO": 9546.22346031728,
+      "YES": 10201.020060630286
+    },
+    "p": 0.6999999999999995,
+    "probability": 0.6858860668829728,
+    "totalLiquidity": 10000,
+    "volume24Hours": 6.000000000009375,
+    "isResolved": true,
+    "resolution": "MKT",
+    "resolutionProbability": 0.6,
+    "closeTime": 1797816060000
+  },
+  "cancel": {
+    "id": "0pzL98RtgS",
+    "question": "NBA: Will the San Antonio Spurs beat the Cleveland Cavaliers by 5 or more points? ⌐■■",
+    "slug": "nba-will-the-san-antonio-spurs-beat-sZPp2hEAOg",
+    "outcomeType": "BINARY",
+    "mechanism": "cpmm-1",
+    "token": "MANA",
+    "pool": {
+      "NO": 100,
+      "YES": 100
+    },
+    "p": 0.5,
+    "probability": 0.5,
+    "totalLiquidity": 100,
+    "volume24Hours": 0,
+    "isResolved": true,
+    "resolution": "CANCEL",
+    "resolutionProbability": 0.5,
+    "closeTime": 1797382620000
+  },
+  "trades": [
+    {
+      "bet": {
+        "amount": 50,
+        "shares": 79.96204372723912,
+        "outcome": "NO",
+        "probBefore": 0.3838144922247814,
+        "probAfter": 0.365680088516648
+      },
+      "after": {
+        "pool": {
+          "NO": 759.2704266728776,
+          "YES": 1317.0537991081821
+        },
+        "p": 0.5000000000000006,
+        "probability": 0.365680088516648,
+        "mechanism": "cpmm-1"
+      }
+    },
+    {
+      "bet": {
+        "amount": 2.8,
+        "shares": 3.61125042418616,
+        "outcome": "YES",
+        "probBefore": 0.7723931278249974,
+        "probAfter": 0.778291112353872
+      },
+      "after": {
+        "pool": {
+          "NO": 193.704231609494,
+          "YES": 41.626868412372986
+        },
+        "p": 0.4299999999999998,
+        "probability": 0.778291112353872,
+        "mechanism": "cpmm-1"
+      }
+    },
+    {
+      "bet": {
+        "amount": 50,
+        "shares": 66.04304495028501,
+        "outcome": "YES",
+        "probBefore": 0.7402871341855779,
+        "probAfter": 0.7731834244744122
+      },
+      "after": {
+        "pool": {
+          "NO": 666.1795552893831,
+          "YES": 151.12484272900775
+        },
+        "p": 0.43608205885971113,
+        "probability": 0.7731834244744122,
+        "mechanism": "cpmm-1"
+      }
+    }
+  ]
+}

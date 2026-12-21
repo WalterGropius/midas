@@ -20,6 +20,7 @@ import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
+import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
 import { scoreReactions, scoreResolutions } from './learn/score';
@@ -36,6 +37,7 @@ import { ReflexEngine } from './s1/reflexes';
 import { activeProviderName } from './s1/systemone';
 import { connectStdb, ensureEngineRole } from './stdb';
 import { decide } from './trade/decide';
+import { bindSessionLeases } from './trade/lease';
 import { markAll } from './trade/portfolio';
 import { every } from './util/async';
 import { geminiAvailable, llmBackend } from './llm/gemini';
@@ -71,6 +73,7 @@ async function main() {
 
   const stdb = await connectStdb();
   await ensureEngineRole(stdb);
+  usage.attach(stdb.conn); // before any model call: budgets start at the day's real spend
   const activity = new ActivityBuffer();
   const ctx: EngineCtx = {
     conn: stdb.conn,
@@ -84,6 +87,7 @@ async function main() {
   ctxRef = ctx;
   await ctx.reflexes.ensureDefaults();
   await ensurePopulation(ctx.conn);
+  bindSessionLeases(ctx.conn); // before any task runs: sizing is exclusive across workers
   if (!geminiAvailable()) log.warn('no Gemini access (set GEMINI_API_KEY or AI_GATEWAY_API_KEY): swarm/Pro/wiki/evolution are idle');
   log.info('providers', { gemini: llmBackend() ?? 'none', s1: activeProviderName() });
 
@@ -143,6 +147,9 @@ async function main() {
       });
     })
   );
+
+  // feed health: only the process that polls has anything to write
+  stops.push(every('feed-health', 60_000, () => feedMonitor.flush(ctx), { immediate: false }));
 
   const shutdown = async (sig: string) => {
     log.info('shutting down', { sig });

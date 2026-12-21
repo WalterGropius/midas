@@ -13,7 +13,7 @@ import {
 import type { Reflex } from '@midas/stdb-bindings/types';
 import type { Conn } from '../stdb';
 import { logger } from '../log';
-import { decide } from './systemone';
+import { decide, type S1Image } from './systemone';
 
 const log = logger('reflex');
 
@@ -111,7 +111,7 @@ export class ReflexEngine {
    */
   async fire(
     keys: string[],
-    state: ReflexState & { payload?: Record<string, unknown> },
+    state: ReflexState & { payload?: Record<string, unknown>; images?: S1Image[] },
     refId: string
   ): Promise<Record<string, ReflexFiring>> {
     const defs = keys.map(k => this.def(k)).filter((d): d is ReflexDef => Boolean(d?.enabled));
@@ -121,6 +121,7 @@ export class ReflexEngine {
       state: state.payload ?? state.text,
       questions,
       features: state.features,
+      images: state.images,
     });
     const out: Record<string, ReflexFiring> = {};
     const snapshot = (state.payload ? JSON.stringify(state.payload) : state.text).slice(0, 6000);
@@ -147,7 +148,7 @@ export class ReflexEngine {
   /** Fan a reflex set out over many states (for-each loops), bounded by the S1 limiter. */
   async fireMany(
     keys: string[],
-    items: { state: ReflexState & { payload?: Record<string, unknown> }; refId: string }[]
+    items: { state: ReflexState & { payload?: Record<string, unknown>; images?: S1Image[] }; refId: string }[]
   ): Promise<(Record<string, ReflexFiring> | undefined)[]> {
     return Promise.all(
       items.map(it =>

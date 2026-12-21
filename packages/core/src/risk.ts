@@ -1,6 +1,12 @@
 // Risk gates. Deterministic, boring, and always consulted before an order.
 // Risk of ruin ends the game; everything here exists to keep playing.
 
+/** A strategy's share of capital: at most `maxPct` of equity may be committed to it. */
+export interface StrategyCap {
+  strategy: string;
+  maxPct: number;
+}
+
 export interface RiskLimits {
   kellyFraction: number;
   maxPositionPct: number;
@@ -13,6 +19,17 @@ export interface RiskLimits {
   maxOpenPositions: number;
   strategy: string;
 }
+
+// No strategy has a paper record yet, so none may take the whole gross budget:
+// the two forecast strategies get half of it each, the structural ones less.
+// Raise a cap when the readiness evidence for that strategy exists. Stored next
+// to a session's risk limits, not inside them; an empty list means no budgets.
+export const DEFAULT_STRATEGY_CAPS: StrategyCap[] = [
+  { strategy: 'reaction', maxPct: 0.2 },
+  { strategy: 'value', maxPct: 0.2 },
+  { strategy: 'arb', maxPct: 0.1 },
+  { strategy: 'carry', maxPct: 0.1 },
+];
 
 // Defaults follow the research notes (docs/RESEARCH.md): quarter Kelly on a
 // market-blended probability, small per-market caps, 40% gross, stop new risk
@@ -80,6 +97,32 @@ export function maxStakeUsd(acct: AccountState, limits: RiskLimits): { usd: numb
   return { usd: Math.max(0, best[0]), binding: best[1] };
 }
 
+/**
+ * Dollars a strategy may still commit under its own cap. Infinity when it has
+ * no cap; 0 when the cap is used up or cannot be evaluated.
+ */
+export function strategyRoom({
+  caps,
+  bankrollUsd,
+  openByStrategy,
+  strategy,
+}: {
+  caps: readonly StrategyCap[] | undefined;
+  bankrollUsd: number;
+  /** capital already committed, by strategy id */
+  openByStrategy: Readonly<Record<string, number>>;
+  strategy: string;
+}): number {
+  const mine = (caps ?? []).filter(c => c.strategy === strategy);
+  if (mine.length === 0) return Infinity;
+  const open = openByStrategy[strategy] ?? 0;
+  // listed twice: every entry must hold, so the smallest room counts
+  const rooms = mine.map(c => c.maxPct * bankrollUsd - open);
+  // Fail closed: a cap that cannot be evaluated allows nothing.
+  if (!rooms.every(Number.isFinite)) return 0;
+  return Math.max(0, Math.min(...rooms));
+}
+
 export interface PreTradeCheck {
   marketActive: boolean;
   priceAgeSec: number;
@@ -87,6 +130,8 @@ export interface PreTradeCheck {
   haltAll: boolean;
   sessionRunning: boolean;
   isNewPosition: boolean;
+  /** the strategy asking, the session's caps, and what each strategy has committed */
+  budget?: { strategy: string; caps: readonly StrategyCap[] | undefined; openByStrategy: Readonly<Record<string, number>> };
 }
 
 export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: PreTradeCheck): string[] {
@@ -97,6 +142,9 @@ export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: Pre
   if (chk.priceAgeSec > 90) reasons.push(`stale price (${Math.round(chk.priceAgeSec)}s old)`);
   if (chk.spread > limits.maxSpread) reasons.push(`spread ${chk.spread.toFixed(3)} > ${limits.maxSpread}`);
   if (chk.isNewPosition && acct.openPositions >= limits.maxOpenPositions) reasons.push('max open positions reached');
+  if (chk.budget && !(strategyRoom({ bankrollUsd: acct.equityUsd, ...chk.budget }) > 0)) {
+    reasons.push(`strategy budget: ${chk.budget.strategy} has used its share of capital ($${(chk.budget.openByStrategy[chk.budget.strategy] ?? 0).toFixed(0)} committed)`);
+  }
   const breaker = circuitBreaker(acct, limits);
   if (breaker !== 'none') reasons.push(`circuit breaker: ${breaker}`);
   return reasons;

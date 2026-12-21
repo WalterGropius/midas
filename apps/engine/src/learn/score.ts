@@ -1,17 +1,29 @@
 // Scoring: turn outcomes into learning signals. This is where experience
 // compounds — every realized reaction becomes
 //   • a 'moved' edge in graph memory (the empirical prior for similar news),
-//   • fitness for each forecaster (reaction error, direction hit, Brier),
+//   • fitness for each forecaster (log score against the market's own price),
 //   • outcomes for System-1 reflex calibration samples,
 //   • credit (helpful/harmful) for the lessons that were in context,
 //   • and, for big misses, a reflection task that may write a new lesson.
 // Only ground truth (realized prices, resolutions) updates anything.
-import { brier, ema, estimateHalfLife, hedgeWeights, logLoss, realizedDelta, scoreReaction } from '@midas/core';
-import type { Agent, CalibrationSample } from '@midas/stdb-bindings/types';
+import {
+  brier,
+  ema,
+  estimateHalfLife,
+  fitnessWeights,
+  gainsByMarket,
+  logLoss,
+  populationFitness,
+  realizedDelta,
+  scoreReaction,
+  type SkillObs,
+} from '@midas/core';
+import type { Agent, CalibrationSample, Signal } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
 import { task } from '../ledger/types';
+import { READINESS_MARKET } from '../trade/readiness';
 import { safeJson } from '../util/async';
 import { msFromTs } from '../util/time';
 import { byUnique } from '../util/rows';
@@ -23,6 +35,7 @@ const HORIZONS = [
   { min: 30, field: 'realizedMid' },
   { min: 120, field: 'realizedLong' },
 ] as const;
+const LONG_MS = 120 * 60_000;
 
 function sampleByRef(ctx: EngineCtx, component: string, refId: string): CalibrationSample | undefined {
   for (const s of ctx.conn.db.calibrationSample.component.filter(component)) if (s.refId === refId && s.outcome === undefined) return s;
@@ -62,7 +75,7 @@ export async function scoreReactions(ctx: EngineCtx) {
     });
     if (!final || realized === undefined || !sc) continue;
 
-    // ── agent fitness (reaction error + direction)
+    // ── reaction error and direction, kept for people to read; selection uses fitness
     const fScores = [];
     for (const f of ctx.conn.db.agentForecast.signalId.filter(sig.id)) {
       const err = Math.abs(f.expectedDelta - realized);
@@ -153,22 +166,57 @@ export async function scoreResolutions(ctx: EngineCtx) {
   await flushAgentUpdates(ctx, agentUpdates);
 }
 
-/** Persist fitness and re-derive Hedge weights across the active population. */
+/** The market's price at the moment each signal was made, by signal ref. */
+export function pricesAtForecast(ctx: EngineCtx): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const s of ctx.conn.db.calibrationSample.component.filter(READINESS_MARKET)) out.set(s.refId.split('|')[0], s.prob);
+  return out;
+}
+
+/**
+ * What happened, as far as is known: the resolution, or the realized price two
+ * hours after the news. Undefined until one of them exists, and when the
+ * forecast was made after the price it would be judged by.
+ */
+export function groundTruth(ctx: EngineCtx, sig: Signal): number | undefined {
+  const m = ctx.conn.db.market.conditionId.find(sig.conditionId);
+  if (m?.resolved && m.outcomeYes !== undefined) return m.outcomeYes;
+  if (sig.status !== 'scored' || sig.realizedLong === undefined) return undefined;
+  const news = ctx.conn.db.newsItem.id.find(sig.newsId);
+  if (!news || msFromTs(sig.createdAt) >= msFromTs(news.publishedAt) + LONG_MS) return undefined;
+  return Math.min(1, Math.max(0, sig.probMarket + sig.realizedLong));
+}
+
+/** Every forecast that can be scored against the market's price: the raw material of fitness. */
+export function skillRows(ctx: EngineCtx): SkillObs[] {
+  const prices = pricesAtForecast(ctx);
+  const known = new Map<bigint, { benchmark: number; y: number }>();
+  for (const sig of ctx.conn.db.signal.iter()) {
+    const benchmark = prices.get(sig.ref);
+    const y = benchmark === undefined ? undefined : groundTruth(ctx, sig);
+    if (benchmark !== undefined && y !== undefined) known.set(sig.id, { benchmark, y });
+  }
+  const out: SkillObs[] = [];
+  for (const f of ctx.conn.db.agentForecast.iter()) {
+    const k = known.get(f.signalId);
+    if (k) out.push({ agent: f.agentId.toString(), market: f.conditionId, prob: f.probYes, ...k });
+  }
+  return out;
+}
+
+/** Fitness of the given agents, recomputed from the ledger: a lost update cannot skew it. */
+export function agentFitness(ctx: EngineCtx, agents: Agent[]) {
+  const ids = new Set(agents.map(a => a.id.toString()));
+  return populationFitness(gainsByMarket(skillRows(ctx).filter(r => ids.has(r.agent))));
+}
+
+/** Persist the running stats and re-derive weights from fitness across the active population. */
 async function flushAgentUpdates(ctx: EngineCtx, updates: Map<bigint, Agent>) {
   if (updates.size === 0) return;
   const all = [...ctx.conn.db.agent.status.filter('active')].map(a => updates.get(a.id) ?? a);
-  // loss per agent: reaction MAE (fast feedback) blended with Brier (slow, resolution)
-  // An agent with little history is shrunk toward the population's typical
-  // loss, so the untested get an average weight: neither the best nor the worst.
-  const measured = (a: Agent) => a.reactionMae * 20 + a.brier * 2;
-  const proven = all.filter(a => a.nScored >= 20).map(measured).filter(Number.isFinite);
-  const typical = proven.length ? proven.reduce((x, y) => x + y, 0) / proven.length : 1;
-  const losses = all.map(a => {
-    const w = Math.min(1, a.nScored / 20);
-    return w * measured(a) + (1 - w) * typical;
-  });
-  const w = hedgeWeights(losses, 1.5);
-  const out = all.map((a, i) => ({ ...a, weight: Math.max(0.05, w[i] * all.length) }));
+  const fit = agentFitness(ctx, all);
+  const w = fitnessWeights(all.map(a => a.id.toString()), fit);
+  const out = all.map((a, i) => ({ ...a, weight: w[i] }));
   await ctx.conn.reducers.upsertAgents({
     agents: out.map(a => ({
       id: a.id,

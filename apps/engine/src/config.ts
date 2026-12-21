@@ -110,6 +110,16 @@ export const config = {
     timeoutMs: num('MIDAS_S1_TIMEOUT_MS', 4000),
   },
 
+  // Image input for System-1 reflexes (s1/systemone.ts). Off while the list is empty.
+  s1Vision: {
+    // exact model ids that may be sent images (GET https://ai-gateway.vercel.sh/v1/models, tag "vision")
+    models: list('MIDAS_JEV_VISION_MODELS', []),
+    maxImages: num('MIDAS_JEV_MAX_IMAGES', 2),
+    maxImageBytes: num('MIDAS_JEV_MAX_IMAGE_BYTES', 2_000_000),
+    // $ per 1M input tokens, used when the provider reports tokens but no cost
+    jevPriceIn: num('MIDAS_JEV_PRICE_IN', 0.042),
+  },
+
   modal: {
     url: str('MIDAS_MODAL_URL'),
     token: str('MIDAS_MODAL_TOKEN'),
@@ -199,6 +209,9 @@ export const config = {
     httpPort: num('MIDAS_HTTP_PORT', num('PORT', 8080)),
     // bearer token for the engine control API (required for every write route)
     controlToken: str('MIDAS_CONTROL_TOKEN'),
+    // a second secret, held by a person and never given to an agent: the only
+    // thing over HTTP that can lift a global halt (unset = lift it in the UI)
+    adminToken: str('MIDAS_ADMIN_TOKEN'),
     telegramToken: str('TELEGRAM_BOT_TOKEN'),
     // comma-separated chat ids allowed to command the engine
     telegramChats: list('TELEGRAM_ALLOWED_CHATS', []),
@@ -221,6 +234,11 @@ export const config = {
     extra: list('MIDAS_RSS_EXTRA', []),
     userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; MIDAS/0.1; +https://github.com/waltergropius/midas)'),
     maxAgeMin: num('MIDAS_NEWS_MAX_AGE_MIN', 180),
+  },
+
+  // Requests to news feeds (feeds/rss.ts): a plain client name, with nothing that identifies the operator.
+  feedHttp: {
+    userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; rss-reader/1.0)'),
   },
 
   loops: {
