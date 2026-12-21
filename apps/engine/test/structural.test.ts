@@ -1,6 +1,7 @@
 // The carry playbook end to end with a faked database and venue: who may trade
 // it, what evidence it needs, how much one mistake can cost, and when a
 // position is given up before its resolution.
+import { edgeRow } from '@midas/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CARRY_FLOOR, carryEdge, carryIdea, clusterKeys, exitCarry, headlinesFor, scanGammaPage, scanStructural, tradeCarry, type CarryIdea } from '../src/intel/structural';
 import type { Conn } from '../src/stdb';
@@ -88,6 +89,16 @@ describe('the edge carry may assume', () => {
     // a category the backtest did not meet falls back on what it measured overall, not on the prior
     expect(carryEdge(conn, 'tech').edge).toBe(-0.0091);
     expect(carryEdge(connWith(run({})), 'tech').edge).toBe(0);
+  });
+
+  it('does not take a lucky handful of wins for an edge', () => {
+    // every favourite won, bought at the cheapest price in the band
+    const wins = (events: number) => edgeRow(Array.from({ length: events * 3 }, (_, i) => ({ event: `e${i % events}`, category: 'tech', ask: 0.95, payout: 1, feeRate: 0, daysHeld: 5 }) as any));
+    const low = (events: number) => carryEdge(connWith(run({ byCategory: { tech: wins(events) } })), 'tech').edge;
+    expect(low(1)).toBeLessThan(0);
+    expect(low(20)).toBeLessThan(0);
+    expect(low(70)).toBeLessThan(0);
+    expect(low(200)).toBeGreaterThan(0.005);
   });
 
   it('skips a category without a proven edge, even with no fee', () => {
