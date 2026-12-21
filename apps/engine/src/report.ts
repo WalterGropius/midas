@@ -316,7 +316,7 @@ function reflexRows(conn: Conn): ReflexRow[] {
         brier: r.nResolved > 0 ? r.brier : undefined,
         hitRate: r.nResolved > 0 ? r.hitRate : undefined,
         trialsKept: mine.filter(t => t.decision === 'kept').length,
-        trialsReverted: mine.filter(t => t.decision !== 'kept').length,
+        trialsReverted: mine.filter(t => t.decision === 'reverted').length,
       };
     })
     .filter(r => r.resolved > 0 || r.trialsKept + r.trialsReverted > 0)

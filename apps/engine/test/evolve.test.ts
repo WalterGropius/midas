@@ -126,3 +126,12 @@ describe('replay', () => {
     expect(p).not.toContain('I already know');
   });
 });
+
+describe('coach thresholds', () => {
+  it('never retunes a selection-biased gate from the outcomes it let through', async () => {
+    const { thresholdRetunable } = await import('../src/learn/evolve');
+    expect(thresholdRetunable('news.relevance')).toBe(false);
+    expect(thresholdRetunable('news.urgency')).toBe(false);
+    expect(thresholdRetunable('carry.settled')).toBe(true);
+  });
+});

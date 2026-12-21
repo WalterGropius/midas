@@ -437,6 +437,8 @@ export const equityScore: Handler = async ctx => {
   if (due.length === 0) return { result: { scored: 0 } };
   const from = Math.min(...due.map(s => msFromTs(s.createdAt))) - 10 * DAY_MS;
   const benchmark = await dailyBars(config.equities.benchmark, from);
+  // A signal is scored once. Scored without the benchmark it would never get an excess return, so wait for one.
+  if (benchmark.length === 0) return { result: { due: due.length, scored: 0, waiting: 'benchmark bars' } };
   const scores = [];
   for (const s of due) {
     const b = await dailyBars(s.ticker, from);

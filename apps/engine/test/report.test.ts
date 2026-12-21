@@ -111,7 +111,8 @@ describe('results', () => {
     const reflex = (key: string, nResolved: number, brier: number) => ({ key, provider: 'jev', version: 1, nResolved, brier, hitRate: nResolved ? 0.7 : 0 });
     const d = buildReportData(fakeConn({
       reflex: [reflex('a', 0, 0), reflex('b', 50, 0.2), reflex('c', 0, 0)],
-      evolutionTrial: [{ subject: 'reflex:a', decision: 'reverted' }, { subject: 'reflex:b', decision: 'kept' }, { subject: 'agent:1', decision: 'kept' }],
+      // 'measured' rows are the scoreboard's later readings of a kept rewrite, not reverts
+      evolutionTrial: [{ subject: 'reflex:a', decision: 'reverted' }, { subject: 'reflex:b', decision: 'kept' }, { subject: 'reflex:b', decision: 'measured' }, { subject: 'reflex:b', decision: 'measured' }, { subject: 'agent:1', decision: 'kept' }],
     }), NOW);
     expect(d.reflexes!.rows.map(r => [r.key, r.brier, r.trialsKept, r.trialsReverted])).toEqual([['a', undefined, 0, 1], ['b', 0.2, 1, 0]]);
     expect(renderReport(d)).toContain('nothing resolved');
