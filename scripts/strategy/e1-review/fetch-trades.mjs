@@ -5,8 +5,10 @@
 // Keeps only what is needed: [tsSec, outcomeIsYes, sideIsBuy, price, size].
 // Usage: NODE_USE_ENV_PROXY=1 node scripts/strategy/e1-review/fetch-trades.mjs ids.json trades.jsonl [--max-pages 40]
 import { readFileSync, createWriteStream } from 'node:fs';
+import { tradesUrl } from './trades-url.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const ids = JSON.parse(readFileSync(process.argv[2], 'utf8')), MAXP = Number(arg('max-pages', '40'));
+const RUN_START = Date.now(); // fixes the page size for the run: the API caches by URL for 300 s (trades-url.mjs)
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getJson(url, tries = 5) {
   for (let i = 0; ; i++) {
@@ -20,7 +22,7 @@ await Promise.all(ids.map(({ id, yesToken }) => gate(async () => {
   try {
     const rows = []; let cursor = '', complete = false;
     for (let p = 0; p < MAXP; p++) {
-      const res = await getJson(`https://data-api.polymarket.com/v2/trades?condition=${id}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      const res = await getJson(tradesUrl(id, cursor, RUN_START));
       for (const t of res.data ?? []) rows.push([t.timestamp, t.token_id === yesToken ? 1 : 0, t.side === 'BUY' ? 1 : 0, t.price, t.size]);
       cursor = res.pagination?.has_more ? res.pagination.next_cursor : '';
       if (!cursor) { complete = true; break; }

@@ -148,7 +148,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   of at most 15 days (`interval=max` = whole life at 12-hour points); 1-minute
   grain is kept ≥7 days, 5-minute ≥60, 30-minute ≥90, and an expired grain
   returns an empty page. Data API v1 is retired: `/v2/trades` takes
-  `condition=`, pages by `next_cursor`, returns taker rows only.
+  `condition=`, pages by `next_cursor`, returns taker rows only. Measured
+  2026-12-21: answers are cached 300 s by URL — a repeated URL can return an
+  old tape; vary `limit` (`scripts/strategy/e1-review/trades-url.mjs`).
 - Live fills (read in docs and SDK 1.2.0 on 2026-12-21, **not tested with a
   live account**): book them only from venue trade records through
   `bookVenueFill`, keyed `<tradeId>:<orderId>` — one trade can cover several
