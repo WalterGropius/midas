@@ -20,6 +20,7 @@ import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
+import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
 import { scoreReactions, scoreResolutions } from './learn/score';
@@ -143,6 +144,9 @@ async function main() {
       });
     })
   );
+
+  // feed health: only the process that polls has anything to write
+  stops.push(every('feed-health', 60_000, () => feedMonitor.flush(ctx), { immediate: false }));
 
   const shutdown = async (sig: string) => {
     log.info('shutting down', { sig });

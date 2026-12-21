@@ -259,6 +259,11 @@ export const config = {
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
   },
+
+  // Requests to news feeds (feeds/rss.ts): a plain client name, with nothing that identifies the operator.
+  feedHttp: {
+    userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; rss-reader/1.0)'),
+  },
 };
 
 export type Config = typeof config;
