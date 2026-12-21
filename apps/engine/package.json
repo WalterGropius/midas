@@ -11,6 +11,7 @@
     "record:export": "node --env-file-if-exists=../../.env --import tsx src/record-export.ts",
     "record:import": "node --env-file-if-exists=../../.env --import tsx src/record-import.ts",
     "venues:check": "node --env-file-if-exists=../../.env --import tsx src/venues/check.ts",
+    "backtest": "node --env-file-if-exists=../../.env --import tsx src/backtest/index.ts",
     "report": "node --env-file-if-exists=../../.env --import tsx src/report.ts",
     "equities:check": "node --env-file-if-exists=../../.env --import tsx src/equities/check.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
