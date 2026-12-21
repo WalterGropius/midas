@@ -111,7 +111,7 @@ const MAY_CALL: Record<string, Role[]> = {
   revokeOperator: ['admin'],
   approveLive: ['admin'],
   setReflexEnabled: ['admin'],
-  setFlag: STAFF, // to halt; releasing is tested below
+  setFlag: STAFF, // who may release a halt through the engine: control.test.ts
   createSession: ['member', 'owner', 'engine', 'admin'],
   updateSessionConfig: ['owner'],
   setSessionMode: ['owner'],
@@ -149,7 +149,6 @@ describe('reducer × role', () => {
         id: rowId ? w.rowsOf(rowId)[0].id : 0n,
         identity: WHO.member,
         role: 'member',
-        ...(reducer === 'setFlag' ? { key: 'halt_all', value: 'true' } : {}),
       };
       return outcome(() => w.as(role, reducer, args)) === 'let in';
     });
@@ -187,7 +186,7 @@ describe('roles', () => {
     expect(() => w.as('admin', 'grantOperator', { identity: WHO.admin, role: 'member' })).toThrow('last admin');
     w.as('admin', 'grantOperator', { identity: WHO.member, role: 'admin' });
     w.as('admin', 'revokeOperator', { identity: WHO.admin });
-    expect(() => w.as('admin', 'setFlag', { key: 'halt_all', value: 'false' })).toThrow('admin only');
+    expect(() => w.as('admin', 'setFlag', { key: 'halt_all', value: 'false' })).toThrow('engine only');
   });
 
   it('takes control of their sessions away from a revoked owner', () => {
@@ -224,17 +223,17 @@ describe('session access', () => {
 });
 
 describe('money switches', () => {
-  it('halt: the engine can pull it, only an admin can release it', () => {
+  it('halt: only the engine and an admin can pull or release it, and the log says who', () => {
     const w = world();
     const halt = (role: Role, value: string) => w.as(role, 'setFlag', { key: 'halt_all', value });
     for (const role of ['stranger', 'member', 'owner'] as const) expect(() => halt(role, 'true')).toThrow('engine only');
     expect(w.flag()).toBe('false');
     halt('engine', 'true');
-    // anything but 'true' reads as not halted
-    for (const value of ['false', '', 'TRUE']) for (const role of ['stranger', 'owner', 'engine'] as const) expect(() => halt(role, value)).toThrow('admin only');
+    for (const role of ['stranger', 'member', 'owner'] as const) expect(() => halt(role, 'false')).toThrow('engine only');
     expect(w.flag()).toBe('true');
     halt('admin', 'false');
     expect(w.flag()).toBe('false');
+    expect(w.rowsOf('activity').filter(a => a.kind === 'flag').map(a => String(a.message).replace(/ \w+…$/, ''))).toEqual(['halt_all = true by engine', 'halt_all = false by admin']);
   });
 
   it('live approval: only an admin, and a session cannot run live without it', () => {
