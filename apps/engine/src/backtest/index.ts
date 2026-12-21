@@ -2,8 +2,10 @@
 //   npm run backtest -- carry  [--markets 12000] [--from 2025-12-01] [--to 2026-12-14]
 //                              [--min-volume 500] [--half-spread 0.005] [--dry]
 //   npm run backtest -- reaction | value  [--from …] [--to …] [--half-spread 0.01] [--dry]
+//   npm run backtest -- equity-supply [--suppliers FN,SWKS] | equity-ipo  [--from …] [--to …] [--dry]
 // Prints the result and stores it as one `backtest_run` row; --dry only prints.
 // It reads public market data and places no order.
+import { equityTable, missingInputs, runEquityBacktest } from '../equities/backtest';
 import { connectStdb, ensureEngineRole } from '../stdb';
 import { carryTable, runCarry } from './carry';
 import { replayTable, runReplay } from './replay';
@@ -61,8 +63,19 @@ async function main() {
     const r = await runReplay(conn, strategy, { fromMs, toMs, halfSpread: numFlag(flags, 'half-spread') ?? 0.01 });
     console.log(replayTable(strategy, r));
     run = r.run;
+  } else if (strategy === 'equity-supply' || strategy === 'equity-ipo') {
+    const suppliers = flags.get('suppliers')?.split(',').map(s => s.trim()).filter(Boolean);
+    const missing = missingInputs(strategy, suppliers);
+    if (missing.length) {
+      console.error([`${strategy} cannot run, and nothing was stored. It needs:`, ...missing.map(m => `  - ${m}`)].join('\n'));
+      process.exit(2);
+    }
+    // a little more than five years, because nothing is entered in the last weeks
+    const r = await runEquityBacktest(strategy, { fromMs: dateFlag(flags, 'from', toMs - 5.25 * 365.25 * DAY_MS), toMs, suppliers });
+    console.log(equityTable(strategy, r.detail));
+    run = r.run;
   } else {
-    console.error('usage: npm run backtest -- carry|reaction|value [--from DATE] [--to DATE] [--half-spread X] [--dry]');
+    console.error('usage: npm run backtest -- carry|reaction|value|equity-supply|equity-ipo [--from DATE] [--to DATE] [--half-spread X] [--dry]');
     process.exit(1);
   }
   if (!dry) {
