@@ -12,6 +12,7 @@
     "record:import": "node --env-file-if-exists=../../.env --import tsx src/record-import.ts",
     "report": "node --env-file-if-exists=../../.env --import tsx src/report.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "feeds:check": "node --env-file-if-exists=../../.env --import tsx src/feeds/check.ts",
     "test": "vitest run",
     "token": "node --env-file-if-exists=../../.env --import tsx src/print-token.ts",
     "mcp": "node --import tsx src/mcp.ts"

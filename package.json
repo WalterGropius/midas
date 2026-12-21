@@ -26,6 +26,7 @@
     "record:export": "npm run record:export -w @midas/engine --",
     "record:import": "npm run record:import -w @midas/engine --",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "feeds:check": "npm run feeds:check -w @midas/engine --",
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build -w @midas/web",
     "engine:token": "npm run token -w @midas/engine"
