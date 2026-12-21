@@ -199,6 +199,10 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   found it correctly configured and still without an edge (310 markets,
   n = 8,574: +1.2% [−2.0%, +5.8%]; `modal/eval/results/RESULTS.md`). A model
   band with zero width never reaches the gate (`hasWidth`).
+  `MIDAS_BAND_HYBRID` (off) scores the model's width around the last price as
+  the candidate instead; it still has to beat the walk in `path_band` to set
+  the gate. That lead passed against the current walk but not against one
+  refitted to 80% coverage (−3.3% [−11.5%, +1.8%]): the walk's band is too wide.
 - **Agent fitness** is the mean log-score improvement over the market price at
   forecast time, in nats, one observation per market, shrunk by `n / (n + k)`
   (`packages/core/src/fitness.ts`). A child replaces its parent only with
