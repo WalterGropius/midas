@@ -59,12 +59,15 @@ export function openByStrategy(ctx: EngineCtx, sessionId: bigint): Record<string
 /**
  * Half the 10–90% band of the latest path forecast at the signal's half-life:
  * how far this market normally wanders over that time with no news at all.
+ * Reads what the forecast task stored and never calls a model; a band older
+ * than `config.bands.maxAgeMin` describes another market mood and is ignored.
  */
-function noiseHalfWidth(ctx: EngineCtx, conditionId: string, halfLifeMin: number): number | undefined {
+export function noiseHalfWidth(ctx: Pick<EngineCtx, 'conn'>, conditionId: string, halfLifeMin: number, nowMs = Date.now()): number | undefined {
   const path = [...ctx.conn.db.pathForecast.conditionId.filter(conditionId)].sort((a, b) =>
     Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch)
   )[0];
-  if (!path || path.q10.length === 0 || path.q10.length !== path.q90.length || !(path.stepSec > 0)) return undefined;
+  if (!path || nowMs - msFromTs(path.createdAt) > config.bands.maxAgeMin * 60_000) return undefined;
+  if (path.q10.length === 0 || path.q10.length !== path.q90.length || !(path.stepSec > 0)) return undefined;
   const i = Math.min(path.q10.length - 1, Math.max(0, Math.ceil((halfLifeMin * 60) / path.stepSec) - 1));
   const w = (path.q90[i] - path.q10[i]) / 2;
   return Number.isFinite(w) && w > 0 ? w : undefined;
@@ -192,9 +195,12 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   if (s.mode === 'live') c.postOnly = false;
   const dir = c.outcome === 'YES' ? 1 : -1;
   const reasons = [...c.reasons];
+  // recorded with the verdict, but no reason to reject
+  const notes: string[] = [];
 
   if (c.strategy === 'reaction') {
     const noise = noiseHalfWidth(ctx, m.conditionId, signal.halfLifeMin);
+    if (noise === undefined) notes.push(`noise gate not applied: no path forecast from the last ${config.bands.maxAgeMin} min`);
     if (noise !== undefined && Math.abs(signal.expectedDelta) < 0.5 * noise) {
       reasons.push(`predicted move ${(100 * Math.abs(signal.expectedDelta)).toFixed(1)} pts is inside the market's normal noise (±${(100 * noise).toFixed(1)})`);
     }
@@ -280,7 +286,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   if (sizing.shares <= 0) reasons.push(`sizing: ${sizing.reason} (binding: ${limits.binding})`);
 
   if (reasons.length > 0) {
-    await record('rejected', c, { confirmations: conf.n, confidence: conf.conf, kelly: sizing.fullKellyFraction }, reasons);
+    await record('rejected', c, { confirmations: conf.n, confidence: conf.conf, kelly: sizing.fullKellyFraction }, [...reasons, ...notes]);
     return { result: { verdict: 'rejected', reasons } };
   }
 
@@ -291,7 +297,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     'approved',
     c,
     { sizeUsd: sizing.stakeUsd, kelly: sizing.fullKellyFraction, confirmations: conf.n, confidence: conf.conf },
-    [`${c.strategy} ${c.outcome}: edge ${(100 * c.edge).toFixed(1)} pts, ${conf.which.join(', ') || 'reflex'}`]
+    [`${c.strategy} ${c.outcome}: edge ${(100 * c.edge).toFixed(1)} pts, ${conf.which.join(', ') || 'reflex'}`, ...notes]
   );
   const fill = await execute(ctx, {
     session: s,
