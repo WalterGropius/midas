@@ -299,6 +299,16 @@ answer). "Harness" names the wave-1 tables: `backtest_run` (P06, PR #71),
   Polymarket. Revisit only if a Kalshi account exists.
 - **Weather.** The market leads the forecast models. Do not build it.
 
+### Next tests (wave 3)
+
+| Issue | Test | Answer in |
+|---|---|---|
+| #85 W3-E1 | E1 out-of-time (2024–2025) in the backtest harness; drawdown-switch simulation | 1 day |
+| #86 W3-E2 | E1 forward at real NO asks, scored at resolution | 60 days first verdict |
+| #87 W3-E3 | E2 held NO bid in the shadow book | 3–4 weeks (markouts) |
+| #88 W3-E4 | E3 verified carry scored on false positives | 4–6 weeks |
+| #89 W3-E5 | E5 violation frequency (7 days); E4 crypto vs options (3 weeks) | 1–3 weeks |
+
 ## 5. What to stop
 
 1. **Carry as built** (unverified 95–99¢): no measured edge here, −$23.4M net
@@ -330,7 +340,7 @@ answer). "Harness" names the wave-1 tables: `backtest_run` (P06, PR #71),
   `scan-consistency.mjs`) that copy P06's sampling
   method. Their output maps one-to-one onto a `backtest_run` row (strategy,
   params, period, markets, mean, interval, the "cannot be reconstructed" list);
-  issue W3-E1 moves the surviving test into `npm run backtest`.
+  issue #85 moves the surviving test into `npm run backtest`.
 - **Trials run today, for the deflation ledger (#76):** 2 pre-registered
   pooled rules (3.2), about 45 exploratory rows across category, volume,
   horizon and structure (3.2 controls), 1 pre-registered re-test with 2
