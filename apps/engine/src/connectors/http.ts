@@ -1,6 +1,7 @@
 // Engine control API (served on Modal as the web endpoint of the engine).
 //   GET  /health                         — liveness, no auth
 //   GET  /api/status                     — sessions, queue, spend, readiness
+//   GET  /api/report                     — results and estimates, one section per strategy
 //   POST /api/news      {title, summary?, url?, source?} | {items:[…]}
 //   POST /api/alert     {text | message, source?}   (TradingView-style webhooks)
 //   POST /api/sessions/:id/status  {status, reason?}
@@ -12,6 +13,7 @@ import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import type { Ingest } from '../intel/ingest';
 import { logger } from '../log';
+import { buildReportData } from '../report';
 import { jsonStringify } from '../util/async';
 import { pushNews, setHalt, setStatus, status } from './control';
 
@@ -63,6 +65,7 @@ export function startHttp(getCtx: () => EngineCtx | undefined, getIngest: () => 
       if (!ctx) return send(res, 503, { error: 'engine not ready' });
 
       if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, status(ctx));
+      if (req.method === 'GET' && url.pathname === '/api/report') return send(res, 200, buildReportData(ctx.conn));
       if (req.method === 'POST' && url.pathname === '/api/news') {
         if (!ingest) return send(res, 409, { error: 'this worker does not ingest (MIDAS_ROLE=worker)' });
         const b = await body(req);

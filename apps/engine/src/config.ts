@@ -238,6 +238,12 @@ export const config = {
     coachEveryMin: num('MIDAS_COACH_EVERY_MIN', 60),
   },
 
+  // the daily report sent to the alert channels
+  digest: {
+    // UTC hour from which the day's digest goes out; -1 = never
+    hourUtc: num('MIDAS_DIGEST_UTC_HOUR', 7),
+  },
+
   workers: {
     // concurrency per task kind — the parallelism knob
     triage: num('MIDAS_WORKERS_TRIAGE', 4),
