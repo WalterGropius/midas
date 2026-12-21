@@ -19,3 +19,4 @@ export * from './rewards';
 export * from './makerfill';
 export * from './carry';
 export * from './equity';
+export * from './backtest';
