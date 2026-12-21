@@ -7,6 +7,12 @@
 // (AI Gateway serves it at https://ai-gateway.vercel.sh/typesafe as `typesafe-ai/jev`.)
 // A Gemini Flash emulation and a heuristic sit underneath as fallbacks, so the
 // reflex layer always answers — just less sharply without a real S1 model.
+//
+// Images (docs.typesafe.ai/images.md, read 2026-12-21; experimental there): they
+// travel in a top-level `assets` map keyed by a reference that must also appear
+// in the state, behind an opt-in header. Only models named in
+// MIDAS_JEV_VISION_MODELS get them; everyone else answers from the text.
+import { randomUUID } from 'node:crypto';
 import {
   heuristicAnswer,
   type ReflexDef,
@@ -68,6 +74,32 @@ export interface S1Request {
   questions: Record<string, { def: ReflexDef; instructions?: string; criteriaText?: string[] }>;
   /** features for the heuristic fallback */
   features?: ReflexState['features'];
+  /** pictures that belong to the state; dropped unless the model is allowed images */
+  images?: S1Image[];
+}
+
+export interface S1Image {
+  format: 'png' | 'jpg' | 'jpeg';
+  /** standard base64, without a data: prefix */
+  base64: string;
+}
+
+/** The images this model may see, within the configured count and size. */
+function usableImages(req: S1Request, model: string): S1Image[] {
+  const v = config.s1Vision;
+  if (!req.images?.length || !v.models.includes(model)) return [];
+  return req.images
+    .filter(i => ['png', 'jpg', 'jpeg'].includes(i.format) && i.base64.length > 0 && i.base64.length * 0.75 <= v.maxImageBytes && /^[A-Za-z0-9+/]+={0,2}$/.test(i.base64))
+    .slice(0, v.maxImages);
+}
+
+/** Request body and headers for one call; the reference in the state is what ties an image to it. */
+export function wireRequest(req: S1Request, model: string, questions: Record<string, unknown>, images: S1Image[] = [], ref: () => string = randomUUID): { headers: Record<string, string>; body: Record<string, unknown> } {
+  if (images.length === 0) return { headers: {}, body: { state: req.state, model, questions } };
+  const assets = Object.fromEntries(images.map(i => [ref(), { type: 'image', format: i.format, data_base64: i.base64 }]));
+  const refs = Object.keys(assets);
+  const state = typeof req.state === 'string' ? `${req.state}\nIMAGES: ${refs.join(' ')}` : { ...req.state, images: refs };
+  return { headers: { 'TypeSafe-Danger-Zone-Images': 'true' }, body: { state, model, questions, assets } };
 }
 
 export interface S1Provider {
@@ -76,7 +108,7 @@ export interface S1Provider {
   decide(req: S1Request): Promise<Record<string, S1Answer>>;
 }
 
-function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => string, model: () => string): S1Provider {
+function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => string, model: () => string, priceIn: () => number = () => 0): S1Provider {
   const gate = limiter(config.s1.maxConcurrent);
   return {
     name,
@@ -85,18 +117,27 @@ function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => st
       const questions: Record<string, WireQuestion> = {};
       for (const [id, q] of Object.entries(req.questions)) questions[id] = toWireQuestion(q.def, q.instructions, q.criteriaText);
       const url = `${baseUrl().replace(/\/+$/, '')}/v1/systemone`;
-      const body = JSON.stringify({ state: req.state, model: model(), questions });
-      const res = await gate(() =>
-        withTimeout(
-          fetch(url, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${apiKey()}`, 'Content-Type': 'application/json' },
-            body,
-          }),
-          config.s1.timeoutMs,
-          name
-        )
-      );
+      const send = (images: S1Image[]) => {
+        const wire = wireRequest(req, model(), questions, images);
+        return gate(() =>
+          withTimeout(
+            fetch(url, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${apiKey()}`, 'Content-Type': 'application/json', ...wire.headers },
+              body: JSON.stringify(wire.body),
+            }),
+            config.s1.timeoutMs,
+            name
+          )
+        );
+      };
+      const images = usableImages(req, model());
+      let res = await send(images);
+      // a refused picture must not cost the answer, nor bench the provider
+      if (images.length > 0 && [400, 413, 415, 422].includes(res.status)) {
+        log.warn('image refused; asking with text only', { provider: name, status: res.status });
+        res = await send([]);
+      }
       if (!res.ok) throw new HttpError(`${name} ${res.status}`, res.status, (await res.text()).slice(0, 300));
       const json = (await res.json()) as WireResponse;
       const cost = reportedCost(json);
@@ -107,7 +148,7 @@ function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => st
           tokensIn: json.usage?.input_tokens ?? 0,
           tokensOut: json.usage?.output_tokens ?? 0,
           cachedTokens: 0,
-          costUsd: cost ?? 0,
+          costUsd: cost ?? ((json.usage?.input_tokens ?? 0) * priceIn()) / 1_000_000,
         });
       }
       const out: Record<string, S1Answer> = {};
@@ -117,18 +158,20 @@ function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => st
   };
 }
 
-const jev = systemOneProvider('jev', () => config.s1.jevBaseUrl, () => config.s1.jevApiKey, () => config.s1.jevModel);
+const jev = systemOneProvider('jev', () => config.s1.jevBaseUrl, () => config.s1.jevApiKey, () => config.s1.jevModel, () => config.s1Vision.jevPriceIn);
 const jevOpenRouter = systemOneProvider(
   'jev-openrouter',
   () => 'https://openrouter.ai/api',
   () => config.s1.openRouterKey,
-  () => config.s1.openRouterJevModel
+  () => config.s1.openRouterJevModel,
+  () => config.s1Vision.jevPriceIn
 );
 const jevGateway = systemOneProvider(
   'jev-gateway',
   () => (config.gateway.apiKey ? gatewayUrl('/typesafe') : ''),
   () => config.gateway.apiKey,
-  () => config.s1.gatewayJevModel
+  () => config.s1.gatewayJevModel,
+  () => config.s1Vision.jevPriceIn
 );
 const laya = systemOneProvider('laya', () => config.s1.layaBaseUrl, () => config.s1.layaApiKey || 'none', () => 'auto');
 

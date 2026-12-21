@@ -47,6 +47,7 @@ import { keys } from '../memory/graph';
 import { operatorNotes } from '../intel/common';
 import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
+import { resolveCarrySamples } from '../s1/carry-reflex';
 import { rowToDef } from '../s1/reflexes';
 import { limiter } from '../util/async';
 import { msFromTs } from '../util/time';
@@ -263,7 +264,81 @@ const UTILITY: Record<string, Utility> = {
   'news.direction': { tp: 1, fp: -1, fn: -0.3, tn: 0 },
   'news.urgency': { tp: 1, fp: -0.5, fn: -0.5, tn: 0 },
   'position.exit': { tp: 1, fp: -0.5, fn: -1, tn: 0 },
+  // a missed reversal loses the whole stake; a false alarm forgoes a few cents
+  'carry.settled': { tp: 1, fp: -0.05, fn: -1, tn: 0 },
 };
+const utilityOf = (key: string): Utility => UTILITY[key] ?? { tp: 1, fp: -1, fn: -1, tn: 0 };
+
+// ── scoreboard: does an accepted rewrite keep its gain?
+// Each rewrite leaves three evolution_trial rows: the Brier replay it was judged
+// on, the utility per case on the same held-out cases (question in use →
+// rewrite), and, once enough later cases have resolved, the utility per case
+// the question in use since then earned live. The last two are marked
+// 'measured', not 'kept', so nobody counts one accepted rewrite three times.
+export const HELD_OUT_UTILITY = 'utility per case (held-out)';
+export const LIVE_UTILITY = 'utility per case (live)';
+const MIN_LIVE = 40;
+
+interface TrialRow {
+  id: bigint;
+  subject: string;
+  metric: string;
+  generation: number;
+  baselineScore: number;
+  candidateScore: number;
+  mutation: string;
+  createdAt: { microsSinceUnixEpoch: bigint };
+}
+
+/** Live rows now due: first `MIN_LIVE` cases of the version in use since a rewrite was judged, once per rewrite. */
+export function liveUtilityTrials(
+  trials: readonly TrialRow[],
+  samplesOf: (key: string) => readonly { p: number; y: number; version: number; at: bigint }[],
+  thresholdOf: (key: string) => number | undefined
+) {
+  const reported = new Set(trials.filter(t => t.metric === LIVE_UTILITY).map(t => /^trial (\d+)/.exec(t.mutation)?.[1]));
+  const out = [];
+  for (const t of trials) {
+    if (t.metric !== HELD_OUT_UTILITY || reported.has(String(t.id))) continue;
+    const key = t.subject.replace(/^reflex:/, '');
+    const verdict = t.mutation.startsWith('kept') ? 'kept' : 'reverted';
+    const threshold = thresholdOf(key);
+    const live = samplesOf(key)
+      .filter(s => s.version === t.generation && s.at > t.createdAt.microsSinceUnixEpoch)
+      .sort((a, b) => Number(a.at - b.at))
+      .slice(0, MIN_LIVE);
+    if (threshold === undefined || live.length < MIN_LIVE) continue;
+    out.push({
+      subject: t.subject,
+      agentId: 0n,
+      parentId: 0n,
+      generation: t.generation,
+      // what the version in use promised on the held-out cases → what it earned
+      baselineScore: verdict === 'kept' ? t.candidateScore : t.baselineScore,
+      candidateScore: thresholdUtility(live, utilityOf(key), threshold) / live.length,
+      nEval: live.length,
+      decision: 'measured',
+      mutation: `trial ${t.id}: live result of version ${t.generation} after this rewrite was ${verdict}`,
+      metric: LIVE_UTILITY,
+    });
+  }
+  return out;
+}
+
+async function recordLiveUtility(ctx: EngineCtx): Promise<number> {
+  const due = liveUtilityTrials(
+    [...ctx.conn.db.evolutionTrial.iter()].filter(t => t.subject.startsWith('reflex:')),
+    key => {
+      const c = ctx.reflexes.calibratorFor(key);
+      return [...ctx.conn.db.calibrationSample.component.filter(`reflex:${key}`)]
+        .filter(s => s.outcome !== undefined)
+        .map(s => ({ p: applyPlatt(s.prob, c), y: s.outcome!, version: s.version, at: s.createdAt.microsSinceUnixEpoch }));
+    },
+    key => ctx.conn.db.reflex.key.find(key)?.threshold
+  );
+  for (const trial of due) await ctx.conn.reducers.recordTrial({ trial });
+  return due.length;
+}
 
 function parseState(snapshot: string): string | Record<string, unknown> {
   try {
@@ -276,18 +351,21 @@ function parseState(snapshot: string): string | Record<string, unknown> {
 
 export const coachReflexes: Handler = async ctx => {
   const usage = new UsageSum();
-  const report: Record<string, unknown> = {};
+  const report: Record<string, unknown> = {
+    carryResolved: await resolveCarrySamples(ctx),
+    liveScored: await recordLiveUtility(ctx),
+  };
   // pick the reflex with the most room to improve
   const ranked = [...ctx.conn.db.reflex.iter()]
     .filter(r => r.enabled && r.nResolved >= 40)
     .sort((a, b) => b.brier - a.brier);
   const r = ranked[0];
-  if (!r) return { result: { skipped: 'no reflex with ≥40 resolved samples' } };
+  if (!r) return { result: { ...report, skipped: 'no reflex with ≥40 resolved samples' } };
   const def = rowToDef(r);
   const samples = [...ctx.conn.db.calibrationSample.component.filter(`reflex:${r.key}`)]
     .filter((s): s is CalibrationSample & { outcome: number } => s.outcome !== undefined && s.version === r.version && s.state.length > 0)
     .sort((a, b) => Number(a.createdAt.microsSinceUnixEpoch - b.createdAt.microsSinceUnixEpoch));
-  if (samples.length < 40) return { result: { skipped: `${r.key}: ${samples.length} usable samples` } };
+  if (samples.length < 40) return { result: { ...report, skipped: `${r.key}: ${samples.length} usable samples` } };
   // Tuning and judging use different cases: the older part teaches (it picks
   // the threshold and shows the coach its misfires), the newest part judges.
   // A change tested on the cases it was written from always looks better.
@@ -298,7 +376,7 @@ export const coachReflexes: Handler = async ctx => {
   // 1. numeric half: retune the firing threshold on calibrated probabilities
   const cal = ctx.conn.db.calibrator.component.find(`reflex:${r.key}`);
   const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal && cal.n >= 30 ? cal : undefined), y: s.outcome });
-  const util = UTILITY[r.key] ?? { tp: 1, fp: -1, fn: -1, tn: 0 };
+  const util = utilityOf(r.key);
   const tuned = tuneThreshold(train.map(calibrate), util);
   // judged on the held-out cases, against the threshold in use now
   const judge = heldOut.map(calibrate);
@@ -331,6 +409,7 @@ export const coachReflexes: Handler = async ctx => {
   let version = r.version;
   let instructions = r.instructions;
   let criteriaText = r.criteriaText;
+  let heldOutUtility: { now: number; rewrite: number } | undefined;
   if (candidate && candidate.instructions.trim()) {
     const candText = candidate.criteriaText.length === r.criteriaText.length ? candidate.criteriaText : r.criteriaText;
     const gate = limiter(8);
@@ -346,17 +425,16 @@ export const coachReflexes: Handler = async ctx => {
                 candidate: { def, instructions: candidate!.instructions, criteriaText: candText },
               },
             });
-            return {
-              base: brier(clampProb(reflexProb(def, answers.current), 1e-4), s.outcome),
-              cand: brier(clampProb(reflexProb(def, answers.candidate), 1e-4), s.outcome),
-            };
+            const pNow = reflexProb(def, answers.current);
+            const pNew = reflexProb(def, answers.candidate);
+            return { y: s.outcome, pNow, pNew, base: brier(clampProb(pNow, 1e-4), s.outcome), cand: brier(clampProb(pNew, 1e-4), s.outcome) };
           } catch {
             return undefined;
           }
         })
       )
     );
-    const ok = pairs.filter((x): x is { base: number; cand: number } => Boolean(x));
+    const ok = pairs.filter((x): x is NonNullable<typeof x> => Boolean(x));
     const verdict = ratchetAccept(
       ok.map(x => x.base),
       ok.map(x => x.cand),
@@ -372,7 +450,13 @@ export const coachReflexes: Handler = async ctx => {
       instructions = candidate.instructions;
       criteriaText = candText;
     }
-    report.rewrite = { verdict, baselineScore, candidateScore };
+    // as it would act live: same calibrator, same threshold, only the question differs
+    if (ok.length) {
+      const c = ctx.reflexes.calibratorFor(r.key);
+      const mean = (p: (x: (typeof ok)[number]) => number) => thresholdUtility(ok.map(x => ({ p: applyPlatt(p(x), c), y: x.y })), util, r.threshold) / ok.length;
+      heldOutUtility = { now: mean(x => x.pNow), rewrite: mean(x => x.pNew) };
+    }
+    report.rewrite = { verdict, baselineScore, candidateScore, heldOutUtility };
   }
   const thresholdImproved = utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
   if (decision === 'kept' || thresholdImproved) {
@@ -410,6 +494,22 @@ export const coachReflexes: Handler = async ctx => {
       metric: 'Brier (replayed)',
     },
   });
+  if (heldOutUtility && candidate) {
+    await ctx.conn.reducers.recordTrial({
+      trial: {
+        subject: `reflex:${r.key}`,
+        agentId: 0n,
+        parentId: 0n,
+        generation: version,
+        baselineScore: heldOutUtility.now,
+        candidateScore: heldOutUtility.rewrite,
+        nEval,
+        decision: 'measured',
+        mutation: `${decision}: ${candidate.instructions}`,
+        metric: HELD_OUT_UTILITY,
+      },
+    });
+  }
   log.info('coached reflex', { key: r.key, decision, threshold: `${r.threshold}→${tuned.threshold}` });
   return { result: { key: r.key, decision, ...report }, usage: usage.get() };
 };
