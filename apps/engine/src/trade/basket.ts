@@ -20,6 +20,7 @@ import {
   makeFeeFn,
   planBasket,
   preTradeReasons,
+  strategyRoom,
   type BasketKind,
   type BasketLeg,
   type BasketPlan,
@@ -34,6 +35,7 @@ import { haltAll } from '../stdb';
 import { ref } from '../util/time';
 import { venueFor, type OutcomeGroup, type VenueMarket } from '../venues';
 import { accountFor, ARB, arbExposureUsd, sessionLock, strategyEnabled } from './account';
+import { openByStrategy } from './decide';
 import { execute } from './executor';
 
 const log = logger('basket');
@@ -103,6 +105,7 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   const reasons: string[] = [];
   if (books.some(b => !b)) reasons.push('could not fetch every leg');
   const acct = accountFor(ctx, s, '');
+  const committed = openByStrategy(ctx, s.id);
   reasons.push(
     ...preTradeReasons(acct, risk, {
       marketActive: group.markets.every(m => m.active),
@@ -111,6 +114,7 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
       haltAll: haltAll(ctx.conn),
       sessionRunning: s.status === 'running',
       isNewPosition: true,
+      budget: { strategy: ARB, openByStrategy: committed },
     })
   );
   if (s.mode !== 'paper') reasons.push('live multi-leg execution is manual: alert only');
@@ -120,8 +124,9 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   // the per-position limit bounds what a broken structure could cost.
   const perPosition = risk.maxPositionPct * acct.equityUsd;
   const grossBudget = risk.maxGrossExposurePct * acct.equityUsd;
+  const room = strategyRoom({ caps: risk.strategyCaps, bankrollUsd: acct.equityUsd, openByStrategy: committed, strategy: ARB });
   const share = risk.strategy === ARB ? 1 : config.arb.grossShare;
-  let budget = Math.max(0, Math.min(acct.cashUsd, grossBudget - acct.exposureUsd, share * grossBudget - arbExposureUsd(ctx, s.id)));
+  let budget = Math.max(0, Math.min(acct.cashUsd, grossBudget - acct.exposureUsd, share * grossBudget - arbExposureUsd(ctx, s.id), room));
   let maxSets = Infinity;
   if (kind === 'yes') budget = Math.min(budget, perPosition);
   else maxSets = perPosition;

@@ -4,7 +4,7 @@ import { RISK_PRESETS, type IntelSettings, type RiskLimits } from '@midas/core';
 import { cents, int, pct, points, usd } from '@/lib/format';
 import { cx, Segmented } from './ui';
 
-type NumKey<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
+type NumKey<T> = { [K in keyof T]-?: T[K] extends number ? K : never }[keyof T];
 
 interface SliderSpec<T> {
   key: NumKey<T>;
@@ -69,7 +69,8 @@ const PRESET_COPY: Record<keyof typeof RISK_PRESETS, string> = {
 
 function presetOf(r: RiskLimits): keyof typeof RISK_PRESETS | undefined {
   return (Object.keys(RISK_PRESETS) as (keyof typeof RISK_PRESETS)[]).find(k =>
-    (Object.keys(r) as (keyof RiskLimits)[]).every(f => RISK_PRESETS[k][f] === r[f])
+    // by value: the per-strategy caps are a list, and a stored session holds its own copy
+    (Object.keys(r) as (keyof RiskLimits)[]).every(f => JSON.stringify(RISK_PRESETS[k][f]) === JSON.stringify(r[f]))
   );
 }
 
