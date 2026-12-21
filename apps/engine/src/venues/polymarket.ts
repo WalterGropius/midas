@@ -4,6 +4,7 @@
 import type { BookLevel } from '@midas/core';
 import { config } from '../config';
 import { logger } from '../log';
+import type { LiveClientStatus, LiveVenue, VenueFill, VenueOrderState, VenuePosition, VenueTrade } from '../trade/reconcile';
 import { fetchJson, retry } from '../util/async';
 import type { Book, OrderAck, OutcomeGroup, Venue, VenueMarket, VenueOrder } from './types';
 
@@ -121,43 +122,313 @@ interface ClobV2 {
     options: { tickSize: string; negRisk?: boolean },
     orderType?: string,
     postOnly?: boolean
-  ): Promise<{ success: boolean; errorMsg: string; orderID: string; status: string; takingAmount: string; makingAmount: string }>;
+  ): Promise<{ success: boolean; errorMsg: string; orderID: string; status: string }>;
   createAndPostMarketOrder(
     order: { tokenID: string; price?: number; amount: number; side: string },
     options: { tickSize: string; negRisk?: boolean },
     orderType?: string
-  ): Promise<{ success: boolean; errorMsg: string; orderID: string; status: string; takingAmount: string; makingAmount: string }>;
+  ): Promise<{ success: boolean; errorMsg: string; orderID: string; status: string }>;
   cancelOrder(p: { orderID: string }): Promise<unknown>;
   cancelAll(): Promise<unknown>;
+  getOrder(id: string): Promise<Record<string, any> | null>;
+  getOpenOrders(): Promise<Record<string, any>[]>;
+  getTrades(params: { maker_address?: string; after?: string }): Promise<Record<string, any>[]>;
 }
 
-let clobPromise: Promise<ClobV2> | undefined;
-
-async function clob(): Promise<ClobV2> {
-  clobPromise ??= (async () => {
-    // Loaded only when live trading is configured, so paper mode needs no wallet deps.
-    const mod = (await import('@polymarket/clob-client-v2')) as any;
-    const { createWalletClient, http } = (await import('viem')) as any;
-    const { privateKeyToAccount } = (await import('viem/accounts')) as any;
-    const { polygon } = (await import('viem/chains')) as any;
-    const pk = config.live.privateKey.startsWith('0x') ? config.live.privateKey : `0x${config.live.privateKey}`;
-    const signer = createWalletClient({ account: privateKeyToAccount(pk), chain: polygon, transport: http() });
-    const l1 = new mod.ClobClient({ host: config.polymarket.clobUrl, chain: mod.Chain.POLYGON, signer });
-    const creds = await l1.createOrDeriveApiKey();
-    const client = new mod.ClobClient({
-      host: config.polymarket.clobUrl,
-      chain: mod.Chain.POLYGON,
-      signer,
-      creds,
-      signatureType: config.live.signatureType,
-      funderAddress: config.live.funder || undefined,
-      throwOnError: true,
-    });
-    log.info('CLOB V2 trading client ready', { signatureType: config.live.signatureType });
-    return client as ClobV2;
-  })();
-  return clobPromise;
+interface Session {
+  client: ClobV2;
+  creds: { key: string; secret: string; passphrase: string };
+  /** the address that holds the positions */
+  wallet: string;
 }
+
+async function connectClob(): Promise<Session> {
+  // Loaded only when live trading is configured, so paper mode needs no wallet deps.
+  const mod = (await import('@polymarket/clob-client-v2')) as any;
+  const { createWalletClient, http } = (await import('viem')) as any;
+  const { privateKeyToAccount } = (await import('viem/accounts')) as any;
+  const { polygon } = (await import('viem/chains')) as any;
+  const pk = config.live.privateKey.startsWith('0x') ? config.live.privateKey : `0x${config.live.privateKey}`;
+  const account = privateKeyToAccount(pk);
+  const signer = createWalletClient({ account, chain: polygon, transport: http() });
+  const l1 = new mod.ClobClient({ host: config.polymarket.clobUrl, chain: mod.Chain.POLYGON, signer });
+  const creds = await l1.createOrDeriveApiKey();
+  // without throwOnError the SDK hands back an error object where the key should be
+  if (!creds?.key || !creds.secret || !creds.passphrase) throw new Error(`no API key: ${String(creds?.error ?? 'empty answer')}`);
+  const client = new mod.ClobClient({
+    host: config.polymarket.clobUrl,
+    chain: mod.Chain.POLYGON,
+    signer,
+    creds,
+    signatureType: config.live.signatureType,
+    funderAddress: config.live.funder || undefined,
+    throwOnError: true,
+  });
+  log.info('CLOB V2 trading client ready', { signatureType: config.live.signatureType });
+  return { client: client as ClobV2, creds, wallet: config.live.funder || account.address };
+}
+
+/**
+ * Keeps a connection once it works and never keeps a failure: a venue that was
+ * down for a minute at boot must not disable exits until the next restart.
+ * After a failure callers get the reason at once until the next try is due.
+ */
+export class LazyClient<T> {
+  private value?: T;
+  private pending?: Promise<T>;
+  private failures = 0;
+  private nextTryMs = 0;
+  private error = '';
+
+  constructor(
+    private connect: () => Promise<T>,
+    private opts: { baseMs?: number; maxMs?: number; redact?: () => string } = {},
+    private nowMs: () => number = Date.now
+  ) {}
+
+  async get(): Promise<T> {
+    if (this.value !== undefined) return this.value;
+    if (this.pending) return this.pending;
+    const wait = this.nextTryMs - this.nowMs();
+    if (wait > 0) throw new Error(`trading client unavailable: ${this.error} (next try in ${Math.ceil(wait / 1000)} s)`);
+    this.pending = this.connect()
+      .then(v => {
+        this.failures = 0;
+        this.error = '';
+        return (this.value = v);
+      })
+      .catch(err => {
+        const secret = this.opts.redact?.() ?? '';
+        const text = String((err as Error)?.message ?? err);
+        this.error = (secret ? text.replaceAll(secret, '[redacted]') : text).slice(0, 200);
+        const { baseMs = 1000, maxMs = 60_000 } = this.opts;
+        this.nextTryMs = this.nowMs() + Math.min(maxMs, baseMs * 2 ** this.failures++);
+        log.warn('trading client failed to start', { attempt: this.failures, err: this.error });
+        throw new Error(`trading client unavailable: ${this.error}`);
+      })
+      .finally(() => (this.pending = undefined));
+    return this.pending;
+  }
+
+  /** Drop a connection the venue no longer accepts; the next call makes a new one. */
+  reset(why: string) {
+    this.value = undefined;
+    this.error = why;
+  }
+
+  status(): LiveClientStatus {
+    if (this.value !== undefined) return { state: 'ready', error: '', failures: 0 };
+    if (this.pending) return { state: 'connecting', error: this.error, failures: this.failures };
+    return { state: this.error ? 'failed' : 'idle', error: this.error, failures: this.failures };
+  }
+}
+
+const session = new LazyClient(connectClob, { redact: () => config.live.privateKey.replace(/^0x/, '') });
+
+const httpStatus = (err: unknown): number | undefined => (err as { status?: number })?.status;
+
+async function withClob<T>(fn: (s: Session) => Promise<T>): Promise<T> {
+  const s = await session.get();
+  try {
+    return await fn(s);
+  } catch (err) {
+    if (httpStatus(err) === 401) session.reset('the venue rejected the API key');
+    throw err;
+  }
+}
+
+/** An ack that can also say "I do not know": the request may have reached the venue. */
+export interface LiveAck extends OrderAck {
+  unknown?: boolean;
+}
+
+/** The venue answered with a refusal (4xx), as opposed to a timeout or a broken connection. */
+export function isRefusal(err: unknown): boolean {
+  const status = httpStatus(err);
+  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+}
+
+// ───────────────────── fills, orders and positions (live) ─────────────────────
+
+const positive = (v: unknown) => {
+  const x = n(v, NaN);
+  return x > 0 ? x : undefined;
+};
+
+/**
+ * One venue trade as fills per order, from a user-channel message or a
+ * /data/trades row (same fields). A trade has one taker order and any number of
+ * maker orders; which of them are ours is for the ledger to say.
+ */
+export function parseTrade(raw: Record<string, any>): VenueTrade | undefined {
+  const size = positive(raw.size);
+  const price = positive(raw.price);
+  if (!raw.id || !size || !price || price >= 1) return undefined;
+  const legs: { orderId: string; shares: number; price: number; tokenId: string }[] = [];
+  for (const m of Array.isArray(raw.maker_orders) ? raw.maker_orders : []) {
+    const shares = positive(m.matched_amount);
+    const p = positive(m.price);
+    if (!m.order_id || !shares || !p || p >= 1) return undefined;
+    legs.push({ orderId: String(m.order_id), shares, price: p, tokenId: String(m.asset_id) });
+  }
+  const fills: VenueFill[] = legs.map(l => ({ orderId: l.orderId, maker: true, legs: [{ shares: l.shares, price: l.price }] }));
+  if (raw.taker_order_id) {
+    // The taker pays each maker's price; a maker of the other outcome is
+    // matched by minting or merging, at the complement of its price.
+    const own = legs.map(l => ({ shares: l.shares, price: l.tokenId === String(raw.asset_id) ? l.price : 1 - l.price }));
+    const covered = own.reduce((sum, l) => sum + l.shares, 0);
+    fills.push({ orderId: String(raw.taker_order_id), maker: false, legs: Math.abs(covered - size) <= 1e-4 * size ? own : [{ shares: size, price }] });
+  }
+  const t = n(raw.match_time ?? raw.matchtime ?? raw.timestamp);
+  return {
+    id: String(raw.id),
+    tokenId: String(raw.asset_id ?? ''),
+    side: String(raw.side ?? '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+    // RETRYING is still on its way; only FAILED means it will never settle
+    failed: /FAILED$/.test(String(raw.status ?? '').toUpperCase()),
+    tMs: t > 1e12 ? t : t * 1000,
+    fills,
+  };
+}
+
+export function parseOrderState(raw: Record<string, any>): VenueOrderState {
+  const status = String(raw.status ?? '').toUpperCase().replace(/^ORDER_STATUS_/, '');
+  return {
+    id: String(raw.id ?? ''),
+    tokenId: String(raw.asset_id ?? ''),
+    side: String(raw.side ?? '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+    matched: n(raw.size_matched, NaN),
+    state: status === 'MATCHED' ? 'matched' : /^(CANCELED|CANCELLED|INVALID|UNMATCHED|EXPIRED)/.test(status) ? 'cancelled' : 'live',
+  };
+}
+
+interface PositionsPage {
+  data?: { token_id?: string; condition_id?: string; current_size?: number | string; status?: string }[];
+  pagination?: { has_more?: boolean; next_cursor?: string | null };
+}
+
+/**
+ * The user channel: our own orders and trades as they happen. It only shortens
+ * the delay — everything it says is also read back by the polling pass, so a
+ * missed message costs seconds and never a fill.
+ */
+function userStream(on: { trade: (t: VenueTrade) => void; wake: () => void }): () => void {
+  let ws: WebSocket | undefined;
+  let ping: NodeJS.Timeout | undefined;
+  let again: NodeJS.Timeout | undefined;
+  let backoff = 1000;
+  let closed = false;
+  const later = () => {
+    if (closed) return;
+    again = setTimeout(() => void open(), backoff);
+    backoff = Math.min(60_000, backoff * 2);
+  };
+  const open = async () => {
+    let s: Session;
+    try {
+      s = await session.get();
+    } catch {
+      return later();
+    }
+    if (closed) return;
+    const sock = (ws = new WebSocket(config.polymarket.userWsUrl));
+    sock.onopen = () => {
+      backoff = 1000;
+      sock.send(JSON.stringify({ auth: { apiKey: s.creds.key, secret: s.creds.secret, passphrase: s.creds.passphrase }, type: 'user' }));
+      ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send('PING'), 10_000);
+      log.info('user channel connected');
+      on.wake(); // whatever happened while we were away
+    };
+    sock.onmessage = ev => {
+      const data = String(ev.data);
+      if (data === 'PONG' || data === 'PING') return;
+      let msg: unknown;
+      try {
+        msg = JSON.parse(data);
+      } catch {
+        return;
+      }
+      for (const m of (Array.isArray(msg) ? msg : [msg]) as Record<string, any>[]) {
+        if (m?.event_type === 'trade') {
+          const t = parseTrade(m);
+          if (t) on.trade(t);
+        }
+        if (m?.event_type === 'trade' || m?.event_type === 'order') on.wake();
+      }
+    };
+    sock.onclose = () => {
+      clearInterval(ping);
+      later();
+    };
+    sock.onerror = () => {
+      /* onclose follows */
+    };
+  };
+  void open();
+  return () => {
+    closed = true;
+    clearInterval(ping);
+    clearTimeout(again);
+    ws?.close();
+  };
+}
+
+export const polymarketLive: LiveVenue = {
+  id: 'polymarket',
+  configured: () => Boolean(config.live.privateKey),
+  status: () => session.status(),
+
+  trades: afterMs =>
+    withClob(async ({ client, wallet }) => {
+      const rows = await client.getTrades({ maker_address: wallet, after: String(Math.floor(afterMs / 1000)) });
+      const out: VenueTrade[] = [];
+      for (const r of rows) {
+        const t = parseTrade(r);
+        if (t) out.push(t);
+        // never booked, so it surfaces as an order or position that does not add up
+        else log.error('unreadable venue trade', { id: String(r?.id ?? '?') });
+      }
+      return out;
+    }),
+
+  order: id =>
+    withClob(async ({ client }) => {
+      try {
+        const raw = await client.getOrder(id);
+        return raw?.id ? parseOrderState(raw) : undefined;
+      } catch (err) {
+        if (httpStatus(err) === 404) return undefined;
+        throw err;
+      }
+    }),
+
+  openOrders: () => withClob(async ({ client }) => (await client.getOpenOrders()).map(parseOrderState)),
+
+  positions: () =>
+    withClob(async ({ wallet }) => {
+      const out: VenuePosition[] = [];
+      let cursor = '';
+      for (let page = 0; page < 50; page++) {
+        const url = `${config.polymarket.dataApiUrl}/v2/positions?user=${wallet}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+        const res = await fetchJson<PositionsPage>(url);
+        if (!Array.isArray(res.data)) throw new Error('unexpected positions answer');
+        for (const p of res.data) {
+          const shares = Number(p.current_size);
+          if (!p.token_id || !Number.isFinite(shares)) throw new Error('unexpected position row');
+          out.push({ tokenId: String(p.token_id), conditionId: String(p.condition_id ?? ''), shares, open: String(p.status ?? 'OPEN').toUpperCase() === 'OPEN' });
+        }
+        if (!res.pagination?.has_more) return out;
+        cursor = String(res.pagination.next_cursor ?? '');
+        if (!cursor) break;
+      }
+      // half a list would look like missing positions
+      throw new Error('positions list is incomplete');
+    }),
+
+  cancel: id => withClob(async ({ client }) => void (await client.cancelOrder({ orderID: id }))),
+
+  stream: userStream,
+};
 
 function tickString(t: number): string {
   const allowed = ['0.1', '0.01', '0.005', '0.0025', '0.001', '0.0001'];
@@ -281,9 +552,20 @@ export const polymarket: Venue = {
     return ids.slice(0, limit);
   },
 
-  async placeOrder(o: VenueOrder): Promise<OrderAck> {
-    if (!this.canTrade()) return { ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error: 'live trading not configured' };
-    const c = await clob();
+  /**
+   * Sends the order and reports what is certain about it. Fill sizes are not
+   * taken from this answer (its units are ambiguous and it can precede the
+   * match): trade/reconcile.ts books them from the venue's trade records.
+   */
+  async placeOrder(o: VenueOrder): Promise<LiveAck> {
+    const rejected = (error: string): LiveAck => ({ ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error });
+    if (!this.canTrade()) return rejected('live trading not configured');
+    let c: ClobV2;
+    try {
+      c = (await session.get()).client;
+    } catch (err) {
+      return rejected(String((err as Error)?.message ?? err));
+    }
     const price = roundToTick(o.price, o.market.tickSize || 0.01, o.side);
     const opts = { tickSize: tickString(o.market.tickSize), negRisk: o.market.negRisk };
     try {
@@ -297,31 +579,24 @@ export const polymarket: Venue = {
               o.orderType
             )
           : await c.createAndPostOrder({ tokenID: o.tokenId, price, size: Number(o.size.toFixed(2)), side: o.side }, opts, o.orderType, o.postOnly ?? false);
-      const taking = Number(r.takingAmount || 0);
-      const making = Number(r.makingAmount || 0);
-      // BUY: making = USD paid, taking = shares received (immediate fills only)
-      const filled = o.side === 'BUY' ? taking : making;
-      const avg = filled > 0 ? (o.side === 'BUY' ? making / taking : taking / making) : 0;
-      return {
-        ok: r.success,
-        externalId: r.orderID ?? '',
-        status: r.success ? (filled >= o.size - 1e-6 ? 'filled' : filled > 0 ? 'partial' : 'open') : 'rejected',
-        filledSize: filled,
-        avgPrice: avg,
-        error: r.errorMsg || undefined,
-      };
+      if (r?.success === false) return rejected(r.errorMsg || 'refused by the venue');
+      if (!r?.orderID) return { ...rejected('the venue sent no order id'), status: 'open', unknown: true };
+      return { ok: true, externalId: r.orderID, status: 'open', filledSize: 0, avgPrice: 0, error: r.errorMsg || undefined };
     } catch (err) {
-      return { ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error: String(err) };
+      if (httpStatus(err) === 401) session.reset('the venue rejected the API key');
+      const error = String((err as Error)?.message ?? err).slice(0, 300);
+      // a timeout says nothing about the order: it may be filled already
+      return isRefusal(err) ? rejected(error) : { ...rejected(error), status: 'open', unknown: true };
     }
   },
 
   async cancelOrder(externalId) {
     if (!this.canTrade()) return;
-    await (await clob()).cancelOrder({ orderID: externalId });
+    await polymarketLive.cancel(externalId);
   },
 
   async cancelAll() {
     if (!this.canTrade()) return;
-    await (await clob()).cancelAll();
+    await withClob(({ client }) => client.cancelAll());
   },
 };
