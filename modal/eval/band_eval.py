@@ -12,6 +12,8 @@ the wider of resampling markets and resampling days).
     python modal/eval/band_eval.py report data.json out/
     python modal/eval/band_eval.py extras data.json out/     # exploratory
     python modal/eval/band_eval.py leads data.json out/      # PREREG-leads.md, on a fresh window
+    python modal/eval/band_eval.py rwcal-fit fit.json out/   # PREREG-rw-calibration.md: fit the scales
+    python modal/eval/band_eval.py rwcal eval.json out/ fit-scales.json   # ... and score them on another block
 
 BAND_WINDOW=start,end (unix seconds) moves the window; the default is the audit's.
 
@@ -413,6 +415,162 @@ def leads(data: dict, out: Path, per_market: int | None, resamples: int = 10000)
     return res
 
 
+# ───────────────────────────── calibrated walk (PREREG-rw-calibration.md) ─────────────────────────────
+
+RWCAL_GRID = np.round(np.arange(0.20, 1.5001, 0.01), 2)
+RWCAL_EDGES = (0.10, 0.30)  # buckets of min(p, 1 - p)
+RWCAL_MIN_CELL = 300
+RWCAL_COMPARISONS = (("R1", "R0"), ("R2", "R0"), ("R3", "R0"), ("T", "R1"), ("H", "R1"))
+
+
+def _rwcal_load(data: dict, out: Path, per_market: int | None) -> dict:
+    tag = f"n{per_market or 0}"
+    cs = json.load(open(out / f"cases-{tag}.json"))
+    meta = {m["id"]: m for m in data["markets"]}
+    grids = {m["id"]: grid(m) for m in data["markets"] if len(m["history"]) >= MIN_BARS}
+    market = np.array([c["market"] for c in cs])
+    tfm = out / f"ctx2048-{tag}.npy"
+    return {
+        "cs": cs, "rw": np.load(out / f"rw-{tag}.npy"), "tfm": np.load(tfm) if tfm.exists() else None, "market": market,
+        "event": np.array([meta[i].get("event") or i for i in market]), "day": np.array([c["t"] for c in cs]) // 86400,
+        "last": np.array([grids[c["market"]][1][c["k"]] for c in cs]),
+        "y": {h: np.array([np.nan if c["y"][str(h)] is None else c["y"][str(h)] for c in cs], dtype=float) for h in HORIZONS},
+    }  # fmt: skip
+
+
+def _scaled(rw_h: np.ndarray, last: np.ndarray, k: np.ndarray | float) -> np.ndarray:
+    """The walk's band with its log-odds distance from the last price multiplied by k."""
+    ll = cm.logit(last)[:, None]
+    return cm.sigmoid(ll + np.broadcast_to(np.asarray(k, dtype=float), last.shape)[:, None] * (cm.logit(rw_h) - ll))
+
+
+def _covers(q: np.ndarray, y: np.ndarray) -> np.ndarray:
+    return (y >= np.clip(q[:, 0], 0, 1) - 1e-9) & (y <= np.clip(q[:, 2], 0, 1) + 1e-9)
+
+
+def _gamma_shape(last: np.ndarray) -> np.ndarray:
+    p = cm.clip_prob(last)
+    return (4 * p * (1 - p)) ** -0.25  # price variance ~ [p(1-p)]^1.5 instead of the walk's ^2
+
+
+def _fit_k(rw_h: np.ndarray, last: np.ndarray, y: np.ndarray, shape: np.ndarray | float = 1.0) -> float:
+    """The smallest scale on the grid that covers at least 80%; 1.50 if none does."""
+    for k in RWCAL_GRID:
+        if np.mean(_covers(_scaled(rw_h, last, k * shape), y)) >= 0.8:
+            return float(k)
+    return float(RWCAL_GRID[-1])
+
+
+def rwcal_fit(data: dict, out: Path, per_market: int | None) -> dict:
+    d = _rwcal_load(data, out, per_market)
+    last, bucket = d["last"], np.digitize(np.minimum(d["last"], 1 - d["last"]), RWCAL_EDGES)
+    ok = {h: ~np.isnan(d["y"][h]) for h in HORIZONS}
+    part = lambda h, m=None: (d["rw"][ok[h] if m is None else ok[h] & m, :, h - 1], last[ok[h] if m is None else ok[h] & m], d["y"][h][ok[h] if m is None else ok[h] & m])  # noqa: E731
+    pooled = [np.concatenate(x) for x in zip(*[part(h) for h in HORIZONS])]
+    fit: dict = {
+        "window": [data["start"], data["end"]], "n": int(sum(o.sum() for o in ok.values())),
+        "markets": int(len(set(d["market"]))), "events": int(len(set(d["event"]))), "days": int(len(set(d["day"]))),
+        "R0_coverage": {str(h * 5): float(np.mean(_covers(*part(h)[::2]))) for h in HORIZONS},
+        "R1": {"k": _fit_k(*pooled)}, "R2": {}, "R3": {},
+    }  # fmt: skip
+    for h in HORIZONS:
+        k_h = _fit_k(*part(h))
+        cells, ns = [], []
+        for b in range(len(RWCAL_EDGES) + 1):
+            n = int((ok[h] & (bucket == b)).sum())
+            ns.append(n)
+            cells.append(_fit_k(*part(h, bucket == b)) if n >= RWCAL_MIN_CELL else k_h)
+        fit["R2"][str(h * 5)] = {"pooled": k_h, "cells": cells, "n": ns}
+        r, l, y = part(h)
+        fit["R3"][str(h * 5)] = _fit_k(r, l, y, _gamma_shape(l))
+    return fit
+
+
+def _rwcal_band(name: str, fit: dict, d: dict, h: int) -> np.ndarray | None:
+    rw_h, last = d["rw"][:, :, h - 1], d["last"]
+    if name == "R0":
+        return rw_h
+    if name == "R1":
+        return _scaled(rw_h, last, fit["R1"]["k"])
+    if name == "R2":
+        return _scaled(rw_h, last, np.array(fit["R2"][str(h * 5)]["cells"])[np.digitize(np.minimum(last, 1 - last), RWCAL_EDGES)])
+    if name == "R3":
+        return _scaled(rw_h, last, fit["R3"][str(h * 5)] * _gamma_shape(last))
+    if d["tfm"] is None:
+        return None
+    m = d["tfm"][:, :, h - 1]
+    if name == "H":
+        lm = cm.logit(m)
+        m = cm.sigmoid(lm - lm[:, 1:2] + cm.logit(last)[:, None])
+    return m
+
+
+def rwcal(data: dict, out: Path, fit: dict, per_market: int | None, resamples: int = 10000) -> dict:
+    d = _rwcal_load(data, out, per_market)
+    ok = {h: ~np.isnan(d["y"][h]) for h in HORIZONS}
+    cat = lambda key: np.concatenate([d[key][ok[h]] for h in HORIZONS])  # noqa: E731
+    y, mk, ev, dy = np.concatenate([d["y"][h][ok[h]] for h in HORIZONS]), cat("market"), cat("event"), cat("day")
+    hz = np.concatenate([np.full(int(ok[h].sum()), h) for h in HORIZONS])
+
+    def logit_loss(f: np.ndarray) -> np.ndarray:
+        f = cm.logit(np.sort(np.clip(f, 0.0, 1.0), axis=1))
+        return np.mean([cm.pinball_loss(cm.logit(y), f[:, j], tau) for j, tau in enumerate((0.1, 0.5, 0.9))], axis=0)
+
+    bands: dict[str, np.ndarray] = {}
+    res: dict = {"n": int(len(y)), "markets": int(len(set(mk))), "events": int(len(set(ev))), "days": int(len(set(dy))), "candidates": {}, "comparisons": {}}
+    for name in ("R0", "R1", "R2", "R3", "T", "H"):
+        parts = [_rwcal_band(name, fit, d, h) for h in HORIZONS]
+        if parts[0] is None:
+            res["candidates"][name] = None
+            continue
+        q = bands[name] = np.sort(np.clip(np.concatenate([p[ok[h]] for p, h in zip(parts, HORIZONS)]), 0.0, 1.0), axis=1)
+        res["candidates"][name] = {
+            "loss": float(band_loss(q, y).mean()), "logit_loss": float(logit_loss(q).mean()),
+            "half_width": float(np.mean(q[:, 2] - q[:, 0]) / 2), "coverage": float(np.mean(_covers(q, y))),
+            **{f"coverage_{h * 5}": float(np.mean(_covers(q[hz == h], y[hz == h]))) for h in HORIZONS},
+            **{f"half_width_{h * 5}": float(np.mean(q[hz == h, 2] - q[hz == h, 0]) / 2) for h in HORIZONS},
+            **{f"n_{h * 5}": int((hz == h).sum()) for h in HORIZONS},
+        }  # fmt: skip
+
+    def one(a: str, b: str) -> dict | None:
+        if a not in bands or b not in bands:
+            return None
+        d_, base = band_loss(bands[a], y) - band_loss(bands[b], y), float(band_loss(bands[b], y).mean())
+        dl, base_l = logit_loss(bands[a]) - logit_loss(bands[b]), float(logit_loss(bands[b]).mean())
+        means = cluster_means(d_, ev, resamples)
+        pct = lambda lohi, k=base: [100 * x / k for x in lohi]  # noqa: E731
+        return {
+            "diff_pct": 100 * float(d_.mean()) / base,
+            "p_two_sided": float(max(1 / resamples, min(1.0, 2 * min(np.mean(means >= 0), np.mean(means <= 0))))),
+            "event_95_pct": pct(cluster_interval(d_, ev, resamples)), "market_95_pct": pct(cluster_interval(d_, mk, resamples)),
+            "day_95_pct": pct(cluster_interval(d_, dy, resamples, seed=12)),
+            "logit_diff_pct": 100 * float(dl.mean()) / base_l, "logit_event_95_pct": pct(cluster_interval(dl, ev, resamples), base_l),
+            "_d": d_, "_base": base,
+        }  # fmt: skip
+
+    planned = {f"{a} vs {b}": one(a, b) for a, b in RWCAL_COMPARISONS}
+    # Holm over the five planned comparisons; one that could not be run stays in the family as a failure
+    order = sorted(planned, key=lambda k: planned[k]["p_two_sided"] if planned[k] else 2.0)
+    alive, enough = True, res["n"] >= 200 and res["events"] >= 8 and res["days"] >= 5
+    for i, name in enumerate(order):
+        r = planned[name]
+        if r is None:
+            planned[name], alive = {"not_run": True, "passes": False}, False
+            continue
+        level = 1 - 0.05 / (len(order) - i)
+        r["holm_level"] = level
+        r["holm_pct"] = [100 * x / r["_base"] for x in cluster_interval(r["_d"], ev, resamples, level=level)]
+        r["passes"] = alive = bool(alive and enough and r["holm_pct"][1] < 0)
+    res["comparisons"] = {k: {x: v for x, v in r.items() if not x.startswith("_")} for k, r in planned.items()}
+    for a, b in (("R2", "R1"), ("R3", "R1")):  # reported, never deciding
+        r = one(a, b)
+        res["comparisons"][f"{a} vs {b} (not in the family)"] = {x: v for x, v in r.items() if not x.startswith("_")}
+    c1 = res["candidates"]["R1"]
+    res["R1_coverage_guard"] = bool(min(c1[f"coverage_{h * 5}"] for h in HORIZONS) >= 0.77)
+    res["R1_passes"] = bool(res["comparisons"]["R1 vs R0"]["passes"] and res["R1_coverage_guard"])
+    return res
+
+
 def _iso(t: int) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
@@ -471,3 +629,23 @@ if __name__ == "__main__":
                 f"{iv(r['event_95_pct'])} | {iv(r['market_95_pct'])} | {iv(r['day_95_pct'])} | {r['logit_diff_pct']:+.1f}% {iv(r['logit_event_95_pct'])} | {'yes' if r['passes'] else 'no'} |"
             )
         json.dump(res, open(Path(sys.argv[3]) / f"leads-n{per or 0}.json", "w"), indent=1)
+    elif cmd == "rwcal-fit":
+        fit = rwcal_fit(json.load(open(sys.argv[2])), Path(sys.argv[3]), per)
+        print(json.dumps(fit, indent=1))
+        json.dump(fit, open(Path(sys.argv[3]) / "fit.json", "w"), indent=1)
+    elif cmd == "rwcal":
+        res = rwcal(json.load(open(sys.argv[2])), Path(sys.argv[3]), json.load(open(sys.argv[4])), per)
+        iv = lambda x: f"[{x[0]:+.1f}%, {x[1]:+.1f}%]"  # noqa: E731
+        print(f"n = {res['n']:,} ({res['markets']} markets, {res['events']} events, {res['days']} days)\n")
+        print("| candidate | pinball loss | half-width, points (30 / 120 min) | coverage 30 min | coverage 120 min | coverage pooled |\n|---|---|---|---|---|---|")
+        for name, c in res["candidates"].items():
+            print(f"| {name} | not run | | | | |" if c is None else f"| {name} | {c['loss']:.5f} | {100 * c['half_width_30']:.2f} / {100 * c['half_width_120']:.2f} | {100 * c['coverage_30']:.1f}% | {100 * c['coverage_120']:.1f}% | {100 * c['coverage']:.1f}% |")
+        print("\n| comparison | pinball loss | Holm interval, by event | 95% by event | 95% by market | 95% by day | log-odds space (95% by event) | passes |\n|---|---|---|---|---|---|---|---|")
+        for name, r in res["comparisons"].items():
+            if r.get("not_run"):
+                print(f"| {name} | not run | | | | | | no |")
+                continue
+            holm = f"{iv(r['holm_pct'])} at {100 * r['holm_level']:.2f}%" if "holm_pct" in r else "-"
+            print(f"| {name} | {r['diff_pct']:+.1f}% | {holm} | {iv(r['event_95_pct'])} | {iv(r['market_95_pct'])} | {iv(r['day_95_pct'])} | {r['logit_diff_pct']:+.1f}% {iv(r['logit_event_95_pct'])} | {('yes' if r['passes'] else 'no') if 'passes' in r else '-'} |")
+        print(f"\nR1 coverage guard (>= 77% at both horizons): {res['R1_coverage_guard']}; R1 passes: {res['R1_passes']}")
+        json.dump(res, open(Path(sys.argv[3]) / f"rwcal-n{per or 0}.json", "w"), indent=1)
