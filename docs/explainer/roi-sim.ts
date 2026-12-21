@@ -1,17 +1,24 @@
 // $500 for 6 months, simulated with MIDAS's own sizing and risk code.
 //
-// The explainer video needs an ROI answer that is honest: the one thing no
-// simulation can know is whether the forecasts carry real edge, so that is
-// the scenario knob and everything else is production code from @midas/core
-// (fractional Kelly walked through the book, per-market / gross / cash caps,
-// taker fees, the daily-loss pause and the drawdown kill switch).
+// No strategy has a proven edge: there is no paper record and no backtest to
+// quote yet. So this is not a forecast of returns. It answers a narrower
+// question — what six months cost or pay IF the forecasts are worse than the
+// market price, no better than it, or somewhat better — with everything else
+// taken from the code (@midas/core: fractional Kelly walked through the book,
+// the per-market / gross / cash caps, the daily-loss pause, the drawdown kill
+// switch) and from quotes measured on the venue.
 //
 //   npx tsx docs/explainer/roi-sim.ts   # rewrites the ROI block in midas-explainer.html
 //
-// Simplifications, all on the conservative side for variance: every trade is
-// held to a binary payoff (reaction trades really exit on target/stop),
-// markets are independent (the engine's event-cluster cap is not modelled),
-// and LLM spend is reported separately because it is a fixed cost.
+// Every input below is tagged CODE (a constant or rule in this repo),
+// MEASURED (sampled from the venue, dated), DOCS (the venue's documentation,
+// dated) or ASSUMPTION (nobody has measured it; it is a guess and says so).
+// When `backtest_run` or the shadow book holds results, they should replace
+// the ASSUMPTION inputs.
+//
+// Simplifications: value trades are held to a binary payoff, markets are
+// independent (the event-cluster cap and the per-strategy budgets are not
+// modelled), and LLM spend is reported separately because it is a fixed cost.
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
   RISK_PRESETS,
@@ -25,39 +32,95 @@ import {
   type RiskLimits,
 } from '@midas/core';
 
+interface Quote {
+  mid: number;
+  spread: number;
+  fee: number;
+  tick: number;
+  minShares: number;
+  depthUsd: number;
+}
+interface Sample {
+  measuredAt: string;
+  n: number;
+  summary: { spread: number[]; depthUsd: number[]; feeShare: Record<string, number> };
+  rows: Quote[];
+}
+
+// CODE — MIDAS_LIVE_MAX_BANKROLL_USD default, apps/engine/src/config.ts (2026-12-21)
 const BANKROLL = 500;
+// CODE — MIDAS_LIVE_MAX_ORDER_USD default, apps/engine/src/config.ts (2026-12-21)
+const MAX_ORDER_USD = 25;
+// CODE — decide.ts takes at most 20% of the depth within 2¢ of the best price (2026-12-21)
+const DEPTH_SHARE = 0.2;
+// CODE — strategies.ts: a reaction needs a predicted move of at least 1.5 pts (2026-12-21)
+const MIN_MOVE = 0.015;
+// CODE — strategies.ts: spread at most 30% of the predicted move (2026-12-21)
+const MAX_SPREAD_OF_MOVE = 0.3;
+// CODE — strategies.ts: a reaction is skipped once 50% of its move has happened (2026-12-21)
+const MAX_MOVED = 0.5;
+// CODE — strategies.ts: the exit is planned at 80% of the way to the target (2026-12-21)
+const EXIT_AT = 0.8;
+// CODE — decide.ts confirmations(): supervisor, swarm, analogs, System 1, momentum (2026-12-21)
+const CONFIRMATIONS = [0.6, 0.5, 0.5, 0.45, 0.35];
+
+// MEASURED — price, spread, taker fee rate, tick and depth of tradeable markets, drawn
+// together per market; date and universe are in the file (measure-markets.mjs, 2026-12-21)
+const SAMPLE = JSON.parse(readFileSync(new URL('./market-sample.json', import.meta.url), 'utf8')) as Sample;
+
+// DOCS — docs.polymarket.com/trading/fees: fee = shares × rate × p × (1 − p), takers only,
+// rate 0 / 0.01 / 0.05 by category (2026-12-21). The rates themselves come with the sample.
+const MAKER_FEE = makeFeeFn(0);
+// DOCS — docs.polymarket.com/programs/maker-rebates: standard rebates start at $200,000 of
+// 30-day maker weighted volume, far beyond a $500 account (2026-12-21)
+const MAKER_REBATE = 0;
+
+// Arithmetic, not a claim: half a year
 const DAYS = 182;
 const PATHS = 4000;
-// trade candidates per day that clear every gate (hurdle, price band, 72 h,
-// confirmations) across a ~15-market watchlist, before capacity limits
+// ASSUMPTION — trades a day that clear every gate and get filled, before capacity limits (2026-12-21)
 const CANDIDATES_PER_DAY = 2.5;
-// MIDAS_LIVE_MAX_ORDER_USD default
-const MAX_ORDER_USD = 25;
-// assumed LLM budget for a lean single-session setup (MIDAS_LLM_DAILY_BUDGET_USD)
-const LLM_USD_PER_DAY = 1;
-// Polymarket taker fee rates by category (geopolitics 0, politics/finance 0.04, economics 0.05)
-const FEE_RATES = [0, 0.04, 0.04, 0.05];
-const CONFIRMATIONS = [0.6, 0.5, 0.5, 0.45, 0.35, 0.3];
-const NO_FEE = makeFeeFn(0);
-// news-reaction trades (taker, minutes to hours) vs value trades (mostly maker, days to weeks)
+// ASSUMPTION — share of them that are news reactions rather than value trades (2026-12-21)
 const REACTION_SHARE = 0.55;
+// ASSUMPTION — mean predicted move beyond the 1.5-pt minimum, in price (2026-12-21)
+const MEAN_EXTRA_MOVE = 0.04;
+// ASSUMPTION — how far price wanders around a reaction: this share of the predicted move, plus a floor (2026-12-21)
+const REACTION_NOISE = { ofMove: 0.5, floor: 0.01 };
+// ASSUMPTION — mean gap beyond the value hurdle, in price (2026-12-21)
+const MEAN_EXTRA_GAP = 0.015;
+// ASSUMPTION — swarm disagreement in log-odds, uniform over this range (2026-12-21)
+const DISAGREEMENT = [0.05, 0.45] as const;
+// ASSUMPTION — chance that any one line of evidence agrees with the trade (2026-12-21)
+const P_CONFIRM = 0.45;
+// ASSUMPTION — value holding time in days: a minimum plus an exponential mean (2026-12-21).
+// The 3-day minimum is CODE (strategies.ts: at least 72 h to resolution).
+const HOLD = { min: 3, mean: 15 };
+// ASSUMPTION — a resting order that fills was no bargain: half a spread is earned on paper and
+// lost to adverse selection. The one replay of resting quotes this project has run also netted
+// about zero after its fills (CLAUDE.md, "Paper record", 2026-12).
+const MAKER_SPREAD_KEPT = 0;
+// ASSUMPTION — a lean LLM budget. The code's default session cap is $10/day
+// (DEFAULT_INTEL.dailyLlmBudgetUsd, 2026-12-21): ten times this.
+const LLM_USD_PER_DAY = 1;
 
 interface Scenario {
   key: string;
   label: string;
-  /** share of the edge the system claims that is real: 0 = forecasts are noise */
+  /** share of the edge the system claims that is real: 0 = forecasts add nothing, < 0 = they mislead */
   realized: number;
 }
 
-// Value trades blend the forecast with the market at modelTrust 0.25, so the
-// claimed edge is 0.25 × the raw disagreement. If the optimal weight is
-// really w*, the real edge is (w* / 0.25) of the claimed one: w* = 0.2 is the
-// research optimum (Halawi et al.: 4:1 crowd:model), w* = 0 means the
-// forecasts add nothing beyond the price.
+// CODE — value trades blend the forecast with the market at modelTrust 0.25 (core/risk.ts,
+// 2026-12-21), so the claimed edge is 0.25 × the raw disagreement. If the weight the forecasts
+// deserve is w*, the real edge is w* / 0.25 of the claim.
+const MODEL_TRUST = RISK_PRESETS.balanced.modelTrust;
+// ASSUMPTION — all three weights. For scale: the best published weight is 0.20 (Halawi et al.
+// 2024, arXiv:2402.18563, against forecasting-platform crowds, before costs), and six of six
+// frontier models lost 16–31% trading live (Prediction Arena, arXiv:2604.07355).
 const SCENARIOS: Scenario[] = [
-  { key: 'bear', label: 'Model adds nothing (w* = 0)', realized: 0 },
-  { key: 'base', label: 'Half the research optimum (w* = 0.10)', realized: 0.4 },
-  { key: 'bull', label: 'Research optimum holds (w* = 0.20)', realized: 0.8 },
+  { key: 'worse', label: 'forecasts mislead (w* = −0.10)', realized: -0.1 / MODEL_TRUST },
+  { key: 'none', label: 'no edge over the price (w* = 0)', realized: 0 },
+  { key: 'some', label: 'half the published best (w* = 0.10)', realized: 0.1 / MODEL_TRUST },
 ];
 
 interface Position {
@@ -140,15 +203,13 @@ function simulate(rng: () => number, risk: RiskLimits, realized: number): PathRe
       }
       if (breaker === 'daily_loss' || positions.length >= risk.maxOpenPositions) break;
 
-      const mid = 0.15 + 0.7 * rng();
-      const spread = 0.01 + 0.03 * rng();
-      const feeRate = FEE_RATES[Math.floor(rng() * FEE_RATES.length)];
+      const { mid, spread, fee: feeRate, tick, minShares, depthUsd } = SAMPLE.rows[Math.floor(rng() * SAMPLE.rows.length)];
       const takerFee = makeFeeFn(feeRate);
       const reaction = rng() < REACTION_SHARE;
 
-      const picked = CONFIRMATIONS.filter(() => rng() < 0.45);
-      if (!reaction && picked.length < 2) continue;
-      const conf = Math.max(0.25, independentConfirmation(picked) || 0.5);
+      const picked = CONFIRMATIONS.filter(() => rng() < P_CONFIRM);
+      if (picked.length < 2) continue;
+      const conf = Math.max(0.25, independentConfirmation(picked));
 
       let entry: number;
       let pModel: number;
@@ -157,41 +218,39 @@ function simulate(rng: () => number, risk: RiskLimits, realized: number): PathRe
       let hold: number;
       let claimed: number;
       if (reaction) {
-        // trade the predicted move; skip when ≥50% already happened
-        const delta = 0.015 + expo(rng, 0.04);
-        const moved = 0.5 * delta * rng();
-        const remaining = delta - moved;
+        const size = MIN_MOVE + expo(rng, MEAN_EXTRA_MOVE);
+        if (spread > MAX_SPREAD_OF_MOVE * size) continue;
+        const remaining = size * (1 - MAX_MOVED * rng());
         entry = mid + spread / 2;
         pModel = Math.min(0.99, mid + remaining);
         claimed = remaining;
-        const target = entry + 0.8 * (pModel - entry);
-        const stop = entry - 0.8 * delta;
-        const drift = realized * remaining;
-        const move = drift + (0.5 * delta + 0.01) * gauss(rng);
+        const target = entry + EXIT_AT * (pModel - spread / 2 - entry);
+        // same gate as the engine: the planned exit must clear both taker fees
+        if (target - entry - takerFee(1, entry) - takerFee(1, target) < risk.minEdge) continue;
+        const stop = Math.max(0.01, entry - spread - 0.5 * size);
+        const move = realized * remaining + (REACTION_NOISE.ofMove * size + REACTION_NOISE.floor) * gauss(rng);
         // exits sell into the bid as a taker: the round trip pays the spread and two fees
         const exitBid = clamp(mid + move - spread / 2, stop, target);
         settle = shares => Math.max(0, shares * exitBid - takerFee(shares, exitBid));
         hold = 1;
       } else {
-        // value: fair value is the forecast blended with the market at modelTrust
-        const disagreement = 0.05 + 0.4 * rng();
-        const postOnly = spread >= 0.02;
-        if (postOnly && rng() > 0.55) continue; // resting maker order never filled
-        entry = mid;
-        fee = postOnly ? NO_FEE : takerFee;
+        const disagreement = DISAGREEMENT[0] + (DISAGREEMENT[1] - DISAGREEMENT[0]) * rng();
         const hurdle = risk.minEdge + spread / 2 + takerFee(1, mid) + 1.5 * disagreement * mid * (1 - mid);
-        const gap = hurdle + expo(rng, 0.015);
+        const gap = hurdle + expo(rng, MEAN_EXTRA_GAP);
         pModel = Math.min(0.97, mid + gap);
         claimed = gap;
-        // makers get filled more often when they are wrong
-        const pTrue = clamp(mid + realized * gap - (postOnly ? 0.0075 : 0) + 0.02 * gauss(rng), 0.01, 0.99);
-        const win = rng() < pTrue;
+        const postOnly = spread >= 2 * tick - 1e-9;
+        entry = postOnly ? mid - spread / 2 + tick : mid + spread / 2;
+        fee = postOnly ? MAKER_FEE : takerFee;
+        // what the share is really worth once the order has filled
+        const worth = postOnly ? entry + MAKER_SPREAD_KEPT * (mid - entry) + MAKER_REBATE : mid;
+        const win = rng() < clamp(worth + realized * gap, 0.01, 0.99);
         settle = shares => (win ? shares : 0);
-        hold = 3 + expo(rng, 15);
+        hold = HOLD.min + expo(rng, HOLD.mean);
       }
 
-      const depthUsd = 150 + expo(rng, 1500);
-      const asks: BookLevel[] = [0, 0.01, 0.02, 0.03].map(d => ({ price: entry + d, size: depthUsd / 3 / (entry + d) }));
+      // the sampled depth sits within 2¢ of the best price: spread it over those levels
+      const asks: BookLevel[] = [0, 0.01, 0.02].map(d => ({ price: entry + d, size: depthUsd / 3 / (entry + d) }));
       const limits = maxStakeUsd(acct, risk);
       const sizing = sizePosition({
         p: pModel,
@@ -199,9 +258,9 @@ function simulate(rng: () => number, risk: RiskLimits, realized: number): PathRe
         equityUsd: eq,
         cashUsd: cash,
         kellyMultiplier: risk.kellyFraction * conf,
-        maxStakeUsd: Math.min(limits.usd, 0.2 * depthUsd, MAX_ORDER_USD),
+        maxStakeUsd: Math.min(limits.usd, DEPTH_SHARE * depthUsd, MAX_ORDER_USD),
         minEdge: risk.minEdge,
-        minShares: 5,
+        minShares,
         fee,
       });
       if (sizing.shares <= 0) continue;
@@ -268,26 +327,21 @@ function run(preset: RiskLimits, seed: number) {
   });
 }
 
-const balanced = run(RISK_PRESETS.balanced, 20261002);
-const aggressive = run(RISK_PRESETS.aggressive, 20261003);
+const scenarios = run(RISK_PRESETS.balanced, 20261221);
 const data = {
   bankroll: BANKROLL,
   days: DAYS,
   paths: PATHS,
-  candidatesPerDay: CANDIDATES_PER_DAY,
   llmUsdPerDay: LLM_USD_PER_DAY,
   llmUsd6mo: LLM_USD_PER_DAY * DAYS,
-  balanced,
-  aggressive: aggressive.map(({ samples, bands, days, ...rest }) => rest),
+  measured: { on: SAMPLE.measuredAt.slice(0, 10), n: SAMPLE.n, ...SAMPLE.summary },
+  scenarios,
 };
 
-for (const [name, set] of [['balanced', balanced], ['aggressive', aggressive]] as const) {
-  console.log(`\n${name}`);
-  for (const s of set) {
-    console.log(
-      `  ${s.label.padEnd(26)} P10 $${s.p10}  P50 $${s.p50}  P90 $${s.p90}  mean $${s.mean}  P(loss) ${s.pLoss}  P(kill) ${s.pKill}  trades ${s.trades}  staked $${s.staked}`
-    );
-  }
+for (const s of scenarios) {
+  console.log(
+    `  ${s.label.padEnd(36)} P10 $${s.p10}  P50 $${s.p50}  P90 $${s.p90}  mean $${s.mean}  P(loss) ${s.pLoss}  P(kill) ${s.pKill}  trades ${s.trades}  staked $${s.staked}`
+  );
 }
 
 const file = new URL('./midas-explainer.html', import.meta.url);
