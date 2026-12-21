@@ -11,7 +11,7 @@ import { useAction, useMyRole, useNow } from '@/lib/stdb';
 export function HaltCard() {
   const [flags, ready] = useTable(tables.globalFlag);
   const setFlag = useReducer(reducers.setFlag);
-  const { role, ready: roleReady } = useMyRole();
+  const { role } = useMyRole();
   const { run, pending, error, clear } = useAction();
   const now = useNow(10_000);
   const flag = flags.find(f => f.key === 'halt_all');
@@ -36,16 +36,9 @@ export function HaltCard() {
         <Button variant={halted ? 'default' : 'danger'} className="w-full" disabled={pending || !ready} onClick={toggle}>
           {halted ? '▶ Lift halt' : '✕ HALT ALL TRADING'}
         </Button>
-        {roleReady && !isOperator && (
+        {!isOperator && (
           <div className="text-[11px] text-muted">
-            Only an admin or the engine can change this.{' '}
-            {role ? (
-              `Your role is ${role}.`
-            ) : (
-              <>
-                You have no role yet: <Link className="text-accent hover:underline" href="/settings">how to get one</Link>.
-              </>
-            )}
+            Only operators (admin / engine) can flip this. <Link className="text-accent hover:underline" href="/settings">How to get a role</Link>
           </div>
         )}
         <ErrorText error={error} onClose={clear} />

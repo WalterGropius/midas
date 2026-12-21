@@ -40,6 +40,7 @@ import AddCalibrationSamplesReducer from "./add_calibration_samples_reducer";
 import AddSessionMarketReducer from "./add_session_market_reducer";
 import ApproveLiveReducer from "./approve_live_reducer";
 import BookFillReducer from "./book_fill_reducer";
+import BookVenueFillReducer from "./book_venue_fill_reducer";
 import CancelTasksReducer from "./cancel_tasks_reducer";
 import ClaimTasksReducer from "./claim_tasks_reducer";
 import CompleteTaskReducer from "./complete_task_reducer";
@@ -140,6 +141,7 @@ import ShadowQuoteRow from "./shadow_quote_table";
 import ShadowQuoteDayRow from "./shadow_quote_day_table";
 import SignalRow from "./signal_table";
 import TradeOrderRow from "./trade_order_table";
+import VenueFillRow from "./venue_fill_table";
 
 /** Type-only namespace exports for generated type groups. */
 
@@ -698,6 +700,20 @@ const tablesSchema = __schema({
       { name: 'trade_order_ref_key', constraint: 'unique', columns: ['ref'] },
     ],
   }, TradeOrderRow),
+  venueFill: __table({
+    name: 'venue_fill',
+    indexes: [
+      { accessor: 'key', name: 'venue_fill_key_idx_btree', algorithm: 'btree', columns: [
+        'key',
+      ] },
+      { accessor: 'sessionId', name: 'venue_fill_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
+      ] },
+    ],
+    constraints: [
+      { name: 'venue_fill_key_key', constraint: 'unique', columns: ['key'] },
+    ],
+  }, VenueFillRow),
   operatorList: __table({
     name: 'operator_list',
     indexes: [
@@ -715,6 +731,7 @@ const reducersSchema = __reducers(
   __reducerSchema("add_session_market", AddSessionMarketReducer),
   __reducerSchema("approve_live", ApproveLiveReducer),
   __reducerSchema("book_fill", BookFillReducer),
+  __reducerSchema("book_venue_fill", BookVenueFillReducer),
   __reducerSchema("cancel_tasks", CancelTasksReducer),
   __reducerSchema("claim_tasks", ClaimTasksReducer),
   __reducerSchema("complete_task", CompleteTaskReducer),

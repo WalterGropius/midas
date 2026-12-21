@@ -5,8 +5,8 @@
 // connection then receives: a stranger gets nothing that belongs to an owner.
 //
 //   owner's rows      session, session_lease, session_market, seed_file, decision,
-//                     trade_order, position, equity_point, activity, agent_task,
-//                     mem_node, mem_edge → the owner, admins and the engine
+//                     trade_order, venue_fill, position, equity_point, activity,
+//                     agent_task, mem_node, mem_edge → the owner, admins and the engine
 //   deployment's rows the same tables at sessionId 0, engine_heartbeat,
 //                     equity_order → anyone with a role
 //   operator          your own row; operator_list shows an admin all of them
@@ -39,6 +39,7 @@ export const sessionMarketRows = bySession('session_market');
 export const seedFileRows = bySession('seed_file');
 export const decisionRows = bySession('decision');
 export const tradeOrderRows = bySession('trade_order');
+export const venueFillRows = bySession('venue_fill');
 export const positionRows = bySession('position');
 export const equityPointRows = bySession('equity_point');
 export const activityRows = bySession('activity');

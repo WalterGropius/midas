@@ -27,6 +27,7 @@ export const RECORD_TABLES = {
   agentForecast: 'id',
   decision: 'id',
   tradeOrder: 'id',
+  venueFill: 'key',
   position: 'id',
   equityPoint: 'id',
   evolutionTrial: 'id',

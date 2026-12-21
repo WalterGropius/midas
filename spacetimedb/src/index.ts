@@ -957,9 +957,9 @@ function openPositionRow(ctx: Ctx, sessionId: bigint, conditionId: string, outco
 /**
  * Books one fill against the open position and the session's cash in a single
  * transaction, so concurrent workers can never lose each other's updates.
+ * Returns false when there was nothing to sell and nothing was booked.
  */
-export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f }) => {
-  requireEngine(ctx);
+function applyFill(ctx: Ctx, f: Infer<typeof FillInput>): boolean {
   if (f.side !== 'BUY' && f.side !== 'SELL') throw new SenderError(`bad side ${f.side}`);
   if (!(f.shares > 0) || !(f.price >= 0 && f.price <= 1) || !(f.fee >= 0)) throw new SenderError('bad fill');
   const s = requireSession(ctx, f.sessionId);
@@ -1007,7 +1007,7 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
       });
     }
   } else {
-    if (!pos) return;
+    if (!pos) return false;
     const sold = Math.min(pos.shares, f.shares);
     const proceeds = sold * f.price - f.fee;
     // costUsd carries the entry fees, so realized PnL is net of fees on both sides.
@@ -1041,7 +1041,50 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
     peakEquityUsd: Math.max(s.peakEquityUsd, equity),
     updatedAt: ctx.timestamp,
   });
+  return true;
+}
+
+export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill }) => {
+  requireEngine(ctx);
+  applyFill(ctx, fill);
 });
+
+/**
+ * Books a fill the live venue reported, exactly once: the key, the money and the
+ * order's totals change in one transaction, and a key that is already there
+ * changes nothing. A refusal leaves no key behind, so the fill can still be
+ * booked once its cause is fixed. The order's status is the reconciler's to set:
+ * only the venue knows whether more fills will come.
+ */
+export const bookVenueFill = spacetimedb.reducer(
+  { key: t.string(), orderRef: t.string(), tradeId: t.string(), fill: FillInput },
+  (ctx, { key, orderRef, tradeId, fill: f }) => {
+    requireEngine(ctx);
+    if (ctx.db.venueFill.key.find(key)) return;
+    const o = ctx.db.tradeOrder.ref.find(orderRef);
+    if (!o) throw new SenderError(`unknown order ${orderRef}`);
+    // Two spellings of one fill's key would book it twice.
+    if (!tradeId || !o.externalId || key !== `${tradeId}:${o.externalId}`) throw new SenderError(`fill key ${key} does not name trade ${tradeId} and order ${orderRef}`);
+    if (f.sessionId !== o.sessionId || f.conditionId !== o.conditionId || f.outcome !== o.outcome || f.side !== o.side) {
+      throw new SenderError(`fill does not belong to order ${orderRef}`);
+    }
+    // A session can leave live mode while an order is still at the venue; its
+    // fill must not enter the paper record.
+    if (o.mode !== 'live' || requireSession(ctx, o.sessionId).mode !== 'live') throw new SenderError('venue fills are booked in live mode only');
+    // bookFill ignores a sale of nothing. Here the venue did sell something, so
+    // writing the key would hide proceeds that were never booked.
+    if (!applyFill(ctx, f)) throw new SenderError(`no open position to sell for order ${orderRef}`);
+    ctx.db.venueFill.insert({ key, sessionId: o.sessionId, orderRef, tradeId, shares: f.shares, price: f.price, fee: f.fee, bookedAt: ctx.timestamp });
+    const filledSize = o.filledSize + f.shares;
+    ctx.db.tradeOrder.id.update({
+      ...o,
+      filledSize,
+      avgFillPrice: (o.filledSize * o.avgFillPrice + f.shares * f.price) / filledSize,
+      feeUsd: o.feeUsd + f.fee,
+      updatedAt: ctx.timestamp,
+    });
+  }
+);
 
 // ───────────────────────────── agents & evolution ─────────────────────────────
 
@@ -1723,6 +1766,7 @@ export const restoreRecord = spacetimedb.reducer(
     agentForecast: t.array(recordRows.agentForecast),
     decision: t.array(recordRows.decision),
     tradeOrder: t.array(recordRows.tradeOrder),
+    venueFill: t.array(recordRows.venueFill),
     position: t.array(recordRows.position),
     equityPoint: t.array(recordRows.equityPoint),
     agent: t.array(recordRows.agent),
@@ -1771,6 +1815,7 @@ export const restoreRecord = spacetimedb.reducer(
     restoreIds('mem_edge', db.memEdge, r.memEdge, (a, b) => a.key === b.key);
     restoreIds('calibration_sample', db.calibrationSample, r.calibrationSample, created);
     restoreIds('equity_signal', db.equitySignal, r.equitySignal, (a, b) => a.ref === b.ref);
+    for (const x of r.venueFill) if (!db.venueFill.key.find(x.key)) db.venueFill.insert(x);
     for (const x of r.market) if (!db.market.conditionId.find(x.conditionId)) db.market.insert(x);
     for (const x of r.llmUsage) if (!db.llmUsage.key.find(x.key)) db.llmUsage.insert(x);
     for (const x of r.calibrator) if (!db.calibrator.component.find(x.component)) db.calibrator.insert(x);

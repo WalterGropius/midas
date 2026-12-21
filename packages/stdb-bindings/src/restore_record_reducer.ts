@@ -20,6 +20,7 @@ import {
   AgentForecast,
   Decision,
   TradeOrder,
+  VenueFill,
   Position,
   EquityPoint,
   Agent,
@@ -66,6 +67,9 @@ export default {
   },
   get tradeOrder() {
     return __t.array(TradeOrder);
+  },
+  get venueFill() {
+    return __t.array(VenueFill);
   },
   get position() {
     return __t.array(Position);
