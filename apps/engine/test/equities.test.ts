@@ -376,15 +376,14 @@ describe('Alpaca client', () => {
   const keys = { keyId: 'key-id', secretKey: 'secret' };
   const order = { id: 'o-1', client_order_id: 'midas-1', symbol: 'AAPL', side: 'buy', type: 'market', time_in_force: 'day', status: 'accepted', qty: '3', filled_qty: '0', filled_avg_price: null, limit_price: null };
 
-  it('talks only to the paper endpoint unless allowLive is passed', () => {
-    expect(new AlpacaClient(keys)).toMatchObject({ baseUrl: ALPACA_PAPER_URL, paper: true });
-    expect(new AlpacaClient({ ...keys, baseUrl: 'https://paper-api.alpaca.markets/' }).paper).toBe(true);
+  it('talks only to the paper endpoint, and no option changes that', () => {
+    expect(new AlpacaClient(keys).baseUrl).toBe(ALPACA_PAPER_URL);
+    expect(new AlpacaClient({ ...keys, baseUrl: 'https://paper-api.alpaca.markets/' }).baseUrl).toBe(ALPACA_PAPER_URL);
     for (const baseUrl of ['https://api.alpaca.markets', 'https://paper-api.alpaca.markets.evil.example', 'http://paper-api.alpaca.markets', 'https://example.com/paper-api.alpaca.markets']) {
       expect(() => new AlpacaClient({ ...keys, baseUrl })).toThrow(/refusing non-paper/);
     }
-    expect(() => new AlpacaClient({ ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: 'yes' as unknown as boolean })).toThrow(/refusing/);
-    expect(new AlpacaClient({ ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: true }).paper).toBe(false);
-    expect(() => new AlpacaClient({ ...keys, baseUrl: 'http://api.alpaca.markets', allowLive: true })).toThrow(/https/);
+    const live = { ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: true };
+    expect(() => new AlpacaClient(live)).toThrow(/refusing non-paper/);
     expect(() => new AlpacaClient({ ...keys, baseUrl: 'not a url' })).toThrow(/not a URL/);
     expect(() => new AlpacaClient({ keyId: '', secretKey: '' })).toThrow(/required/);
   });
