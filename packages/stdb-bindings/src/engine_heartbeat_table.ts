@@ -18,4 +18,5 @@ export default __t.row({
   status: __t.string(),
   inflight: __t.u32(),
   info: __t.string(),
+  sessionId: __t.u64().name("session_id"),
 });

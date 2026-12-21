@@ -5,6 +5,7 @@
 //
 // Planes (graph-engineering reference architecture):
 //   control    → session, session_lease, session_market, seed_file, global_flag, operator
+//   access     → session_access, operator_invite (who may read what: access.ts)
 //   execution  → agent_task (the synaptic ledger / task DAG), engine_heartbeat, feed_health
 //   artifact   → signal, agent_forecast, path_forecast, decision, trade_order
 //   graph      → mem_node, mem_edge (canonical vs draft, bi-temporal edges)
@@ -582,19 +583,37 @@ const operator = table(
   { name: 'operator', public: true },
   {
     identity: t.identity().primaryKey(),
-    role: t.string(), // 'admin' | 'engine'
+    // 'admin'  grants roles, approves live trading, lifts a halt
+    // 'engine' writes intelligence, orders and accounting
+    // 'member' runs their own sessions
+    role: t.string(),
     createdAt: t.timestamp(),
   }
 );
 
-const operatorRequest = table(
-  { name: 'operator_request', public: true },
+// The publisher's way in when nobody is admin, e.g. on a database published
+// before `init` recorded one. The table is private and has no reducer, so only
+// the database owner can write to it, with SQL:
+//   spacetime sql midas "INSERT INTO operator_invite (identity, role) VALUES (0x…, 'admin')"
+// The identity gets the role, and the row is deleted, the next time it connects.
+const operatorInvite = table(
+  { name: 'operator_invite' },
+  {
+    identity: t.identity().primaryKey(),
+    role: t.string(),
+  }
+);
+
+// Which sessions each identity may read: its own, all of them for an admin or
+// engine, and 0 (rows that belong to no session) for anyone with a role. It is
+// derived from `operator` and `session` by syncAccess and exists because a row
+// rule can only join on an indexed column (see access.ts).
+const sessionAccess = table(
+  { name: 'session_access', public: true },
   {
     id: t.u64().primaryKey().autoInc(),
-    identity: t.identity(),
-    role: t.string(),
-    status: t.string(), // 'pending' | 'approved' | 'rejected'
-    createdAt: t.timestamp(),
+    viewer: t.identity().index('btree'),
+    sessionId: t.u64().index('btree'),
   }
 );
 
@@ -973,7 +992,7 @@ const memNode = table(
     label: t.string(),
     aliases: t.array(t.string()),
     summary: t.string(),
-    sessionId: t.u64(),
+    sessionId: t.u64().index('btree'),
     status: t.string(), // 'draft' | 'canonical' | 'retracted' | 'merged'
     salience: t.f64(),
     mentionCount: t.u32(),
@@ -1001,7 +1020,7 @@ const memEdge = table(
     value: t.f64(),
     lagMin: t.f64(),
     evidence: t.string(),
-    sessionId: t.u64(),
+    sessionId: t.u64().index('btree'),
     status: t.string(),
     createdAt: t.timestamp(),
     validFrom: t.timestamp(),
@@ -1018,7 +1037,7 @@ const agentTask = table(
     id: t.u64().primaryKey().autoInc(),
     dedupeKey: t.string().unique(),
     kind: t.string(),
-    sessionId: t.u64(),
+    sessionId: t.u64().index('btree'),
     // 'blocked' | 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
     status: t.string().index('btree'),
     priority: t.i32(),
@@ -1067,6 +1086,8 @@ const engineHeartbeat = table(
     status: t.string(),
     inflight: t.u32(),
     info: t.string(),
+    // always 0: gives the row rule a column to join on
+    sessionId: t.u64().index('btree').default(0n),
   }
 );
 
@@ -1253,6 +1274,8 @@ const equityOrder = table(
     mode: t.string(),
     feeUsd: t.f64(),
     updatedAt: t.timestamp(),
+    // always 0: gives the row rule a column to join on
+    sessionId: t.u64().index('btree').default(0n),
   }
 );
 
@@ -1379,7 +1402,8 @@ const housekeepingTimer = table(
 
 const spacetimedb = schema({
   operator,
-  operatorRequest,
+  operatorInvite,
+  sessionAccess,
   globalFlag,
   session,
   sessionLease,
@@ -1420,6 +1444,7 @@ const spacetimedb = schema({
 
 export default spacetimedb;
 export { housekeepingTimer };
+export const operatorRow = operator.rowType;
 
 // Row types of the tables that make up the record (see restoreRecord).
 export const recordRows = {

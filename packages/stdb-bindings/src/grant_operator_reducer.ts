@@ -11,5 +11,6 @@ import {
 } from "spacetimedb";
 
 export default {
+  identity: __t.identity(),
   role: __t.string(),
 };

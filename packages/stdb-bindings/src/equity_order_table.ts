@@ -26,4 +26,5 @@ export default __t.row({
   mode: __t.string(),
   feeUsd: __t.f64().name("fee_usd"),
   updatedAt: __t.timestamp().name("updated_at"),
+  sessionId: __t.u64().name("session_id"),
 });

@@ -12,8 +12,6 @@ import {
 
 export default __t.row({
   id: __t.u64().primaryKey(),
-  identity: __t.identity(),
-  role: __t.string(),
-  status: __t.string(),
-  createdAt: __t.timestamp().name("created_at"),
+  viewer: __t.identity(),
+  sessionId: __t.u64().name("session_id"),
 });
