@@ -11,6 +11,9 @@ the wider of resampling markets and resampling days).
     python modal/eval/band_eval.py run data.json out/ shipped ctx2048 ...
     python modal/eval/band_eval.py report data.json out/
     python modal/eval/band_eval.py extras data.json out/     # exploratory
+    python modal/eval/band_eval.py leads data.json out/      # PREREG-leads.md, on a fresh window
+
+BAND_WINDOW=start,end (unix seconds) moves the window; the default is the audit's.
 
 Point-in-time: a forecast made at grid point k sees prices[..k] only and is scored on
 prices[k + h]. Nothing is fitted on the scored data, by either forecaster.
@@ -34,8 +37,8 @@ import core_math as cm  # noqa: E402
 
 GAMMA = "https://gamma-api.polymarket.com"
 DATA = "https://data-api.polymarket.com"
-START = 1796688000  # 2026-12-08T00:00:00Z
-END = 1797883200  # 2026-12-21T20:00:00Z, fixed before any result was seen
+# 2026-12-08T00:00:00Z to 2026-12-21T20:00:00Z, fixed before any result was seen
+START, END = (int(x) for x in os.environ.get("BAND_WINDOW", "1796688000,1797883200").split(","))
 STEP = 300
 HORIZONS = (6, 24)  # 30 and 120 minutes, the two the engine samples into path_band
 SWEEP = (1, 3, 6, 12, 24, 48)  # exploratory horizon sweep (5 min .. 4 h)
@@ -79,7 +82,8 @@ def _listing(closed: bool) -> list[dict]:
     out: list[dict] = []
     for page in range(12):  # Gamma serves 100 rows a page whatever limit says
         q = f"closed={'true' if closed else 'false'}&order=volume24hr&ascending=false&limit=100&offset={page * 100}"
-        q += "&end_date_min=2026-12-12T00:00:00Z&end_date_max=2026-12-22T00:00:00Z" if closed else "&active=true"
+        # closed: an end date from 4 days into the window to 4 hours after it
+        q += f"&end_date_min={_iso(START + 4 * 86400)}&end_date_max={_iso(END + 4 * 3600)}" if closed else "&active=true"
         rows = _get(f"{GAMMA}/markets?{q}")
         out += rows
         if len(rows) < 100:
@@ -114,6 +118,7 @@ def fetch(path: str, n_open: int = 320, n_closed: int = 300) -> None:
             "id": m["conditionId"], "question": m.get("question"), "closed": closed, "endDate": m.get("endDate"),
             "volume24hr": float(m.get("volume24hr") or 0), "liquidity": float(m.get("liquidityNum") or 0),
             "outcomePrices": m.get("outcomePrices"), "uma": m.get("umaResolutionStatus"),
+            "event": next((str(e["id"]) for e in m.get("events") or [] if e.get("id")), None),
             "history": _history(json.loads(m["clobTokenIds"])[0]),
         }  # fmt: skip
 
@@ -214,14 +219,19 @@ def band_loss(q: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.mean([cm.pinball_loss(y, q[:, j], tau) for j, tau in enumerate((0.1, 0.5, 0.9))], axis=0)
 
 
-def cluster_interval(v: np.ndarray, keys: np.ndarray, resamples: int = 2000, seed: int = 11) -> tuple[float, float]:
+def cluster_means(v: np.ndarray, keys: np.ndarray, resamples: int = 2000, seed: int = 11) -> np.ndarray:
+    """The mean of v on each resample of whole clusters."""
     uniq, inv = np.unique(keys, return_inverse=True)
-    if len(uniq) < 2:
-        return -np.inf, np.inf
     s, n = np.bincount(inv, weights=v), np.bincount(inv)
     pick = np.random.default_rng(seed).integers(0, len(uniq), size=(resamples, len(uniq)))
-    means = s[pick].sum(1) / n[pick].sum(1)
-    return float(np.quantile(means, 0.025)), float(np.quantile(means, 0.975))
+    return s[pick].sum(1) / n[pick].sum(1)
+
+
+def cluster_interval(v: np.ndarray, keys: np.ndarray, resamples: int = 2000, seed: int = 11, level: float = 0.95) -> tuple[float, float]:
+    if len(np.unique(keys)) < 2:
+        return -np.inf, np.inf
+    means = cluster_means(v, keys, resamples, seed)
+    return float(np.quantile(means, (1 - level) / 2)), float(np.quantile(means, (1 + level) / 2))
 
 
 def compare(model: np.ndarray, naive: np.ndarray, y: np.ndarray, market: np.ndarray, day: np.ndarray) -> dict:
@@ -347,6 +357,66 @@ def extras(data: dict, out: Path, per_market: int | None) -> dict:
     return res
 
 
+def leads(data: dict, out: Path, per_market: int | None, resamples: int = 10000) -> dict:
+    """PREREG-leads.md: two tests of ctx2048 against the walk, clustered by event, Holm across the two."""
+    tag = f"n{per_market or 0}"
+    cs = json.load(open(out / f"cases-{tag}.json"))
+    rw, q = np.load(out / f"rw-{tag}.npy"), np.load(out / f"ctx2048-{tag}.npy")
+    meta = {m["id"]: m for m in data["markets"]}
+    market = np.array([c["market"] for c in cs])
+    event = np.array([meta[i].get("event") or i for i in market])  # no event id: its own cluster
+    day = np.array([c["t"] for c in cs]) // 86400
+    grids = {m["id"]: grid(m) for m in data["markets"] if len(m["history"]) >= MIN_BARS}
+    last = np.array([grids[c["market"]][1][c["k"]] for c in cs])
+
+    def part(h: int, centred: bool) -> tuple:
+        y = np.array([np.nan if c["y"][str(h)] is None else c["y"][str(h)] for c in cs], dtype=float)
+        ok = ~np.isnan(y)
+        m = q[:, :, h - 1]
+        if centred:  # the model's width, the walk's median (the audit's exploratory hybrid)
+            lm = cm.logit(m)
+            m = cm.sigmoid(lm - lm[:, 1:2] + cm.logit(last)[:, None])
+        return m[ok], rw[ok, :, h - 1], y[ok], market[ok], event[ok], day[ok]
+
+    def logit_loss(f: np.ndarray, y: np.ndarray) -> np.ndarray:
+        f = cm.logit(np.sort(np.clip(f, 0.0, 1.0), axis=1))
+        return np.mean([cm.pinball_loss(cm.logit(y), f[:, j], tau) for j, tau in enumerate((0.1, 0.5, 0.9))], axis=0)
+
+    tests = {
+        "A: TimesFM at 5 minutes": [part(1, False)],
+        "B: TimesFM width around the last price, 30 and 120 minutes": [part(h, True) for h in HORIZONS],
+    }
+    res: dict = {}
+    for name, parts in tests.items():
+        m, b, y, mk, ev, dy = (np.concatenate([p[j] for p in parts]) for j in range(6))
+        base = float(band_loss(b, y).mean())
+        d = band_loss(m, y) - band_loss(b, y)
+        means = cluster_means(d, ev, resamples)
+        dl, base_l = logit_loss(m, y) - logit_loss(b, y), float(logit_loss(b, y).mean())
+        pct = lambda lohi, k=base: [100 * x / k for x in lohi]  # noqa: E731
+        res[name] = {
+            "n": int(len(y)), "markets": int(len(set(mk))), "events": int(len(set(ev))), "days": int(len(set(dy))),
+            "loss": float(band_loss(m, y).mean()), "naive_loss": base, "diff_pct": 100 * float(d.mean()) / base,
+            "p_two_sided": float(max(1 / resamples, min(1.0, 2 * min(np.mean(means >= 0), np.mean(means <= 0))))),
+            "event_95_pct": pct(cluster_interval(d, ev, resamples)), "event_975_pct": pct(cluster_interval(d, ev, resamples, level=0.975)),
+            "market_95_pct": pct(cluster_interval(d, mk, resamples)), "day_95_pct": pct(cluster_interval(d, dy, resamples, seed=12)),
+            "logit_diff_pct": 100 * float(dl.mean()) / base_l, "logit_event_95_pct": pct(cluster_interval(dl, ev, resamples), base_l),
+        }  # fmt: skip
+    # Holm: the smaller p-value at 2.5% (a 97.5% interval); the other at 5%, and only if the first passes
+    first_passed = True
+    for i, name in enumerate(sorted(res, key=lambda k: res[k]["p_two_sided"])):
+        r = res[name]
+        r["holm_level"] = 0.975 if i == 0 else 0.95
+        r["holm_pct"] = r["event_975_pct"] if i == 0 else r["event_95_pct"]
+        enough = r["n"] >= 200 and r["events"] >= 8 and r["days"] >= 5
+        r["passes"] = first_passed = bool(first_passed and enough and r["holm_pct"][1] < 0)
+    return res
+
+
+def _iso(t: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
 def _ts(s: str | None) -> float:
     import datetime as dt
 
@@ -391,3 +461,13 @@ if __name__ == "__main__":
                 print(_row(k, r[k]))
             print("width scale fitted:", r[list(r)[2]]["width_scale"])
         json.dump(res, open(Path(sys.argv[3]) / f"extras-n{per or 0}.json", "w"), indent=1)
+    elif cmd == "leads":
+        res = leads(json.load(open(sys.argv[2])), Path(sys.argv[3]), per)
+        iv = lambda x: f"[{x[0]:+.1f}%, {x[1]:+.1f}%]"  # noqa: E731
+        print("| | n (markets, events, days) | pinball loss vs random walk | Holm interval, by event | 95% by event | 95% by market | 95% by day | log-odds space (95% by event) | passes |\n|---|---|---|---|---|---|---|---|---|")
+        for name, r in res.items():
+            print(
+                f"| {name} | {r['n']:,} ({r['markets']}, {r['events']}, {r['days']}) | {r['diff_pct']:+.1f}% | {iv(r['holm_pct'])} at {100 * r['holm_level']:.1f}% | "
+                f"{iv(r['event_95_pct'])} | {iv(r['market_95_pct'])} | {iv(r['day_95_pct'])} | {r['logit_diff_pct']:+.1f}% {iv(r['logit_event_95_pct'])} | {'yes' if r['passes'] else 'no'} |"
+            )
+        json.dump(res, open(Path(sys.argv[3]) / f"leads-n{per or 0}.json", "w"), indent=1)

@@ -124,6 +124,8 @@ export const config = {
     url: str('MIDAS_MODAL_URL'),
     token: str('MIDAS_MODAL_TOKEN'),
     timeoutMs: num('MIDAS_MODAL_TIMEOUT_MS', 30_000),
+    // candidate band = the model's width around the last price (modal/eval/PREREG-leads.md); the gate default is unchanged
+    bandHybrid: bool('MIDAS_BAND_HYBRID', false),
   },
 
   polymarket: {
