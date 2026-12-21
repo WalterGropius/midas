@@ -1,11 +1,11 @@
 // Self-evolution on two slow timescales, both run as ratchets:
 //
 //   evolveAgents — GEPA-style: pick a parent from the Pareto front of
-//     per-case reaction losses, let Gemini Pro rewrite its STYLE from its worst
-//     and best cases (reflective mutation), replay parent and child on held-out
-//     cases with point-in-time memory, keep the child only if a paired
-//     bootstrap says it is better. The held-out split is time-based and never
-//     shown to the mutator.
+//     per-market log scores against the market's own price, let Gemini Pro
+//     rewrite its STYLE from its worst and best markets (reflective mutation),
+//     replay parent and child on held-out markets with point-in-time memory,
+//     keep the child only if a paired bootstrap over markets says it is
+//     better. The held-out split is time-based and never shown to the mutator.
 //
 //   coachReflexes — the skateboarder loop: System 1 reacts in milliseconds;
 //     System 2 (Pro) studies its misfires and rewrites the reflex's question.
@@ -15,9 +15,9 @@
 import {
   applyPlatt,
   brier,
-  chooseRetirements,
+  chooseReplacements,
   clampProb,
-  deltaFromShift,
+  logScoreGain,
   mulberry32,
   ratchetAccept,
   reflexProb,
@@ -44,38 +44,76 @@ import {
 } from '../llm/prompts';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
-import { operatorNotes } from '../intel/common';
 import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
 import { rowToDef } from '../s1/reflexes';
 import { limiter } from '../util/async';
 import { msFromTs } from '../util/time';
 import { UsageSum, type Handler } from '../ledger/types';
+import { agentFitness, groundTruth, pricesAtForecast } from './score';
 
 const log = logger('evolve');
 
 interface Case {
   signal: Signal;
-  realized: number;
+  /** the market's price when the forecast was made */
+  benchmark: number;
+  /** resolution, or the realized price two hours after the news */
+  y: number;
 }
 
-function reactionCases(ctx: EngineCtx, n = 60): Case[] {
-  return [...ctx.conn.db.signal.iter()]
-    .filter(s => s.layer === 'swarm' && s.status === 'scored' && s.realizedLong !== undefined)
-    .sort((a, b) => Number(a.createdAt.microsSinceUnixEpoch - b.createdAt.microsSinceUnixEpoch))
-    .slice(-n)
-    .map(s => ({ signal: s, realized: s.realizedLong! }));
-}
+/** Markets a trial learns from and is judged on; both sides together. */
+const MAX_CASES = 90;
+const MAX_HELD_OUT = 30;
+/** the reflex coach's ratchet: 95% confidence on at least 20 held-out cases */
+const MIN_HELD_OUT = 20;
+/** nats per market: what knowing 55% is worth when the market says 50% */
+const MIN_GAIN = 0.005;
 
-function lossFor(ctx: EngineCtx, agentId: bigint, c: Case): number | undefined {
-  for (const f of ctx.conn.db.agentForecast.signalId.filter(c.signal.id)) {
-    if (f.agentId === agentId) return Math.abs(f.expectedDelta - c.realized);
+/** One case per market — its latest scorable signal — oldest first. */
+export function skillCases(ctx: EngineCtx, n = MAX_CASES): Case[] {
+  const prices = pricesAtForecast(ctx);
+  const byMarket = new Map<string, Case>();
+  for (const s of ctx.conn.db.signal.iter()) {
+    if (s.layer !== 'swarm') continue;
+    const benchmark = prices.get(s.ref);
+    const y = benchmark === undefined ? undefined : groundTruth(ctx, s);
+    if (benchmark === undefined || y === undefined) continue;
+    const seen = byMarket.get(s.conditionId);
+    if (!seen || seen.signal.createdAt.microsSinceUnixEpoch < s.createdAt.microsSinceUnixEpoch) byMarket.set(s.conditionId, { signal: s, benchmark, y });
   }
+  return [...byMarket.values()].sort((a, b) => Number(a.signal.createdAt.microsSinceUnixEpoch - b.signal.createdAt.microsSinceUnixEpoch)).slice(-n);
+}
+
+/**
+ * Older markets to learn from, newer ones to be judged on. Markets of one
+ * event settle together, so an event the mutator has seen is not held out.
+ */
+export function splitCases(ctx: EngineCtx, cases: Case[]): { train: Case[]; heldOut: Case[] } {
+  const event = (c: Case) => ctx.hub.market(c.signal.conditionId)?.eventId || c.signal.conditionId;
+  const cut = Math.floor(cases.length * 0.66);
+  const train = cases.slice(0, cut);
+  const seen = new Set(train.map(event));
+  return { train, heldOut: cases.slice(cut).filter(c => !seen.has(event(c))).slice(-MAX_HELD_OUT) };
+}
+
+function forecastOf(ctx: EngineCtx, agentId: bigint, c: Case) {
+  for (const f of ctx.conn.db.agentForecast.signalId.filter(c.signal.id)) if (f.agentId === agentId) return f;
   return undefined;
 }
 
-/** Re-run one forecaster on a past case, with memory as it was at the time. */
-async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum): Promise<number | undefined> {
+/** Loss of one agent on one market: how far it fell short of the market's price, in nats. */
+function lossFor(ctx: EngineCtx, agentId: bigint, c: Case): number | undefined {
+  const f = forecastOf(ctx, agentId, c);
+  return f && -logScoreGain(f.probYes, c.benchmark, c.y);
+}
+
+/**
+ * What a forecaster would have been shown when the news broke. Memory is read
+ * as of then and the time left is counted from then. Operator notes carry no
+ * date, so a replay leaves them out rather than show today's.
+ */
+export function replayPrefix(ctx: EngineCtx, c: Case): string | undefined {
   const news = ctx.conn.db.newsItem.id.find(c.signal.newsId);
   const market = ctx.hub.market(c.signal.conditionId);
   if (!news || !market) return undefined;
@@ -89,40 +127,51 @@ async function replay(ctx: EngineCtx, persona: string, instructions: string, c: 
     asOfMs: newsMs,
     excludeKeys: [eventKey],
   });
+  const days = (Date.parse(market.endDate) - newsMs) / 86_400_000;
+  const left = !Number.isFinite(days) ? 'unknown' : days < 0 ? 'past end date' : days < 2 ? `${(days * 24).toFixed(1)} hours` : `${days.toFixed(1)} days`;
+  // marketBlock counts from the clock on the wall, so it is given no date to count to
+  return sharedPrefix({ ...market, endDate: '' }, news, mem, '').replace('ENDS: unknown (time left: unknown)', () => `ENDS: ${market.endDate || 'unknown'} (time left: ${left})`);
+}
+
+/** Re-run one forecaster on a past case, with memory as it was at the time. */
+async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum): Promise<number | undefined> {
+  const prefix = replayPrefix(ctx, c);
+  if (prefix === undefined) return undefined;
   const r = await generateJson<ForecastOut>({
     route: 'evolve-replay',
     tier: 'flash',
     system: FORECASTER_SYSTEM,
-    prefix: sharedPrefix(market, news, mem, operatorNotes(ctx, market.conditionId)),
+    prefix,
     suffix: agentSuffix({ persona, instructions }),
     schema: FORECAST_SCHEMA,
     thinking: 'low',
   });
   usage.add(r);
-  return Math.abs(deltaFromShift(c.signal.probMarket, r.data.shift) - c.realized);
+  if (!Number.isFinite(r.data.probYes)) return undefined;
+  // the same clamp a live forecast gets before it is stored
+  return -logScoreGain(clampProb(r.data.probYes, 0.03), c.benchmark, c.y);
 }
 
 function describeCase(ctx: EngineCtx, c: Case, agentId: bigint): string {
   const news = ctx.conn.db.newsItem.id.find(c.signal.newsId);
   const market = ctx.hub.market(c.signal.conditionId);
-  const f = [...ctx.conn.db.agentForecast.signalId.filter(c.signal.id)].find(x => x.agentId === agentId);
-  return `- NEWS: ${news?.title ?? '?'}\n  MARKET: ${market?.question ?? '?'}\n  YOU PREDICTED: ${f ? (100 * f.expectedDelta).toFixed(1) : '?'} pts; ACTUAL: ${(100 * c.realized).toFixed(1)} pts\n  YOUR REASONING: ${f?.rationale ?? ''}`;
+  const f = forecastOf(ctx, agentId, c);
+  const outcome = c.y === 0 || c.y === 1 ? `RESOLVED ${c.y ? 'YES' : 'NO'}` : `PRICE TWO HOURS AFTER THE NEWS: ${(100 * c.y).toFixed(0)}%`;
+  return `- NEWS: ${news?.title ?? '?'}\n  MARKET: ${market?.question ?? '?'}\n  YOU SAID: ${f ? (100 * f.probYes).toFixed(0) : '?'}% YES; THE MARKET SAID: ${(100 * c.benchmark).toFixed(0)}%; ${outcome}\n  YOUR REASONING: ${f?.rationale ?? ''}`;
 }
+
+const meanOf = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / Math.max(1, xs.length);
 
 export const evolveAgents: Handler = async ctx => {
   if (!geminiAvailable()) return { result: { skipped: 'no model' } };
-  const cases = reactionCases(ctx);
-  if (cases.length < 30) return { result: { skipped: `need ≥30 scored cases, have ${cases.length}` } };
-  const split = Math.floor(cases.length * 0.66);
-  const train = cases.slice(0, split);
-  const heldOut = cases.slice(split).slice(-20);
+  const { train, heldOut } = splitCases(ctx, skillCases(ctx));
+  if (heldOut.length < MIN_HELD_OUT) return { result: { skipped: `need ≥${MIN_HELD_OUT} held-out markets, have ${heldOut.length}` } };
   const agents = [...ctx.conn.db.agent.status.filter('active')].filter(a => a.tier === 'flash');
   const rng = mulberry32(Date.now() & 0xffffffff);
 
-  const cands: Candidate[] = agents.map(a => ({
-    id: a.id.toString(),
-    caseLosses: train.map(c => lossFor(ctx, a.id, c) ?? Number.NaN).map(x => (Number.isFinite(x) ? x : 1)),
-  }));
+  // a market an agent said nothing about is one it cannot win; one nobody spoke on is no case
+  const table = train.map(c => agents.map(a => lossFor(ctx, a.id, c))).filter(row => row.some(x => x !== undefined));
+  const cands: Candidate[] = agents.map((a, i) => ({ id: a.id.toString(), caseLosses: table.map(row => row[i] ?? Infinity) }));
   const parentId = sampleParent(rng, cands);
   const parent = agents.find(a => a.id.toString() === parentId);
   if (!parent) return { result: { skipped: 'no parent on the Pareto front' } };
@@ -131,20 +180,20 @@ export const evolveAgents: Handler = async ctx => {
     .map(c => ({ c, loss: lossFor(ctx, parent.id, c) }))
     .filter((x): x is { c: Case; loss: number } => x.loss !== undefined)
     .sort((a, b) => b.loss - a.loss);
-  if (scored.length < 8) return { result: { skipped: 'parent has too few scored cases' } };
+  if (scored.length < 8) return { result: { skipped: 'parent has too few scored markets' } };
   const usage = new UsageSum();
   const mut = await generateJson<MutateOut>({
     route: 'mutate',
     tier: 'pro',
     system: MUTATE_SYSTEM,
-    prefix: `CURRENT STYLE — ${parent.persona}:\n${parent.instructions}\n\nTRACK RECORD: reaction MAE ${(100 * parent.reactionMae).toFixed(2)} pts, direction hit ${(100 * parent.directionHit).toFixed(0)}%, Brier ${parent.brier.toFixed(3)}, n=${parent.nScored}.`,
+    prefix: `CURRENT STYLE — ${parent.persona}:\n${parent.instructions}\n\nTRACK RECORD: log score ${(-meanOf(scored.map(x => x.loss))).toFixed(4)} nats per market better than the market's own price (negative = worse), over ${scored.length} markets.`,
     suffix: `WORST CASES:\n${scored.slice(0, 5).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}\n\nBEST CASES:\n${scored.slice(-3).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}`,
     schema: MUTATE_SCHEMA,
     thinking: 'medium',
   });
   usage.add(mut);
 
-  // paired replay on held-out cases (both genomes see identical inputs)
+  // paired replay on held-out markets (both genomes see identical inputs)
   const gate = limiter(4);
   const pairs = await Promise.all(
     heldOut.map(c =>
@@ -166,10 +215,10 @@ export const evolveAgents: Handler = async ctx => {
     ok.map(x => x.pl),
     ok.map(x => x.cl),
     rng,
-    { minImprovement: 0.002, confidence: 0.95, minN: 16 }
+    { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT }
   );
-  const baseline = ok.reduce((s, x) => s + x.pl, 0) / Math.max(1, ok.length);
-  const candidate = ok.reduce((s, x) => s + x.cl, 0) / Math.max(1, ok.length);
+  const baseline = meanOf(ok.map(x => x.pl));
+  const candidate = meanOf(ok.map(x => x.cl));
 
   let childId = 0n;
   if (verdict.keep) {
@@ -191,18 +240,18 @@ export const evolveAgents: Handler = async ctx => {
           nScored: 0,
           brier: parent.brier,
           logLoss: parent.logLoss,
-          reactionMae: candidate,
+          reactionMae: parent.reactionMae,
           directionHit: parent.directionHit,
           lineageNote: mut.data.rationale.slice(0, 1500),
         },
       ],
     });
     childId = [...ctx.conn.db.agent.iter()].filter(a => a.parentId === parent.id).sort((a, b) => Number(b.id - a.id))[0]?.id ?? 0n;
-    // make room: retire the weakest, never the last of a niche
     const active = [...ctx.conn.db.agent.status.filter('active')].filter(a => a.tier === 'flash');
-    const retire = chooseRetirements(
-      active.map(a => ({ id: a.id.toString(), niche: a.niche, score: a.reactionMae, nScored: a.nScored })),
-      config.intel.maxActiveAgents
+    const retire = chooseReplacements(
+      active.map(a => ({ id: a.id.toString(), niche: a.niche })),
+      agentFitness(ctx, active),
+      { parentId: parent.id.toString(), childId: childId.toString(), maxActive: config.intel.maxActiveAgents }
     );
     for (const id of retire) {
       const a = ctx.conn.db.agent.id.find(BigInt(id));
@@ -220,10 +269,10 @@ export const evolveAgents: Handler = async ctx => {
       nEval: ok.length,
       decision: verdict.keep ? 'kept' : 'reverted',
       mutation: `${mut.data.persona}: ${mut.data.instructions}\n\nwhy: ${mut.data.rationale}\n\nverdict: ${verdict.reason} (p=${verdict.pBetter.toFixed(2)})`,
-      metric: 'reaction MAE',
+      metric: 'log loss vs market',
     },
   });
-  if (verdict.keep) await ctx.alerts.send('evolution', `Evolution kept a new forecaster from ${parent.name}: MAE ${(100 * baseline).toFixed(2)} → ${(100 * candidate).toFixed(2)} pts`);
+  if (verdict.keep) await ctx.alerts.send('evolution', `Evolution kept a new forecaster from ${parent.name}: log score vs the market ${(-baseline).toFixed(4)} → ${(-candidate).toFixed(4)} nats on ${ok.length} held-out markets`);
   log.info('evolution trial', { parent: parent.name, keep: verdict.keep, baseline: baseline.toFixed(4), candidate: candidate.toFixed(4), n: ok.length });
   return { result: { parent: parent.name, verdict }, usage: usage.get() };
 };

@@ -10,6 +10,7 @@ export * from './forecast-local';
 export * from './text';
 export * from './rng';
 export * from './evolution';
+export * from './fitness';
 export * from './reflex';
 export * from './seed';
 export * from './readiness';
