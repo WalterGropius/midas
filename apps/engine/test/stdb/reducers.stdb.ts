@@ -77,7 +77,10 @@ beforeAll(async () => {
   const pub = spawnSync('spacetime', [...cli, 'publish', 'midas-test', '--module-path', 'spacetimedb', '--server', HTTP, '--yes'], { cwd: REPO, encoding: 'utf8' });
   if (pub.status !== 0) throw new Error(`publish failed:\n${pub.stdout}\n${pub.stderr}`);
   conn = await connect();
-  await conn.reducers.claimOperator({ role: 'engine' });
+  // the identity that published is the admin, and only an admin hands out roles
+  const id = JSON.stringify(`0x${conn.identity!.toHexString()}`);
+  const grant = spawnSync('spacetime', [...cli, 'call', '--server', HTTP, 'midas-test', 'grant_operator', id, '"engine"', '--yes'], { encoding: 'utf8' });
+  if (grant.status !== 0) throw new Error(`grant failed:\n${grant.stderr}`);
 });
 
 afterAll(async () => {

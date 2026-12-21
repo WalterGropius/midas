@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Identity, Timestamp } from 'spacetimedb';
-import { connectStdb, type Conn } from './stdb';
+import { connectStdb, ensureEngineRole, type Conn } from './stdb';
 
 export const RECORD_FORMAT = 'midas-record';
 export const RECORD_VERSION = 1;
@@ -110,8 +110,10 @@ async function main() {
     process.exit(1);
   }
   const file = userPath(arg);
-  const { conn } = await connectStdb();
-  const record = buildRecord(conn);
+  const stdb = await connectStdb();
+  // an identity without a role sees no sessions, and would save a backup without them
+  await ensureEngineRole(stdb);
+  const record = buildRecord(stdb.conn);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // 'wx': an older export may be the only copy of a record, so never overwrite one
   fs.writeFileSync(file, JSON.stringify(record), { mode: 0o600, flag: 'wx' });

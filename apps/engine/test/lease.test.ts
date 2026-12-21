@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RISK, type RiskLimits } from '@midas/core';
 import { DbConnection } from '@midas/stdb-bindings';
@@ -124,18 +125,20 @@ describe('session lease', () => {
 });
 
 // Two engine contexts against one real database. Needs a DISPOSABLE local one,
-// published afresh for each run (the first identity to ask becomes the engine):
+// published afresh for each run, by the login `spacetime` uses here (it is the
+// admin, and grants the engine role below):
 //   spacetime start --in-memory --listen-addr 127.0.0.1:3999
 //   spacetime publish midas --module-path spacetimedb --server http://127.0.0.1:3999 --delete-data=always --yes
 //   MIDAS_TEST_STDB_URI=http://127.0.0.1:3999 npm test -w @midas/engine
 const URI = process.env.MIDAS_TEST_STDB_URI ?? '';
+const DB = process.env.MIDAS_TEST_STDB_DB ?? 'midas';
 const LOCAL = /^(http|ws):\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(URI);
 
 function connect(token?: string): Promise<{ conn: DbConnection; token: string }> {
   return new Promise((resolve, reject) => {
     DbConnection.builder()
       .withUri(URI)
-      .withDatabaseName(process.env.MIDAS_TEST_STDB_DB ?? 'midas')
+      .withDatabaseName(DB)
       .withToken(token)
       .onConnect((conn, _id, tok) => {
         conn.subscriptionBuilder().onApplied(() => resolve({ conn, token: tok })).subscribeToAllTables();
@@ -153,7 +156,8 @@ describe.skipIf(!LOCAL)('session lease on a real database', () => {
 
   beforeAll(async () => {
     const first = await connect();
-    await first.conn.reducers.claimOperator({ role: 'engine' });
+    const id = JSON.stringify(`0x${first.conn.identity!.toHexString()}`);
+    execFileSync('spacetime', ['call', '--server', URI.replace(/^ws/, 'http'), DB, 'grant_operator', id, '"engine"', '--yes'], { stdio: 'pipe' });
     for (const c of [first, await connect(first.token)]) {
       conns.push(c.conn);
       vi.resetModules();

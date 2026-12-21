@@ -2,7 +2,12 @@
 //
 // Reducers are transactional and deterministic: no network, no clocks, no
 // Math.random. Time comes from ctx.timestamp, identity from ctx.sender.
-// Clients (the Next.js UI, engine workers) read everything via subscriptions.
+// Clients (the Next.js UI, engine workers) read everything via subscriptions,
+// limited to the rows access.ts lets them see.
+//
+// Every reducer a client can call starts with one of the require… checks below,
+// before it looks at anything else. apps/engine/test/access.test.ts holds the
+// reducer × role table and fails for a reducer that is not in it.
 import spacetimedb, {
   ActivityInput,
   AgentForecastInput,
@@ -53,14 +58,16 @@ import spacetimedb, {
   recordRows,
 } from './schema';
 import { t, SenderError, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
-import { ScheduleAt, Timestamp, type Infer } from 'spacetimedb';
+import { ScheduleAt, Timestamp, type Identity, type Infer } from 'spacetimedb';
 
 export { default } from './schema';
+export * from './access';
 
 type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
 
 const MICROS_PER_SEC = 1_000_000n;
 const SESSION_STATUSES = ['running', 'paused', 'stopped', 'killed', 'pending_approval', 'archived'];
+const ROLES = ['admin', 'engine', 'member'];
 const TASK_TERMINAL = ['done', 'failed', 'cancelled'];
 const EQUITY_ORDER_FINAL = ['filled', 'cancelled', 'rejected', 'expired'];
 // in the order an order moves through them
@@ -105,16 +112,68 @@ function isEngine(ctx: Ctx): boolean {
   return role === 'engine' || role === 'admin';
 }
 
+// Anyone can connect, so an identity means nothing until an admin gives it a role.
+function requireRole(ctx: Ctx) {
+  if (!operatorRole(ctx)) throw new SenderError('this identity has no role: an admin has to grant one (Settings → Operators)');
+}
+
 function requireSession(ctx: Ctx, sessionId: bigint) {
   const s = ctx.db.session.id.find(sessionId);
   if (!s) throw new SenderError(`session ${sessionId} not found`);
   return s;
 }
 
-function requireOwnerOrEngine(ctx: Ctx, sessionId: bigint) {
+// The role is checked as well, so revoking it also takes away control of the
+// sessions that identity created.
+function requireOwner(ctx: Ctx, sessionId: bigint) {
+  requireRole(ctx);
   const s = requireSession(ctx, sessionId);
-  if (!s.owner.equals(ctx.sender) && !isEngine(ctx)) throw new SenderError('not your session');
+  if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
   return s;
+}
+
+function requireOwnerOrEngine(ctx: Ctx, sessionId: bigint) {
+  return isEngine(ctx) ? requireSession(ctx, sessionId) : requireOwner(ctx, sessionId);
+}
+
+/**
+ * Brings one identity's session_access rows in line with its role and the
+ * sessions it owns. Called wherever either changes, and on connect, which is
+ * what fills the table on a database that was published before it existed.
+ */
+function syncAccess(ctx: Ctx, viewer: Identity) {
+  const role = ctx.db.operator.identity.find(viewer)?.role;
+  const want = new Set<bigint>(role ? [0n] : []);
+  const all = role === 'admin' || role === 'engine';
+  for (const s of all ? ctx.db.session.iter() : ctx.db.session.owner.filter(viewer)) want.add(s.id);
+  for (const a of [...ctx.db.sessionAccess.viewer.filter(viewer)]) {
+    if (!want.delete(a.sessionId)) ctx.db.sessionAccess.id.delete(a.id);
+  }
+  for (const sessionId of want) ctx.db.sessionAccess.insert({ id: 0n, viewer, sessionId });
+}
+
+/** After sessions were added: their owners, and everyone who sees all sessions. */
+function syncAccessForNewSessions(ctx: Ctx, owners: Identity[]) {
+  const viewers = new Map(owners.map(o => [o.toHexString(), o]));
+  for (const o of ctx.db.operator.iter()) if (o.role !== 'member') viewers.set(o.identity.toHexString(), o.identity);
+  for (const v of viewers.values()) syncAccess(ctx, v);
+}
+
+function requireAnotherAdmin(ctx: Ctx, than: Identity) {
+  if (ctx.db.operator.identity.find(than)?.role !== 'admin') return;
+  const others = [...ctx.db.operator.iter()].some(o => o.role === 'admin' && !o.identity.equals(than));
+  if (!others) throw new SenderError('that is the last admin: make another identity admin first');
+}
+
+function shortId(identity: Identity): string {
+  return `${identity.toHexString().slice(0, 12)}…`;
+}
+
+function setRole(ctx: Ctx, identity: Identity, role: string) {
+  const existing = ctx.db.operator.identity.find(identity);
+  if (existing) ctx.db.operator.identity.update({ ...existing, role });
+  else ctx.db.operator.insert({ identity, role, createdAt: ctx.timestamp });
+  syncAccess(ctx, identity);
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -332,9 +391,21 @@ export const init = spacetimedb.init(ctx => {
     job: 'prune',
   });
   ctx.db.globalFlag.insert({ key: 'halt_all', value: 'false', updatedAt: ctx.timestamp });
+  // Here the sender is the identity that published the module: it is the first
+  // admin, and every other role is granted by an admin.
+  setRole(ctx, ctx.sender, 'admin');
 });
 
-export const onConnect = spacetimedb.clientConnected(_ctx => {});
+export const onConnect = spacetimedb.clientConnected(ctx => {
+  const invite = ctx.db.operatorInvite.identity.find(ctx.sender);
+  if (invite && ROLES.includes(invite.role)) {
+    ctx.db.operatorInvite.identity.delete(ctx.sender);
+    setRole(ctx, ctx.sender, invite.role);
+    logActivity(ctx, 0n, 'warn', 'operator', `${invite.role}: ${shortId(ctx.sender)} by invitation of the database owner`);
+    return;
+  }
+  syncAccess(ctx, ctx.sender);
+});
 
 export const onDisconnect = spacetimedb.clientDisconnected(_ctx => {});
 
@@ -407,54 +478,38 @@ export const housekeeping = spacetimedb.reducer(
 
 // ─────────────────────────────── operators ───────────────────────────────
 
-// First caller per role wins (trust-on-first-use). Claim 'admin' from the UI
-// right after publishing; the engine claims 'engine' on first boot. Later
-// claims become requests an admin must approve.
-export const claimOperator = spacetimedb.reducer({ role: t.string() }, (ctx, { role }) => {
-  if (role !== 'admin' && role !== 'engine') throw new SenderError('role must be admin|engine');
-  const existing = ctx.db.operator.identity.find(ctx.sender);
-  if (existing) {
-    if (existing.role === role || existing.role === 'admin') return;
-  }
-  const roleTaken = [...ctx.db.operator.iter()].some(o => o.role === role);
-  if (!roleTaken && !existing) {
-    ctx.db.operator.insert({ identity: ctx.sender, role, createdAt: ctx.timestamp });
-    logActivity(ctx, 0n, 'info', 'operator', `${role} claimed by ${ctx.sender.toHexString().slice(0, 12)}…`);
-    return;
-  }
-  for (const r of ctx.db.operatorRequest.iter()) {
-    if (r.identity.equals(ctx.sender) && r.role === role && r.status === 'pending') return;
-  }
-  ctx.db.operatorRequest.insert({
-    id: 0n,
-    identity: ctx.sender,
-    role,
-    status: 'pending',
-    createdAt: ctx.timestamp,
-  });
-});
-
-export const resolveOperatorRequest = spacetimedb.reducer(
-  { requestId: t.u64(), approve: t.bool() },
-  (ctx, { requestId, approve }) => {
+// The publisher is the first admin (see init). Nobody can claim or ask for a
+// role here: a request would let any stranger write to the database.
+export const grantOperator = spacetimedb.reducer(
+  { identity: t.identity(), role: t.string() },
+  (ctx, { identity, role }) => {
     requireAdmin(ctx);
-    const req = ctx.db.operatorRequest.id.find(requestId);
-    if (!req || req.status !== 'pending') throw new SenderError('no such pending request');
-    ctx.db.operatorRequest.id.update({ ...req, status: approve ? 'approved' : 'rejected' });
-    if (!approve) return;
-    const existing = ctx.db.operator.identity.find(req.identity);
-    if (existing) ctx.db.operator.identity.update({ ...existing, role: req.role });
-    else ctx.db.operator.insert({ identity: req.identity, role: req.role, createdAt: ctx.timestamp });
+    if (!ROLES.includes(role)) throw new SenderError(`role must be ${ROLES.join('|')}`);
+    if (role !== 'admin') requireAnotherAdmin(ctx, identity);
+    setRole(ctx, identity, role);
+    logActivity(ctx, 0n, 'warn', 'operator', `${role}: ${shortId(identity)} by ${shortId(ctx.sender)}`);
   }
 );
 
+export const revokeOperator = spacetimedb.reducer({ identity: t.identity() }, (ctx, { identity }) => {
+  requireAdmin(ctx);
+  if (!ctx.db.operator.identity.find(identity)) throw new SenderError('that identity has no role');
+  requireAnotherAdmin(ctx, identity);
+  ctx.db.operator.identity.delete(identity);
+  syncAccess(ctx, identity);
+  logActivity(ctx, 0n, 'warn', 'operator', `revoked: ${shortId(identity)} by ${shortId(ctx.sender)}`);
+});
+
 // 'halt_all' = 'true' stops every order everywhere (engine and UI kill switch).
+// Releasing it takes a human. The engine is let through because its control API
+// releases for a caller with the admin token (connectors/control.ts); it never
+// does so by itself.
 export const setFlag = spacetimedb.reducer({ key: t.string(), value: t.string() }, (ctx, { key, value }) => {
   requireEngine(ctx);
   const row = ctx.db.globalFlag.key.find(key);
   if (row) ctx.db.globalFlag.key.update({ ...row, value, updatedAt: ctx.timestamp });
   else ctx.db.globalFlag.insert({ key, value, updatedAt: ctx.timestamp });
-  logActivity(ctx, 0n, 'warn', 'flag', `${key} = ${value}`);
+  logActivity(ctx, 0n, 'warn', 'flag', `${key} = ${value} by ${operatorRole(ctx)} ${shortId(ctx.sender)}`);
 });
 
 // ──────────────────────────────── sessions ────────────────────────────────
@@ -473,6 +528,7 @@ export const createSession = spacetimedb.reducer(
     files: t.array(SeedFileInput),
   },
   (ctx, args) => {
+    requireRole(ctx);
     const name = args.name.trim().slice(0, 120);
     if (!name) throw new SenderError('name required');
     if (!(args.bankrollUsd > 0) || args.bankrollUsd > 10_000_000) throw new SenderError('bankroll out of range');
@@ -502,6 +558,7 @@ export const createSession = spacetimedb.reducer(
       updatedAt: ctx.timestamp,
       strategyCaps: sanitizeCaps(args.strategyCaps ?? []),
     });
+    syncAccessForNewSessions(ctx, [ctx.sender]);
     for (const m of args.markets) addSessionMarketRow(ctx, row.id, m);
     for (const f of args.files) upsertSeedFileRow(ctx, row.id, f.path, f.kind, f.content, 'user');
     logActivity(ctx, row.id, 'info', 'session', `session "${name}" created (${mode}, $${args.bankrollUsd})`);
@@ -519,8 +576,7 @@ export const updateSessionConfig = spacetimedb.reducer(
     thesis: t.string(),
   },
   (ctx, args) => {
-    const s = requireSession(ctx, args.sessionId);
-    if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+    const s = requireOwner(ctx, args.sessionId);
     if (!(args.bankrollUsd > 0)) throw new SenderError('bankroll must be positive');
     // Changing the bankroll is a deposit/withdrawal against cash.
     const delta = args.bankrollUsd - s.bankrollUsd;
@@ -562,8 +618,7 @@ export const setSessionStatus = spacetimedb.reducer(
 export const setSessionMode = spacetimedb.reducer(
   { sessionId: t.u64(), mode: t.string() },
   (ctx, { sessionId, mode }) => {
-    const s = requireSession(ctx, sessionId);
-    if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+    const s = requireOwner(ctx, sessionId);
     if (mode !== 'paper' && mode !== 'live') throw new SenderError('mode must be paper|live');
     const open = [...ctx.db.position.sessionId.filter(sessionId)].some(p => !p.closed);
     if (open) throw new SenderError('close positions before switching mode');
@@ -642,6 +697,7 @@ export const addSessionMarket = spacetimedb.reducer(
 );
 
 export const removeSessionMarket = spacetimedb.reducer({ id: t.u64() }, (ctx, { id }) => {
+  requireRole(ctx);
   const row = ctx.db.sessionMarket.id.find(id);
   if (!row) return;
   requireOwnerOrEngine(ctx, row.sessionId);
@@ -660,10 +716,10 @@ export const upsertSeedFile = spacetimedb.reducer(
 );
 
 export const deleteSeedFile = spacetimedb.reducer({ id: t.u64() }, (ctx, { id }) => {
+  requireRole(ctx);
   const f = ctx.db.seedFile.id.find(id);
   if (!f) return;
-  const s = requireSession(ctx, f.sessionId);
-  if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+  requireOwner(ctx, f.sessionId);
   ctx.db.seedFile.id.delete(id);
 });
 
@@ -1287,6 +1343,7 @@ export const heartbeat = spacetimedb.reducer(
       status: args.status,
       inflight: args.inflight,
       info: args.info.slice(0, 2000),
+      sessionId: 0n,
     };
     if (ctx.db.engineHeartbeat.workerId.find(args.workerId)) ctx.db.engineHeartbeat.workerId.update(row);
     else ctx.db.engineHeartbeat.insert(row);
@@ -1431,7 +1488,7 @@ export const upsertEquityOrders = spacetimedb.reducer({ orders: t.array(EquityOr
     const closedAt = EQUITY_ORDER_FINAL.includes(o.status) ? ctx.timestamp : undefined;
     const old = ctx.db.equityOrder.ref.find(o.ref);
     if (!old) {
-      ctx.db.equityOrder.insert({ ...o, submittedAt: ctx.timestamp, closedAt, updatedAt: ctx.timestamp });
+      ctx.db.equityOrder.insert({ ...o, submittedAt: ctx.timestamp, closedAt, updatedAt: ctx.timestamp, sessionId: 0n });
       continue;
     }
     if (EQUITY_ORDER_FINAL.includes(old.status)) continue;
@@ -1698,6 +1755,7 @@ export const restoreRecord = spacetimedb.reducer(
     });
     const created = <R extends { createdAt: Timestamp }>(a: R, b: R) => sameTime(a.createdAt, b.createdAt);
     restoreIds('session', db.session, sessions, created);
+    syncAccessForNewSessions(ctx, sessions.map(s => s.owner));
     restoreIds('seed_file', db.seedFile, r.seedFile, (a, b) => a.sessionId === b.sessionId && a.path === b.path);
     restoreIds('session_market', db.sessionMarket, r.sessionMarket, (a, b) => sameTime(a.addedAt, b.addedAt));
     restoreIds('news_item', db.newsItem, r.newsItem, (a, b) => a.hash === b.hash);

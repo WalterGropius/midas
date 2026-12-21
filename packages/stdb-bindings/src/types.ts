@@ -272,6 +272,7 @@ export const EngineHeartbeat = __t.object("EngineHeartbeat", {
   status: __t.string(),
   inflight: __t.u32(),
   info: __t.string(),
+  sessionId: __t.u64(),
 });
 export type EngineHeartbeat = __Infer<typeof EngineHeartbeat>;
 
@@ -315,6 +316,7 @@ export const EquityOrder = __t.object("EquityOrder", {
   mode: __t.string(),
   feeUsd: __t.f64(),
   updatedAt: __t.timestamp(),
+  sessionId: __t.u64(),
 });
 export type EquityOrder = __Infer<typeof EquityOrder>;
 
@@ -677,14 +679,14 @@ export const Operator = __t.object("Operator", {
 });
 export type Operator = __Infer<typeof Operator>;
 
-export const OperatorRequest = __t.object("OperatorRequest", {
-  id: __t.u64(),
+export const OperatorInvite = __t.object("OperatorInvite", {
   identity: __t.identity(),
   role: __t.string(),
-  status: __t.string(),
-  createdAt: __t.timestamp(),
 });
-export type OperatorRequest = __Infer<typeof OperatorRequest>;
+export type OperatorInvite = __Infer<typeof OperatorInvite>;
+
+export const OperatorList = __t.object("OperatorList", {});
+export type OperatorList = __Infer<typeof OperatorList>;
 
 export const Opportunity = __t.object("Opportunity", {
   key: __t.string(),
@@ -965,6 +967,13 @@ export const Session = __t.object("Session", {
   },
 });
 export type Session = __Infer<typeof Session>;
+
+export const SessionAccess = __t.object("SessionAccess", {
+  id: __t.u64(),
+  viewer: __t.identity(),
+  sessionId: __t.u64(),
+});
+export type SessionAccess = __Infer<typeof SessionAccess>;
 
 export const SessionLease = __t.object("SessionLease", {
   sessionId: __t.u64(),

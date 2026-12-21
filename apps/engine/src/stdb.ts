@@ -6,7 +6,6 @@ import { DbConnection } from '@midas/stdb-bindings';
 import type { Identity } from 'spacetimedb';
 import { config } from './config';
 import { logger } from './log';
-import { sleep } from './util/async';
 
 const log = logger('stdb');
 
@@ -54,6 +53,9 @@ export async function connectStdb(): Promise<Stdb> {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (!conn.db.operator.identity.find(identity)) {
+              log.warn('this identity has no role: sessions, orders and positions are hidden from it, not absent');
+            }
             resolve({ conn, identity });
           })
           .onError(ctx => {
@@ -77,20 +79,24 @@ export async function connectStdb(): Promise<Stdb> {
   });
 }
 
-/** Claim the 'engine' role (first engine wins; later ones queue for admin approval). */
-export async function ensureEngineRole(stdb: Stdb): Promise<void> {
-  const { conn, identity } = stdb;
-  const me = () => conn.db.operator.identity.find(identity);
-  if (me()?.role === 'engine' || me()?.role === 'admin') return;
-  await conn.reducers.claimOperator({ role: 'engine' });
-  for (let i = 0; i < 20 && !me(); i++) await sleep(100);
-  const role = me()?.role;
-  if (role !== 'engine' && role !== 'admin') {
-    throw new Error(
-      `this engine identity (${identity.toHexString()}) is not an operator; an admin must approve its request in the UI (Settings → Operators)`
-    );
+/**
+ * Refuses to go on unless this identity may act as the engine. Roles are granted
+ * by an admin, never claimed. Without one the owners' tables read as empty, so
+ * carrying on would look like a database that holds no sessions.
+ */
+export async function ensureEngineRole({ conn, identity }: Stdb): Promise<void> {
+  const role = conn.db.operator.identity.find(identity)?.role;
+  if (role === 'engine' || role === 'admin') {
+    log.info('operator role', { role });
+    return;
   }
-  log.info('operator role', { role });
+  const id = `0x${identity.toHexString()}`;
+  const server = config.stdb.uri.replace(/^ws/, 'http');
+  throw new Error(
+    `this identity (${id}) ${role ? `is only a ${role}` : 'has no role'} in ${config.stdb.database}. ` +
+      `An admin has to grant it 'engine', then start this again: in the UI (Settings → Operators), or with the login that published the module:\n` +
+      `  spacetime call --server ${server} ${config.stdb.database} grant_operator '"${id}"' '"engine"'`
+  );
 }
 
 export function haltAll(conn: Conn): boolean {

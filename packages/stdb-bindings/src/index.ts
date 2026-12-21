@@ -41,7 +41,6 @@ import AddSessionMarketReducer from "./add_session_market_reducer";
 import ApproveLiveReducer from "./approve_live_reducer";
 import BookFillReducer from "./book_fill_reducer";
 import CancelTasksReducer from "./cancel_tasks_reducer";
-import ClaimOperatorReducer from "./claim_operator_reducer";
 import ClaimTasksReducer from "./claim_tasks_reducer";
 import CompleteTaskReducer from "./complete_task_reducer";
 import CreateSessionReducer from "./create_session_reducer";
@@ -49,6 +48,7 @@ import DeleteSeedFileReducer from "./delete_seed_file_reducer";
 import EnqueueTasksReducer from "./enqueue_tasks_reducer";
 import ExtendLeasesReducer from "./extend_leases_reducer";
 import FailTaskReducer from "./fail_task_reducer";
+import GrantOperatorReducer from "./grant_operator_reducer";
 import HeartbeatReducer from "./heartbeat_reducer";
 import InsertEquitySignalsReducer from "./insert_equity_signals_reducer";
 import InsertNewsReducer from "./insert_news_reducer";
@@ -72,8 +72,8 @@ import ReleaseSessionLeaseReducer from "./release_session_lease_reducer";
 import RemoveSessionMarketReducer from "./remove_session_market_reducer";
 import ReplaceOpportunitiesReducer from "./replace_opportunities_reducer";
 import ResolveCalibrationSamplesReducer from "./resolve_calibration_samples_reducer";
-import ResolveOperatorRequestReducer from "./resolve_operator_request_reducer";
 import RestoreRecordReducer from "./restore_record_reducer";
+import RevokeOperatorReducer from "./revoke_operator_reducer";
 import ScoreAgentForecastsReducer from "./score_agent_forecasts_reducer";
 import ScoreEquitySignalsReducer from "./score_equity_signals_reducer";
 import ScorePathBandsReducer from "./score_path_bands_reducer";
@@ -124,7 +124,7 @@ import MemEdgeRow from "./mem_edge_table";
 import MemNodeRow from "./mem_node_table";
 import NewsItemRow from "./news_item_table";
 import OperatorRow from "./operator_table";
-import OperatorRequestRow from "./operator_request_table";
+import OperatorListRow from "./operator_list_table";
 import OpportunityRow from "./opportunity_table";
 import PathBandRow from "./path_band_table";
 import PathForecastRow from "./path_forecast_table";
@@ -133,6 +133,7 @@ import PriceBarRow from "./price_bar_table";
 import ReflexRow from "./reflex_table";
 import SeedFileRow from "./seed_file_table";
 import SessionRow from "./session_table";
+import SessionAccessRow from "./session_access_table";
 import SessionLeaseRow from "./session_lease_table";
 import SessionMarketRow from "./session_market_table";
 import ShadowQuoteRow from "./shadow_quote_table";
@@ -197,6 +198,9 @@ const tablesSchema = __schema({
       ] },
       { accessor: 'id', name: 'agent_task_id_idx_btree', algorithm: 'btree', columns: [
         'id',
+      ] },
+      { accessor: 'sessionId', name: 'agent_task_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
       ] },
       { accessor: 'status', name: 'agent_task_status_idx_btree', algorithm: 'btree', columns: [
         'status',
@@ -267,6 +271,9 @@ const tablesSchema = __schema({
   engineHeartbeat: __table({
     name: 'engine_heartbeat',
     indexes: [
+      { accessor: 'sessionId', name: 'engine_heartbeat_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
+      ] },
       { accessor: 'workerId', name: 'engine_heartbeat_worker_id_idx_btree', algorithm: 'btree', columns: [
         'workerId',
       ] },
@@ -294,6 +301,9 @@ const tablesSchema = __schema({
     indexes: [
       { accessor: 'ref', name: 'equity_order_ref_idx_btree', algorithm: 'btree', columns: [
         'ref',
+      ] },
+      { accessor: 'sessionId', name: 'equity_order_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
       ] },
       { accessor: 'signalRef', name: 'equity_order_signal_ref_idx_btree', algorithm: 'btree', columns: [
         'signalRef',
@@ -402,6 +412,9 @@ const tablesSchema = __schema({
       { accessor: 'key', name: 'mem_edge_key_idx_btree', algorithm: 'btree', columns: [
         'key',
       ] },
+      { accessor: 'sessionId', name: 'mem_edge_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
+      ] },
       { accessor: 'src', name: 'mem_edge_src_idx_btree', algorithm: 'btree', columns: [
         'src',
       ] },
@@ -422,6 +435,9 @@ const tablesSchema = __schema({
       ] },
       { accessor: 'kind', name: 'mem_node_kind_idx_btree', algorithm: 'btree', columns: [
         'kind',
+      ] },
+      { accessor: 'sessionId', name: 'mem_node_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
       ] },
     ],
     constraints: [
@@ -458,17 +474,6 @@ const tablesSchema = __schema({
       { name: 'operator_identity_key', constraint: 'unique', columns: ['identity'] },
     ],
   }, OperatorRow),
-  operatorRequest: __table({
-    name: 'operator_request',
-    indexes: [
-      { accessor: 'id', name: 'operator_request_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'operator_request_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, OperatorRequestRow),
   opportunity: __table({
     name: 'opportunity',
     indexes: [
@@ -578,6 +583,23 @@ const tablesSchema = __schema({
       { name: 'session_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, SessionRow),
+  sessionAccess: __table({
+    name: 'session_access',
+    indexes: [
+      { accessor: 'id', name: 'session_access_id_idx_btree', algorithm: 'btree', columns: [
+        'id',
+      ] },
+      { accessor: 'sessionId', name: 'session_access_session_id_idx_btree', algorithm: 'btree', columns: [
+        'sessionId',
+      ] },
+      { accessor: 'viewer', name: 'session_access_viewer_idx_btree', algorithm: 'btree', columns: [
+        'viewer',
+      ] },
+    ],
+    constraints: [
+      { name: 'session_access_id_key', constraint: 'unique', columns: ['id'] },
+    ],
+  }, SessionAccessRow),
   sessionLease: __table({
     name: 'session_lease',
     indexes: [
@@ -676,6 +698,13 @@ const tablesSchema = __schema({
       { name: 'trade_order_ref_key', constraint: 'unique', columns: ['ref'] },
     ],
   }, TradeOrderRow),
+  operatorList: __table({
+    name: 'operator_list',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, OperatorListRow),
 });
 
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */
@@ -687,7 +716,6 @@ const reducersSchema = __reducers(
   __reducerSchema("approve_live", ApproveLiveReducer),
   __reducerSchema("book_fill", BookFillReducer),
   __reducerSchema("cancel_tasks", CancelTasksReducer),
-  __reducerSchema("claim_operator", ClaimOperatorReducer),
   __reducerSchema("claim_tasks", ClaimTasksReducer),
   __reducerSchema("complete_task", CompleteTaskReducer),
   __reducerSchema("create_session", CreateSessionReducer),
@@ -695,6 +723,7 @@ const reducersSchema = __reducers(
   __reducerSchema("enqueue_tasks", EnqueueTasksReducer),
   __reducerSchema("extend_leases", ExtendLeasesReducer),
   __reducerSchema("fail_task", FailTaskReducer),
+  __reducerSchema("grant_operator", GrantOperatorReducer),
   __reducerSchema("heartbeat", HeartbeatReducer),
   __reducerSchema("insert_equity_signals", InsertEquitySignalsReducer),
   __reducerSchema("insert_news", InsertNewsReducer),
@@ -718,8 +747,8 @@ const reducersSchema = __reducers(
   __reducerSchema("remove_session_market", RemoveSessionMarketReducer),
   __reducerSchema("replace_opportunities", ReplaceOpportunitiesReducer),
   __reducerSchema("resolve_calibration_samples", ResolveCalibrationSamplesReducer),
-  __reducerSchema("resolve_operator_request", ResolveOperatorRequestReducer),
   __reducerSchema("restore_record", RestoreRecordReducer),
+  __reducerSchema("revoke_operator", RevokeOperatorReducer),
   __reducerSchema("score_agent_forecasts", ScoreAgentForecastsReducer),
   __reducerSchema("score_equity_signals", ScoreEquitySignalsReducer),
   __reducerSchema("score_path_bands", ScorePathBandsReducer),

@@ -26,6 +26,13 @@ spacetime --config-path "$dir/cli.toml" start --data-dir "$dir/data" --listen-ad
 server=$!
 for _ in $(seq 60); do curl -fsS "http://127.0.0.1:$port/v1/ping" >/dev/null 2>&1 && break; sleep 0.5; done
 st publish midas --module-path spacetimedb --server "http://127.0.0.1:$port" --yes
+# The engine cannot give itself a role: mint its identity first and let the
+# publisher, who is the admin, grant it.
+identity="$(curl -fsS -X POST "http://127.0.0.1:$port/v1/identity" | node -e '
+  const { identity, token } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  require("fs").writeFileSync(process.argv[1], token, { mode: 0o600 });
+  console.log(identity)' "$dir/token")"
+st call --server "http://127.0.0.1:$port" midas grant_operator "\"0x$identity\"" '"engine"' --yes
 
 # An empty environment, so a key in the caller's shell can never turn the smoke
 # run into a real one. Only what node and the network need is passed through.
