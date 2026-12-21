@@ -7,17 +7,34 @@ import { config } from '../config';
 import { sameHeadline } from '../feeds/dedupe';
 import { DEFAULT_FEED_IDS, RssPoller, type FeedItem } from '../feeds/rss';
 import { logger } from '../log';
-import { tsFromMs } from '../util/time';
+import { msFromTs, tsFromMs } from '../util/time';
 import { byUnique } from '../util/rows';
 
 const log = logger('ingest');
 const LIVE = new Set(['running', 'paused']);
+const MAX_AGE_MS = config.feeds.maxAgeMin * 60_000;
+
+const triageKey = (hash: string) => `triage:${hash}`;
+
+function triageTask(n: { hash: string; urgency: number }) {
+  return {
+    kind: 'triage',
+    sessionId: 0n,
+    priority: Math.round(100 * n.urgency) + 10, // urgent headlines jump the queue
+    dependsOn: [],
+    dedupeKey: triageKey(n.hash),
+    payload: JSON.stringify({ hash: n.hash }),
+    maxAttempts: 3,
+    notBeforeMicros: 0n,
+  };
+}
 
 export class Ingest {
-  private poller = new RssPoller();
   private recentTitles: string[] = [];
+  /** Polled items whose save failed. Kept here because the feed may answer "not modified" next time. */
+  private unsaved: FeedItem[] = [];
 
-  constructor(private ctx: EngineCtx) {}
+  constructor(private ctx: EngineCtx, private poller: Pick<RssPoller, 'poll'> = new RssPoller()) {}
 
   /** Union of default feeds, engine extras and every live session's seed.yaml feeds. */
   feeds(): string[] {
@@ -37,16 +54,41 @@ export class Ingest {
 
   async pollOnce(): Promise<number> {
     if (this.ctx.hub.watched().size === 0) return 0; // nothing to trade, nothing to read
-    const items = await this.poller.poll(this.feeds());
-    return this.accept(items);
+    await this.queueUntriaged();
+    const items = [...this.unsaved, ...(await this.poller.poll(this.feeds()))];
+    try {
+      const n = await this.accept(items);
+      this.unsaved = [];
+      return n;
+    } catch (err) {
+      const now = Date.now();
+      const kept = new Map(items.filter(it => now - it.publishedMs <= MAX_AGE_MS).map(it => [newsHash(it.title, it.url), it]));
+      this.unsaved = [...kept.values()];
+      throw err;
+    }
+  }
+
+  /**
+   * Queues triage for stored news that has no task, because queueing failed or
+   * the process died in between. A task row outlives the age limit by days and
+   * the reducer ignores a known dedupeKey, so nothing is triaged twice.
+   */
+  private async queueUntriaged(): Promise<void> {
+    const { newsItem, agentTask } = this.ctx.conn.db;
+    const now = Date.now();
+    const missed = [...newsItem.status.filter('new')].filter(
+      n => now - msFromTs(n.publishedAt) <= MAX_AGE_MS && !byUnique(agentTask.dedupeKey, triageKey(n.hash))
+    );
+    if (missed.length === 0) return;
+    await this.ctx.conn.reducers.enqueueTasks({ tasks: missed.map(triageTask) });
+    log.warn('queued news that had no triage task', { n: missed.length });
   }
 
   /** Accept items from RSS, the HTTP API or Telegram. Returns the number queued. */
   async accept(items: FeedItem[]): Promise<number> {
-    const maxAge = config.feeds.maxAgeMin * 60_000;
     const fresh: (FeedItem & { hash: string; urgency: number })[] = [];
     for (const it of items) {
-      if (Date.now() - it.publishedMs > maxAge) continue;
+      if (Date.now() - it.publishedMs > MAX_AGE_MS) continue;
       const hash = newsHash(it.title, it.url);
       if (byUnique(this.ctx.conn.db.newsItem.hash, hash)) continue;
       if (fresh.some(f => f.hash === hash)) continue;
@@ -55,34 +97,29 @@ export class Ingest {
       fresh.push({ ...it, hash, urgency: regexUrgency(`${it.title} ${it.summary}`) });
     }
     if (fresh.length === 0) return 0;
-    await this.ctx.conn.reducers.insertNews({
-      items: fresh.map(f => ({
-        hash: f.hash,
-        source: f.source,
-        feed: f.feed,
-        title: truncate(f.title, 480),
-        summary: truncate(f.summary, 3800),
-        url: f.url,
-        publishedAt: tsFromMs(Math.min(f.publishedMs, Date.now())),
-        urgency: f.urgency,
-      })),
-    });
-    // remembered only once stored: a failed insert must not make the retry drop its own item
+    // before the save, so a copy arriving meanwhile is caught; taken back if the save fails
     this.recentTitles.push(...fresh.map(f => f.title));
     if (this.recentTitles.length > 400) this.recentTitles.splice(0, this.recentTitles.length - 400);
-    // urgent headlines jump the queue
-    await this.ctx.conn.reducers.enqueueTasks({
-      tasks: fresh.map(f => ({
-        kind: 'triage',
-        sessionId: 0n,
-        priority: Math.round(100 * f.urgency) + 10,
-        dependsOn: [],
-        dedupeKey: `triage:${f.hash}`,
-        payload: JSON.stringify({ hash: f.hash }),
-        maxAttempts: 3,
-        notBeforeMicros: 0n,
-      })),
-    });
+
+    try {
+      await this.ctx.conn.reducers.insertNews({
+        items: fresh.map(f => ({
+          hash: f.hash,
+          source: f.source,
+          feed: f.feed,
+          title: truncate(f.title, 480),
+          summary: truncate(f.summary, 3800),
+          url: f.url,
+          publishedAt: tsFromMs(Math.min(f.publishedMs, Date.now())),
+          urgency: f.urgency,
+        })),
+      });
+    } catch (err) {
+      const failed = new Set(fresh.map(f => f.title));
+      this.recentTitles = this.recentTitles.filter(t => !failed.has(t));
+      throw err;
+    }
+    await this.ctx.conn.reducers.enqueueTasks({ tasks: fresh.map(triageTask) });
     log.info('queued news', { n: fresh.length, top: truncate(fresh.sort((a, b) => b.urgency - a.urgency)[0].title, 90) });
     return fresh.length;
   }
