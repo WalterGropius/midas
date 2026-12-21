@@ -47,7 +47,7 @@ import { keys } from '../memory/graph';
 import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
 import { resolveCarrySamples } from '../s1/carry-reflex';
-import { rowToDef } from '../s1/reflexes';
+import { rowToDef, SELECTION_BIASED } from '../s1/reflexes';
 import { limiter } from '../util/async';
 import { msFromTs } from '../util/time';
 import { UsageSum, type Handler } from '../ledger/types';
@@ -398,6 +398,15 @@ function parseState(snapshot: string): string | Record<string, unknown> {
   }
 }
 
+/**
+ * A gate that is only ever labelled on the pairs it let through cannot have
+ * its threshold tuned from those labels: the sample says nothing about what
+ * it turned away. Its threshold moves by hand, with evidence.
+ */
+export function thresholdRetunable(key: string): boolean {
+  return !SELECTION_BIASED.has(key);
+}
+
 export const coachReflexes: Handler = async ctx => {
   const usage = new UsageSum();
   const report: Record<string, unknown> = {
@@ -422,9 +431,9 @@ export const coachReflexes: Handler = async ctx => {
   const train = samples.slice(0, samples.length - holdN);
   const heldOut = samples.slice(-holdN);
 
-  // 1. numeric half: retune the firing threshold on calibrated probabilities
-  const cal = ctx.conn.db.calibrator.component.find(`reflex:${r.key}`);
-  const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal && cal.n >= 30 ? cal : undefined), y: s.outcome });
+  // 1. numeric half: retune the firing threshold on the probabilities the reflex fires on live
+  const cal = ctx.reflexes.calibratorFor(r.key);
+  const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal), y: s.outcome });
   const util = utilityOf(r.key);
   const tuned = tuneThreshold(train.map(calibrate), util);
   // judged on the held-out cases, against the threshold in use now
@@ -507,7 +516,7 @@ export const coachReflexes: Handler = async ctx => {
     }
     report.rewrite = { verdict, baselineScore, candidateScore, heldOutUtility };
   }
-  const thresholdImproved = utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
+  const thresholdImproved = thresholdRetunable(r.key) && utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
   if (decision === 'kept' || thresholdImproved) {
     await ctx.conn.reducers.upsertReflexes({
       reflexes: [

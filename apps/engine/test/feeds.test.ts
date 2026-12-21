@@ -1,7 +1,7 @@
 // The news path before triage: backoff, health, lag and one story once.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config';
-import { StoryFilter, canonicalUrl } from '../src/feeds/dedupe';
+import { StoryFilter, canonicalUrl, sameHeadline } from '../src/feeds/dedupe';
 import { FeedMonitor, crossedDead } from '../src/feeds/health';
 import { lagBucket, lagSec, median, signalsByLag } from '../src/feeds/lag';
 import { DEFAULT_FEED_IDS, FEED_REGISTRY, RETIRED_FEEDS, RssPoller, backoffMs, healthKey, parseFeed, type FeedItem } from '../src/feeds/rss';
@@ -192,5 +192,25 @@ describe('lag', () => {
     expect(parseFeed(rss({ title: 'One', at: T0 }, { title: 'Two' }), 'x').map(i => i.dated)).toEqual([true, false]);
     const [e] = parseFeed('<feed><entry><title>E</title><updated>2026-12-21T12:00:00Z</updated><published>2026-12-20T12:00:00Z</published></entry></feed>', 'x');
     expect(e.publishedMs).toBe(Date.UTC(2026, 11, 20, 12));
+  });
+});
+
+describe('distinct news that looks alike', () => {
+  const at = Date.parse('2026-12-21T12:00:00Z');
+  const boe = (month: string, publishedMs: number): FeedItem => ({ source: 'rss', feed: 'boe:news', title: `Minutes of the Money Market Committee meeting – ${month} 2026`, summary: '', url: `https://boe.example/minutes-${month}`, publishedMs, dated: true });
+
+  it('keeps a recurring release published months after the last one (Bank of England feed, 2026-12-21)', () => {
+    const f = new StoryFilter();
+    expect(f.filter([boe('September', at - 80 * 86_400_000), boe('December', at)], at)).toHaveLength(2);
+  });
+
+  it('still merges copies published within two days', () => {
+    const f = new StoryFilter();
+    expect(f.filter([boe('December', at - 3_600_000), { ...boe('December', at), feed: 'other', url: 'https://other.example/x' }], at)).toHaveLength(1);
+  });
+
+  it('ingest never merges headlines whose numbers differ', () => {
+    expect(sameHeadline('Fed raises interest rates by 25 basis points', 'Fed raises interest rates by 50 basis points')).toBe(false);
+    expect(sameHeadline('Fed raises interest rates by 25 basis points', 'Fed raises interest rates by 25 basis points today')).toBe(true);
   });
 });
