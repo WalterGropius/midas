@@ -9,6 +9,7 @@
 // Everything here is a function of quotes, prints and prices passed in. No
 // result from it is a trade: nothing in this file, or in the task that calls
 // it, can place an order.
+import type { BookLevel } from './kelly';
 import { fillRestingBuy } from './makerfill';
 import { mulberry32 } from './rng';
 
@@ -46,11 +47,6 @@ export interface YesPrint {
 
 const flip = (s: 'BUY' | 'SELL') => (s === 'BUY' ? ('SELL' as const) : ('BUY' as const));
 
-/** One book serves both tokens: buying NO at p is selling YES at 1 − p. */
-export function toYesPrint(token: Outcome, t: YesPrint): YesPrint {
-  return token === 'YES' ? t : { ...t, price: 1 - t.price, takerSide: flip(t.takerSide) };
-}
-
 export interface RestingQuote {
   ref: string;
   outcome: Outcome;
@@ -69,11 +65,41 @@ export interface QuoteProgress {
   firstFillMs?: number;
 }
 
+/** The YES book at one moment, best first. */
+export interface BookMoment {
+  tMs: number;
+  bids: BookLevel[];
+  asks: BookLevel[];
+}
+
 /**
- * Runs the tape past resting quotes. A quote sees only prints after it was
- * placed and up to `untilMs`, the moment a policy would have taken it down.
+ * Size that stood at or through our price while the quote rested. Had the
+ * quote been real, that size would have traded with it instead of coming to
+ * rest, and no print shows it. These are the fills where the market moved
+ * through us, so leaving them out flatters every policy. The same offer
+ * appears in many moments, so the largest counts, once.
  */
-export function replayQuotes(quotes: RestingQuote[], prints: YesPrint[], untilMs = Infinity): QuoteProgress[] {
+function crossing(q: RestingQuote, books: BookMoment[], untilMs: number): { size: number; firstMs?: number } {
+  let size = 0;
+  let firstMs: number | undefined;
+  for (const b of books) {
+    if (b.tMs <= q.placedMs || b.tMs > untilMs) continue;
+    // a bid on NO at p is an offer of YES at 1 − p
+    const through = q.outcome === 'YES' ? b.asks.filter(l => l.price <= q.price + 1e-9) : b.bids.filter(l => l.price >= 1 - q.price - 1e-9);
+    const here = through.reduce((a, l) => a + l.size, 0);
+    if (here > 0) firstMs = Math.min(firstMs ?? Infinity, b.tMs);
+    size = Math.max(size, here);
+  }
+  return { size, firstMs };
+}
+
+/**
+ * Runs the tape and the book past resting quotes. A quote fills from prints
+ * that get through its queue and from offers that cross it; a price that only
+ * touches it fills nothing. It sees what came after it was placed and up to
+ * `untilMs`, the moment a policy would have taken it down.
+ */
+export function replayQuotes(quotes: RestingQuote[], prints: YesPrint[], untilMs = Infinity, books: BookMoment[] = []): QuoteProgress[] {
   const tape = [...prints].sort((a, b) => a.tMs - b.tMs);
   return quotes.map(q => {
     let filled = q.filledShares;
@@ -89,6 +115,12 @@ export function replayQuotes(quotes: RestingQuote[], prints: YesPrint[], untilMs
         filled += r.fill;
         firstFillMs ??= t.tMs;
       }
+    }
+    const cross = crossing(q, books, untilMs);
+    if (cross.size > 0) {
+      queueAhead = 0;
+      if (filled < q.size) firstFillMs = Math.min(firstFillMs ?? Infinity, cross.firstMs!);
+      filled += cross.size;
     }
     return { ref: q.ref, filledShares: Math.min(q.size, filled), queueAhead, firstFillMs };
   });
@@ -149,10 +181,11 @@ export function applyFill(pos: ShadowPosition, f: ShadowFill): ShadowPosition {
   };
 }
 
-/** What selling the net position into the bid would add or lose against its cost. */
-export function markAtBid(pos: ShadowPosition, yesBid: number, yesAsk: number): number {
+/** What selling the net position into the bid would add or lose against its cost, after the taker fee of doing so. */
+export function markAtBid(pos: ShadowPosition, yesBid: number, yesAsk: number, feeRate: number): number {
   if (pos.net === 0) return 0;
-  return Math.abs(pos.net) * (pos.net > 0 ? yesBid : 1 - yesAsk) - pos.basisUsd;
+  const p = pos.net > 0 ? yesBid : 1 - yesAsk;
+  return Math.abs(pos.net) * (p - feeRate * p * (1 - p)) - pos.basisUsd;
 }
 
 export interface FilledQuote extends ShadowFill {
@@ -194,67 +227,123 @@ export interface ShadowDay {
   minutesQuoted: number;
 }
 
+/**
+ * 'insufficient data' until there is enough to judge; then by the interval:
+ * wholly above zero, wholly below it, or neither.
+ */
+export type ShadowVerdict = 'insufficient data' | 'edge' | 'loses' | 'no edge shown';
+
+/**
+ * What a verdict needs. 250 market-days is a month of the default book; the
+ * clusters are the number the readiness gate asks for in traded markets.
+ */
+export const SHADOW_RULES = { minMarketDays: 250, minEvents: 20, minDays: 20 };
+
 export interface PolicyResult {
   policy: string;
-  /** distinct (market, day) rows */
+  verdict: ShadowVerdict;
+  /** time in the book summed over markets, in days: one hour on 8 markets is a third of a market-day */
   marketDays: number;
   markets: number;
-  /** quoted time in days; partial days make this smaller than marketDays */
-  daysQuoted: number;
+  events: number;
+  /** distinct UTC days */
+  days: number;
   rewardUsd: number;
   fillPnlUsd: number;
   inventoryMarkUsd: number;
   /** rewards + fill PnL of every day + each market's last inventory mark */
   netUsd: number;
-  netPerMarketDay: number;
-  /** 95% interval of that, resampling whole markets; absent below MIN_MARKETS, where it would only look precise */
+  /** with its 95% interval; absent with insufficient data, where scaling an hour up to a day would invent the other 23 */
+  netPerMarketDay?: number;
   low?: number;
   high?: number;
 }
 
-const MIN_MARKETS = 5;
+interface NetRow {
+  conditionId: string;
+  event: string;
+  utcDay: number;
+  net: number;
+  days: number;
+}
 
-/** Shadow results per policy. Hypothetical income: never add it to a paper or live record. */
-export function summarizeShadow(rows: ShadowDay[], resamples = 2000, seed = 7): PolicyResult[] {
+/** 95% interval of net per market-day when whole clusters are resampled. */
+function rateInterval(rows: NetRow[], cluster: (r: NetRow) => string | number, resamples: number, seed: number): [number, number] {
+  const by = new Map<string | number, { net: number; days: number }>();
+  for (const r of rows) {
+    const c = by.get(cluster(r)) ?? { net: 0, days: 0 };
+    by.set(cluster(r), { net: c.net + r.net, days: c.days + r.days });
+  }
+  const cs = [...by.values()];
+  const rng = mulberry32(seed);
+  const rates: number[] = [];
+  for (let b = 0; b < resamples; b++) {
+    let net = 0;
+    let days = 0;
+    for (let i = 0; i < cs.length; i++) {
+      const c = cs[Math.floor(rng() * cs.length)];
+      net += c.net;
+      days += c.days;
+    }
+    if (days > 0) rates.push(net / days);
+  }
+  rates.sort((a, b) => a - b);
+  const q = (p: number) => rates[Math.min(rates.length - 1, Math.floor(p * rates.length))] ?? NaN;
+  return [q(0.025), q(0.975)];
+}
+
+/**
+ * Shadow results per policy. Hypothetical income: never add it to a paper or
+ * live record.
+ *
+ * Time counts for every policy while any policy quoted a market, so one that
+ * stands aside pays for the rewards it gives up. Markets of one event move
+ * together, as do all markets on one day, so the interval is the wider of
+ * resampling events and resampling days. A market whose event is unknown
+ * counts as its own.
+ */
+export function summarizeShadow(rows: ShadowDay[], eventOf: (conditionId: string) => string | undefined = () => undefined, resamples = 2000, seed = 7): PolicyResult[] {
+  const observed = new Map<string, { conditionId: string; utcDay: number; minutes: number }>();
   const byPolicy = new Map<string, ShadowDay[]>();
-  for (const r of rows) byPolicy.set(r.policy, [...(byPolicy.get(r.policy) ?? []), r]);
-  const sum = (xs: ShadowDay[], f: (r: ShadowDay) => number) => xs.reduce((a, r) => a + f(r), 0);
+  for (const r of rows) {
+    byPolicy.set(r.policy, [...(byPolicy.get(r.policy) ?? []), r]);
+    const k = `${r.utcDay}:${r.conditionId}`;
+    observed.set(k, { conditionId: r.conditionId, utcDay: r.utcDay, minutes: Math.max(observed.get(k)?.minutes ?? 0, r.minutesQuoted) });
+  }
+  const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0);
   return [...byPolicy].sort(([a], [b]) => (a < b ? -1 : 1)).map(([policy, rs]) => {
-    const markets = new Map<string, { flow: number; mark: number; day: number; n: number }>();
-    for (const r of rs) {
-      const e = markets.get(r.conditionId) ?? { flow: 0, mark: 0, day: -1, n: 0 };
-      // rewards and fills add up; the mark is a level, so only the last one counts
-      const last = r.utcDay > e.day;
-      markets.set(r.conditionId, { flow: e.flow + r.rewardUsd + r.fillPnlUsd, mark: last ? r.inventoryMarkUsd : e.mark, day: last ? r.utcDay : e.day, n: e.n + 1 });
+    const first = Math.min(...rs.map(r => r.utcDay));
+    const net = new Map<string, number>();
+    const mark = new Map<string, number>();
+    // the mark is a level, so a day's share of it is its change: the days then add up to the last one
+    for (const r of [...rs].sort((a, b) => a.utcDay - b.utcDay)) {
+      net.set(`${r.utcDay}:${r.conditionId}`, r.rewardUsd + r.fillPnlUsd + r.inventoryMarkUsd - (mark.get(r.conditionId) ?? 0));
+      mark.set(r.conditionId, r.inventoryMarkUsd);
     }
-    const cl = [...markets.values()];
-    const rng = mulberry32(seed);
-    const means: number[] = [];
-    for (let b = 0; b < resamples; b++) {
-      let s = 0;
-      let n = 0;
-      for (let i = 0; i < cl.length; i++) {
-        const c = cl[Math.floor(rng() * cl.length)];
-        s += c.flow + c.mark;
-        n += c.n;
-      }
-      means.push(s / n);
-    }
-    means.sort((a, b) => a - b);
-    const inventoryMarkUsd = cl.reduce((a, c) => a + c.mark, 0);
-    const netUsd = cl.reduce((a, c) => a + c.flow + c.mark, 0);
+    const cells: NetRow[] = [...observed]
+      .filter(([, o]) => o.utcDay >= first)
+      .map(([k, o]) => ({ conditionId: o.conditionId, event: eventOf(o.conditionId) || o.conditionId, utcDay: o.utcDay, net: net.get(k) ?? 0, days: o.minutes / 1440 }));
+    const netUsd = sum(cells, c => c.net);
+    const marketDays = sum(cells, c => c.days);
+    const events = new Set(cells.map(c => c.event)).size;
+    const days = new Set(cells.map(c => c.utcDay)).size;
+    const enough = marketDays >= SHADOW_RULES.minMarketDays && events >= SHADOW_RULES.minEvents && days >= SHADOW_RULES.minDays;
+    const [el, eh] = enough ? rateInterval(cells, c => c.event, resamples, seed) : [NaN, NaN];
+    const [dl, dh] = enough ? rateInterval(cells, c => c.utcDay, resamples, seed) : [NaN, NaN];
+    const low = Math.min(el, dl);
+    const high = Math.max(eh, dh);
     return {
       policy,
-      marketDays: rs.length,
-      markets: cl.length,
-      daysQuoted: sum(rs, r => r.minutesQuoted) / 1440,
+      verdict: !enough ? 'insufficient data' : low > 0 ? 'edge' : high < 0 ? 'loses' : 'no edge shown',
+      marketDays,
+      markets: new Set(cells.map(c => c.conditionId)).size,
+      events,
+      days,
       rewardUsd: sum(rs, r => r.rewardUsd),
       fillPnlUsd: sum(rs, r => r.fillPnlUsd),
-      inventoryMarkUsd,
+      inventoryMarkUsd: sum([...mark.values()], x => x),
       netUsd,
-      netPerMarketDay: netUsd / rs.length,
-      low: cl.length < MIN_MARKETS ? undefined : means[Math.floor(0.025 * resamples)],
-      high: cl.length < MIN_MARKETS ? undefined : means[Math.min(resamples - 1, Math.floor(0.975 * resamples))],
+      ...(enough ? { netPerMarketDay: netUsd / marketDays, low, high } : {}),
     };
   });
 }
