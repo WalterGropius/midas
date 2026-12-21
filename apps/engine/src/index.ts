@@ -36,6 +36,7 @@ import { compileWiki } from './memory/wiki';
 import { ReflexEngine } from './s1/reflexes';
 import { activeProviderName } from './s1/systemone';
 import { connectStdb, ensureEngineRole } from './stdb';
+import { digest } from './report';
 import { decide } from './trade/decide';
 import { bindSessionLeases } from './trade/lease';
 import { markAll } from './trade/portfolio';
@@ -61,6 +62,7 @@ const HANDLERS: Record<string, Handler> = {
   evolve: evolveAgents,
   coach: coachReflexes,
   arb: scanArb,
+  digest,
 };
 
 async function main() {

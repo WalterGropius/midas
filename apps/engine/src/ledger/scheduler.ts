@@ -3,6 +3,7 @@
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { equitiesEnabled } from '../equities/run';
+import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
 
 function bucket(minutes: number): number {
@@ -38,5 +39,8 @@ export async function schedule(ctx: EngineCtx) {
     if (s.status !== 'running' && s.status !== 'paused') continue;
     tasks.push(task('wiki', `wiki:${s.id}:${bucket(l.wikiEveryMin)}`, { sessionId: s.id.toString() }, { sessionId: s.id, priority: 3, maxAttempts: 1 }));
   }
+  // one attempt and one key per UTC day: however many engines run, the digest is sent at most once
+  const day = digestDay(Date.now());
+  if (day !== undefined && ctx.alerts.configured()) tasks.push(task('digest', `digest:${day}`, {}, { priority: 1, maxAttempts: 1 }));
   await ctx.conn.reducers.enqueueTasks({ tasks });
 }
