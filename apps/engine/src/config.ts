@@ -223,6 +223,11 @@ export const config = {
     maxAgeMin: num('MIDAS_NEWS_MAX_AGE_MIN', 180),
   },
 
+  // Requests to news feeds (feeds/rss.ts): a plain client name, with nothing that identifies the operator.
+  feedHttp: {
+    userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; rss-reader/1.0)'),
+  },
+
   loops: {
     heartbeatSec: num('MIDAS_HEARTBEAT_SEC', 10),
     marketRefreshSec: num('MIDAS_MARKET_REFRESH_SEC', 60),
@@ -258,11 +263,6 @@ export const config = {
     reflexStakeFrac: num('MIDAS_REFLEX_STAKE_FRAC', 0.25),
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
-  },
-
-  // Requests to news feeds (feeds/rss.ts): a plain client name, with nothing that identifies the operator.
-  feedHttp: {
-    userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; rss-reader/1.0)'),
   },
 };
 
