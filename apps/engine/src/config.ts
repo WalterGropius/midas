@@ -272,6 +272,14 @@ export const config = {
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
   },
+
+  // Daily bars (equities/prices.ts). Alpaca is used whenever its keys are set.
+  equityPrices: {
+    // Yahoo answers without a key, but its robots.txt disallows automated access: the operator's call
+    yahoo: bool('MIDAS_EQUITY_YAHOO', false),
+    // a series whose last bar is older than this is refused (covers long weekends)
+    maxStaleDays: num('MIDAS_EQUITY_MAX_STALE_DAYS', 6),
+  },
 };
 
 export type Config = typeof config;
