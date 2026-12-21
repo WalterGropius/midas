@@ -15,6 +15,7 @@ import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
+import { ShadowBook } from './intel/shadowbook';
 import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
@@ -118,6 +119,11 @@ async function main() {
       startTelegram(ctx, ingest)
     );
     stops.push(reconcilerFor(ctx, polymarketLive).start());
+    // not a ledger task: its trade tape has to be watched by one process without a break
+    if (config.shadow.markets > 0) {
+      const shadow = new ShadowBook(ctx);
+      stops.push(every('shadow', 60_000, () => shadow.tick(), { immediate: false }), () => shadow.close());
+    }
   }
 
   let worker: LedgerWorker | undefined;
