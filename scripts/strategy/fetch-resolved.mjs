@@ -12,6 +12,7 @@
 //
 // Usage: NODE_USE_ENV_PROXY=1 node scripts/strategy/fetch-resolved.mjs out.jsonl
 //        [--from 2026-06-15] [--to 2026-12-14] [--min-volume 1000] [--max 12000]
+//        [--min-days 50] keep only markets published to live at least this long
 //        [--every 3]   keep every n-th 3-day end-date window (a whole-window
 //                      sample: cheaper listing, no selection on the market)
 import { createWriteStream } from 'node:fs';
@@ -23,6 +24,7 @@ const TO = Date.parse(arg('to', '2026-12-14') + 'T00:00:00Z');
 const MIN_VOL = Number(arg('min-volume', '1000'));
 const MAX = Number(arg('max', '12000'));
 const EVERY = Number(arg('every', '1'));
+const MIN_DAYS = Number(arg('min-days', '0')); // published life, start → end date
 const GAMMA = 'https://gamma-api.polymarket.com';
 const DATA = 'https://data-api.polymarket.com';
 const DAY = 86_400_000;
@@ -116,7 +118,7 @@ for (let t = FROM, i = 0; t < TO; t += 3 * DAY, i++) if (i % EVERY === 0) window
 let done = 0, seen = 0; const byId = new Map();
 await Promise.all(windows.map(([a, b]) => gate(async () => {
   const r = await listWindow(a, b); seen += r.seen;
-  for (const m of r.rows) byId.set(m.id, m);
+  for (const m of r.rows) if (m.endMs - m.startMs >= MIN_DAYS * DAY) byId.set(m.id, m);
   if (++done % 10 === 0) console.error(`listing ${done}/${windows.length} windows, ${byId.size} eligible of ${seen}`);
 })));
 const eligible = [...byId.values()];
