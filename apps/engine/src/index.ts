@@ -36,6 +36,7 @@ import { ReflexEngine } from './s1/reflexes';
 import { activeProviderName } from './s1/systemone';
 import { connectStdb, ensureEngineRole } from './stdb';
 import { decide } from './trade/decide';
+import { bindSessionLeases } from './trade/lease';
 import { markAll } from './trade/portfolio';
 import { every } from './util/async';
 import { geminiAvailable, llmBackend } from './llm/gemini';
@@ -85,6 +86,7 @@ async function main() {
   ctxRef = ctx;
   await ctx.reflexes.ensureDefaults();
   await ensurePopulation(ctx.conn);
+  bindSessionLeases(ctx.conn); // before any task runs: sizing is exclusive across workers
   if (!geminiAvailable()) log.warn('no Gemini access (set GEMINI_API_KEY or AI_GATEWAY_API_KEY): swarm/Pro/wiki/evolution are idle');
   log.info('providers', { gemini: llmBackend() ?? 'none', s1: activeProviderName() });
 
