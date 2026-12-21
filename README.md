@@ -151,7 +151,7 @@ Deploying to your own Vercel + Modal + SpacetimeDB accounts:
 ## Tests
 
 ```bash
-npm test          # core math (247) + engine (422) + web record page (14)
+npm test          # core math (247) + engine (423) + web record page (14)
 npm run typecheck
 python -m pytest modal/test_core_math.py   # intel service math
 cd apps/engine && npx vitest run --config test/stdb/vitest.config.ts   # reducers on a real server (spacetime 2.10.1 + faketime)

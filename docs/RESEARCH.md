@@ -48,6 +48,7 @@ shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
 | Carry with resting bids, every bid filled (best case) | +0.83 points [−0.41, +1.70] | 979 events | no edge shown |
 | TimesFM 2.5 band vs logit random walk (P09) | pinball −1.1% [−3.5%, +1.8%]; coverage 78% vs 88% | 6,776 forecasts, 242 markets | no edge |
 | …pre-registered audit, a week of context (`modal/eval/`) | pinball +1.2% [−2.0%, +5.8%]; coverage 76.7% vs 84.2% | 8,574 scores, 4,287 moments, 310 markets | correctly configured, no edge; the gate stays on the random walk |
+| …two leads from that audit, pre-registered on fresh data (CPU) | A, 5-minute horizon: −15.2% [−35.9%, −4.5%]; B, the model's width around the last price: −9.6% [−16.0%, −4.7%]; against a walk refitted to 80% coverage: −3.3% [−11.5%, +1.8%] | 211 markets, 103 events | both pass against the current random walk, but **no demonstrated edge** against a calibrated one: mostly the walk's band is too wide. B is behind `MIDAS_BAND_HYBRID`, default off; the gate is unchanged |
 | …exploratory: TimesFM 3.0 (non-commercial weights) | +0.4% [−2.5%, +4.5%] | same | no edge |
 | Empirical-quantile band vs Gaussian √h band (pre-registered) | pinball difference −0.000011 [−0.000139, +0.000180]; coverage 85.6% vs 90.0% | 59,552 cases, 86 markets, 53 events | null; not adopted |
 | Explainer scenario: share of 6-month runs ended by the 15% stop, edge case | 77.5% [76.2, 78.8] with the default strategy caps (90.9% without) | 4,000 simulated paths | a simulation, and it turns on assumed trade rate and holding time |

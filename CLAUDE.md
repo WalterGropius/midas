@@ -199,6 +199,10 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   found it correctly configured and still without an edge (310 markets,
   n = 8,574: +1.2% [−2.0%, +5.8%]; `modal/eval/results/RESULTS.md`). A model
   band with zero width never reaches the gate (`hasWidth`).
+  `MIDAS_BAND_HYBRID` (off) scores the model's width around the last price as
+  the candidate instead; it still has to beat the walk in `path_band` to set
+  the gate. That lead passed against the current walk but not against one
+  refitted to 80% coverage (−3.3% [−11.5%, +1.8%]): the walk's band is too wide.
 - **Do not narrow the walk's band by one scale.** The walk over-covers (88%
   for a nominal 80%), but a single scale fitted for 80% (0.44) failed its
   pre-registered test 2026-12-21: pinball −6.3% [−12.9%, −2.0%], coverage at
