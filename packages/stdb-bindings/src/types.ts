@@ -1210,3 +1210,15 @@ export const TrialInput = __t.object("TrialInput", {
 });
 export type TrialInput = __Infer<typeof TrialInput>;
 
+export const VenueFill = __t.object("VenueFill", {
+  key: __t.string(),
+  sessionId: __t.u64(),
+  orderRef: __t.string(),
+  tradeId: __t.string(),
+  shares: __t.f64(),
+  price: __t.f64(),
+  fee: __t.f64(),
+  bookedAt: __t.timestamp(),
+});
+export type VenueFill = __Infer<typeof VenueFill>;
+

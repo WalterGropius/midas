@@ -124,7 +124,7 @@ const MAY_CALL: Record<string, Role[]> = {
 for (const r of [
   'acquireSessionLease', 'releaseSessionLease', 'markToMarket', 'recordEquity', 'upsertMarkets', 'setMarketResolution', 'insertPriceBars',
   'insertNews', 'updateNewsTriage', 'insertSignal', 'scoreSignals', 'scoreAgentForecasts', 'insertPathForecast', 'recordDecision', 'upsertOrders',
-  'bookFill', 'upsertAgents', 'recordTrial', 'upsertMemNodes', 'upsertMemEdges', 'invalidateMemEdges', 'mergeMemNodes', 'unmergeMemNode',
+  'bookFill', 'bookVenueFill', 'upsertAgents', 'recordTrial', 'upsertMemNodes', 'upsertMemEdges', 'invalidateMemEdges', 'mergeMemNodes', 'unmergeMemNode',
   'enqueueTasks', 'claimTasks', 'extendLeases', 'completeTask', 'failTask', 'cancelTasks', 'heartbeat', 'recordLlmUsage', 'logActivities',
   'addCalibrationSamples', 'resolveCalibrationSamples', 'upsertCalibrator', 'replaceOpportunities', 'upsertEquityLinks', 'insertEquitySignals',
   'scoreEquitySignals', 'upsertEquityOrders', 'insertShadowQuotes', 'updateShadowQuotes', 'scoreShadowQuotes', 'accrueShadowDays',
