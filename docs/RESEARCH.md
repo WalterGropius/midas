@@ -57,7 +57,8 @@ shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
 | Equity supply-chain and IPO rules | no result | 0 | backtests need Alpaca keys; not run |
 | Structural consistency, live scan (taker) | 3 YES baskets worth $2.06 in total, 0 NO baskets, 0 ladder violations | 7,554 open events, 214 exhaustive neg-risk events, 1,067 ladder pairs | nothing for a taker |
 | Mid-range calibration at 48 h of market age, buy NO | +3.14 points [+1.49, +4.84] on midpoints; clean subset +0.39 [−2.21, +3.09] gross, −0.84 net | 3,017 markets / 1,095 events; clean 1,148 / 530 | **a false pass**: it sits in untradable midpoints |
-| Long-dated YES premium, buy NO and hold (two fresh half-years) | +8.18 [+4.34, +11.42] and +7.44 [+3.66, +11.05] points on **midpoints** | 1,534 markets / 821 events and 867 / 500 | a finding under adversarial review, **not an edge and not a strategy**; needs a forward test at real asks |
+| Long-dated YES premium, buy NO and hold (two fresh half-years) | +8.18 [+4.34, +11.42] and +7.44 [+3.66, +11.05] points on **midpoints** | 1,534 markets / 821 events and 867 / 500 | a finding, **not an edge and not a strategy** (see the review in the next row) |
+| …adversarial review, at the NO price takers actually paid | +6.16 points [+1.11, +11.12]; at the mid with ≥ $1K traded before entry the interval includes zero (n = 148) | 233 markets / 165 events | the mispricing survives, **the trade as specified does not**: at 3% per position the 15% drawdown switch trips in 19 of 19 start months (losses resolve in a median 46 days, wins in 103); capacity ≈ $16K a month. Next: maker-side NO and small sizing (#86, #87), not adoption |
 | News feeds, one live hour | 9 of 10 feeds never failed; `cnbc:top` answered 403 every time; lag measurable on 10 items (`bloomberg:markets` median 331 s, n = 6) | 118 rounds, 10 feeds | too few dated items for a lag figure |
 
 The last four rows come from `docs/strategy/2026-12-21-where-edge-could-come-from.md`
