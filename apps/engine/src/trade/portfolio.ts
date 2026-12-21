@@ -25,7 +25,7 @@ function markFor(ctx: EngineCtx, p: Position): number | undefined {
   return p.outcome === 'YES' ? px.bid : 1 - px.ask;
 }
 
-async function closePosition(ctx: EngineCtx, s: Session, p: Position, why: string) {
+export async function closePosition(ctx: EngineCtx, s: Session, p: Position, why: string) {
   const m = ctx.hub.market(p.conditionId);
   if (!m) return;
   const bookRes = await ctx.hub.freshBook(p.conditionId, p.outcome as 'YES' | 'NO').catch(() => undefined);
