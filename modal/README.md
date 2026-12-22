@@ -48,7 +48,8 @@ Read from your shell when you run `modal deploy` and forwarded into the containe
 | `MIDAS_TIMESFM_MAX_CONTEXT` / `_MAX_HORIZON` | `2048` / `256` | Context is truncated to the most recent N points; horizon is capped (at most 1024). |
 | `MIDAS_TIMESFM_BATCH` | `32` | `per_core_batch_size`; every call is padded to a multiple of it. |
 | `MIDAS_TIMESFM_GPU` / `MIDAS_LAYA_GPU` | `L4` / `T4` | Modal GPU type; `cpu` runs without a GPU. Laya on CPU takes about 0.4 s per request. |
-| `MIDAS_INTEL_SCALEDOWN` | `300` | Idle seconds a GPU container stays up (and billed). |
+| `MIDAS_TIMESFM_SCALEDOWN` | `20` | Idle seconds a TimesFM container stays up (and billed). Nothing on the trade path waits for it: the `forecast` task stores bands and the trade gate reads them. |
+| `MIDAS_INTEL_SCALEDOWN` | `300` | Idle seconds a **Laya** container stays up (and billed). |
 | `MIDAS_TIMESFM_MIN_CONTAINERS` / `MIDAS_LAYA_MIN_CONTAINERS` | `0` | `1` = never cold, always billed. |
 | `MIDAS_TIMESFM_MAX_CONTAINERS` / `MIDAS_LAYA_MAX_CONTAINERS` | `4` / `2` | Caps fan-out, and therefore cost. |
 | `MIDAS_LAYA_PRELOAD` / `MIDAS_LAYA_BATCH` | `1` / `32` | `Router(preload=True)`; max states per forward pass. |
@@ -139,12 +140,13 @@ curl -s $URL/v1/systemone/batch -H "$AUTH" -H 'content-type: application/json' -
 
 Prices are approximate Modal list prices at the time of writing; check <https://modal.com/pricing>. They are roughly: T4 $0.59/h, L4 $0.80/h, CPU $0.047 per core-hour, memory $0.008 per GiB-hour.
 
-- **Idle costs nothing.** All intel functions scale to zero. After a request, a GPU container stays warm for `MIDAS_INTEL_SCALEDOWN` (300 s), so an isolated call costs its cold start plus 5 minutes: about $0.08 on L4.
+- **Idle costs nothing.** All intel functions scale to zero. After a request a TimesFM container stays warm for `MIDAS_TIMESFM_SCALEDOWN` (20 s) and a Laya container for `MIDAS_INTEL_SCALEDOWN` (300 s). An isolated TimesFM call on L4 ($0.000206/s, verified 2026-12-21) costs its cold start plus 20 s — well under a cent; the old 300 s window cost about $0.08.
 - **An engine that calls every few minutes keeps a GPU warm around the clock**: about $19 a day for L4 and $14 a day for T4. To control this:
   1. batch all markets into one `/forecast` or `/decide` call per cycle;
-  2. lower `MIDAS_INTEL_SCALEDOWN` (e.g. 60), accepting more cold starts;
+  2. lower `MIDAS_INTEL_SCALEDOWN` (e.g. 60) for Laya, accepting more cold starts (Modal allows 2 s to 60 min);
   3. run Laya on CPU (`MIDAS_LAYA_GPU=cpu`, about 0.4 s per request and far cheaper);
-  4. set `MIN_CONTAINERS=1` only if you need to avoid cold starts. Cold start is container boot plus model load from the Volume, and can exceed the engine's 30 s `MIDAS_MODAL_TIMEOUT_MS`.
+  4. set `MIN_CONTAINERS=1` only if you need to avoid cold starts. Cold start is container boot plus model load from the Volume, and can exceed the engine's 30 s `MIDAS_MODAL_TIMEOUT_MS`. For TimesFM a cold start no longer matters to trading: forecasts are made by a scheduled task and stored, and the gate ignores a band older than `MIDAS_BAND_MAX_AGE_MIN` (30).
+- **Measured 2026-12-21:** TimesFM 2.5 against the logit random walk on 242 real markets (n = 6,776): pinball loss −1.1% [−3.5%, +1.8%], 80%-band coverage 78% against 88%. A pre-registered audit (`modal/eval/`, results in `modal/eval/results/RESULTS.md`) checked model version, transform, sampling, context, padding, quantiles and alignment, found the setup correct, and measured +1.2% [−2.0%, +5.8%] on 310 markets (n = 8,574) with a week of context. No edge, so the trade gate keeps the random walk's band. The audit ran on CPU; the Modal GPU path was not exercised.
 - `/backtest` fans out over at most `MIDAS_TIMESFM_MAX_CONTAINERS` (4) L4s. Each input batches every fold of 8 series in one forward pass.
 - TimesFM 2.5 needs about 1–2 GB of VRAM (200M params plus a padded batch); Laya with all three checkpoints about 5 GB in fp32. Both fit comfortably on the default GPUs.
 

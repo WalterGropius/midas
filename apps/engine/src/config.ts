@@ -110,16 +110,29 @@ export const config = {
     timeoutMs: num('MIDAS_S1_TIMEOUT_MS', 4000),
   },
 
+  // Image input for System-1 reflexes (s1/systemone.ts). Off while the list is empty.
+  s1Vision: {
+    // exact model ids that may be sent images (GET https://ai-gateway.vercel.sh/v1/models, tag "vision")
+    models: list('MIDAS_JEV_VISION_MODELS', []),
+    maxImages: num('MIDAS_JEV_MAX_IMAGES', 2),
+    maxImageBytes: num('MIDAS_JEV_MAX_IMAGE_BYTES', 2_000_000),
+    // $ per 1M input tokens, used when the provider reports tokens but no cost
+    jevPriceIn: num('MIDAS_JEV_PRICE_IN', 0.042),
+  },
+
   modal: {
     url: str('MIDAS_MODAL_URL'),
     token: str('MIDAS_MODAL_TOKEN'),
     timeoutMs: num('MIDAS_MODAL_TIMEOUT_MS', 30_000),
+    // candidate band = the model's width around the last price (modal/eval/PREREG-leads.md); the gate default is unchanged
+    bandHybrid: bool('MIDAS_BAND_HYBRID', false),
   },
 
   polymarket: {
     gammaUrl: str('MIDAS_GAMMA_URL', 'https://gamma-api.polymarket.com'),
     clobUrl: str('MIDAS_CLOB_URL', 'https://clob.polymarket.com'),
     wsUrl: str('MIDAS_CLOB_WS_URL', 'wss://ws-subscriptions-clob.polymarket.com/ws/market'),
+    userWsUrl: str('MIDAS_CLOB_USER_WS_URL', 'wss://ws-subscriptions-clob.polymarket.com/ws/user'),
     dataApiUrl: str('MIDAS_DATA_API_URL', 'https://data-api.polymarket.com'),
     // fallback when a market carries no feeSchedule (Fee Structure V2 default)
     defaultFeeRate: num('MIDAS_DEFAULT_TAKER_FEE_RATE', 0.05),
@@ -137,6 +150,11 @@ export const config = {
     requireReadiness: bool('MIDAS_LIVE_REQUIRE_READINESS', true),
     maxOrderUsd: num('MIDAS_LIVE_MAX_ORDER_USD', 25),
     maxSessionBankrollUsd: num('MIDAS_LIVE_MAX_BANKROLL_USD', 500),
+    // OWNER ONLY, leave off: lets live orders rest on the book. Agents never turn this on.
+    // Every fill of a resting order is adverse until the shadow book says otherwise.
+    restingOrders: bool('MIDAS_LIVE_RESTING_ORDERS', false),
+    // how often fills, open orders and positions are read back from the venue
+    reconcileSec: num('MIDAS_LIVE_RECONCILE_SEC', 30),
   },
 
   // Structural arbitrage (intel/arb.ts → trade/basket.ts). Paper sessions
@@ -176,6 +194,14 @@ export const config = {
     paperOrders: bool('MIDAS_EQUITY_PAPER_ORDERS', false),
   },
 
+  // Daily bars (equities/prices.ts). Alpaca is used whenever its keys are set.
+  equityPrices: {
+    // Yahoo answers without a key, but its robots.txt disallows automated access: the operator's call
+    yahoo: bool('MIDAS_EQUITY_YAHOO', false),
+    // a series whose last bar is older than this is refused (covers long weekends)
+    maxStaleDays: num('MIDAS_EQUITY_MAX_STALE_DAYS', 6),
+  },
+
   arb: {
     execute: bool('MIDAS_ARB_EXECUTE', true),
     everyMin: num('MIDAS_ARB_EVERY_MIN', 2),
@@ -199,6 +225,9 @@ export const config = {
     httpPort: num('MIDAS_HTTP_PORT', num('PORT', 8080)),
     // bearer token for the engine control API (required for every write route)
     controlToken: str('MIDAS_CONTROL_TOKEN'),
+    // a second secret, held by a person and never given to an agent: the only
+    // thing over HTTP that can lift a global halt (unset = lift it in the UI)
+    adminToken: str('MIDAS_ADMIN_TOKEN'),
     telegramToken: str('TELEGRAM_BOT_TOKEN'),
     // comma-separated chat ids allowed to command the engine
     telegramChats: list('TELEGRAM_ALLOWED_CHATS', []),
@@ -223,6 +252,11 @@ export const config = {
     maxAgeMin: num('MIDAS_NEWS_MAX_AGE_MIN', 180),
   },
 
+  // Requests to news feeds (feeds/rss.ts): a plain client name, with nothing that identifies the operator.
+  feedHttp: {
+    userAgent: str('MIDAS_HTTP_UA', 'Mozilla/5.0 (compatible; rss-reader/1.0)'),
+  },
+
   loops: {
     heartbeatSec: num('MIDAS_HEARTBEAT_SEC', 10),
     marketRefreshSec: num('MIDAS_MARKET_REFRESH_SEC', 60),
@@ -236,6 +270,12 @@ export const config = {
     dreamEveryMin: num('MIDAS_DREAM_EVERY_MIN', 60),
     evolveEveryMin: num('MIDAS_EVOLVE_EVERY_MIN', 90),
     coachEveryMin: num('MIDAS_COACH_EVERY_MIN', 60),
+  },
+
+  // the daily report sent to the alert channels
+  digest: {
+    // UTC hour from which the day's digest goes out; -1 = never
+    hourUtc: num('MIDAS_DIGEST_UTC_HOUR', 7),
   },
 
   workers: {
@@ -258,6 +298,25 @@ export const config = {
     reflexStakeFrac: num('MIDAS_REFLEX_STAKE_FRAC', 0.25),
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
+  },
+
+  // Path-forecast bands as the trade gate reads them (intel/forecast.ts writes
+  // one every MIDAS_FORECAST_EVERY_MIN; trade/decide.ts never waits for one).
+  bands: {
+    maxAgeMin: num('MIDAS_BAND_MAX_AGE_MIN', 30),
+  },
+
+  // Shadow book for liquidity rewards (intel/shadowbook.ts): hypothetical
+  // quotes on the best markets of the structural scan. Never places an order.
+  shadow: {
+    // markets quoted at once, under every policy (0 = off)
+    markets: num('MIDAS_SHADOW_MARKETS', 8),
+    // cash each hypothetical bid commits, and the most one policy may hold in a market
+    budgetUsd: num('MIDAS_SHADOW_BUDGET_USD', 250),
+    capUsd: num('MIDAS_SHADOW_CAP_USD', 500),
+    // how long the pulling policy stays out after news, and after a fast move
+    newsPauseMin: num('MIDAS_SHADOW_NEWS_PAUSE_MIN', 30),
+    movePauseMin: num('MIDAS_SHADOW_MOVE_PAUSE_MIN', 10),
   },
 };
 

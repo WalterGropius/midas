@@ -1,11 +1,11 @@
 // Self-evolution on two slow timescales, both run as ratchets:
 //
 //   evolveAgents — GEPA-style: pick a parent from the Pareto front of
-//     per-case reaction losses, let Gemini Pro rewrite its STYLE from its worst
-//     and best cases (reflective mutation), replay parent and child on held-out
-//     cases with point-in-time memory, keep the child only if a paired
-//     bootstrap says it is better. The held-out split is time-based and never
-//     shown to the mutator.
+//     per-market log scores against the market's own price, let Gemini Pro
+//     rewrite its STYLE from its worst and best markets (reflective mutation),
+//     replay parent and child on held-out markets with point-in-time memory,
+//     keep the child only if a paired bootstrap over markets says it is
+//     better. The held-out split is time-based and never shown to the mutator.
 //
 //   coachReflexes — the skateboarder loop: System 1 reacts in milliseconds;
 //     System 2 (Pro) studies its misfires and rewrites the reflex's question.
@@ -15,9 +15,9 @@
 import {
   applyPlatt,
   brier,
-  chooseRetirements,
+  chooseReplacements,
   clampProb,
-  deltaFromShift,
+  logScoreGain,
   mulberry32,
   ratchetAccept,
   reflexProb,
@@ -44,38 +44,77 @@ import {
 } from '../llm/prompts';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
-import { operatorNotes } from '../intel/common';
 import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
-import { rowToDef } from '../s1/reflexes';
+import { resolveCarrySamples } from '../s1/carry-reflex';
+import { rowToDef, SELECTION_BIASED } from '../s1/reflexes';
 import { limiter } from '../util/async';
 import { msFromTs } from '../util/time';
 import { UsageSum, type Handler } from '../ledger/types';
+import { agentFitness, groundTruth, pricesAtForecast } from './score';
 
 const log = logger('evolve');
 
 interface Case {
   signal: Signal;
-  realized: number;
+  /** the market's price when the forecast was made */
+  benchmark: number;
+  /** resolution, or the realized price two hours after the news */
+  y: number;
 }
 
-function reactionCases(ctx: EngineCtx, n = 60): Case[] {
-  return [...ctx.conn.db.signal.iter()]
-    .filter(s => s.layer === 'swarm' && s.status === 'scored' && s.realizedLong !== undefined)
-    .sort((a, b) => Number(a.createdAt.microsSinceUnixEpoch - b.createdAt.microsSinceUnixEpoch))
-    .slice(-n)
-    .map(s => ({ signal: s, realized: s.realizedLong! }));
-}
+/** Markets a trial learns from and is judged on; both sides together. */
+const MAX_CASES = 90;
+const MAX_HELD_OUT = 30;
+/** the reflex coach's ratchet: 95% confidence on at least 20 held-out cases */
+const MIN_HELD_OUT = 20;
+/** nats per market: what knowing 55% is worth when the market says 50% */
+const MIN_GAIN = 0.005;
 
-function lossFor(ctx: EngineCtx, agentId: bigint, c: Case): number | undefined {
-  for (const f of ctx.conn.db.agentForecast.signalId.filter(c.signal.id)) {
-    if (f.agentId === agentId) return Math.abs(f.expectedDelta - c.realized);
+/** One case per market — its latest scorable signal — oldest first. */
+export function skillCases(ctx: EngineCtx, n = MAX_CASES): Case[] {
+  const prices = pricesAtForecast(ctx);
+  const byMarket = new Map<string, Case>();
+  for (const s of ctx.conn.db.signal.iter()) {
+    if (s.layer !== 'swarm') continue;
+    const benchmark = prices.get(s.ref);
+    const y = benchmark === undefined ? undefined : groundTruth(ctx, s);
+    if (benchmark === undefined || y === undefined) continue;
+    const seen = byMarket.get(s.conditionId);
+    if (!seen || seen.signal.createdAt.microsSinceUnixEpoch < s.createdAt.microsSinceUnixEpoch) byMarket.set(s.conditionId, { signal: s, benchmark, y });
   }
+  return [...byMarket.values()].sort((a, b) => Number(a.signal.createdAt.microsSinceUnixEpoch - b.signal.createdAt.microsSinceUnixEpoch)).slice(-n);
+}
+
+/**
+ * Older markets to learn from, newer ones to be judged on. Markets of one
+ * event settle together, so an event the mutator has seen is not held out.
+ */
+export function splitCases(ctx: EngineCtx, cases: Case[]): { train: Case[]; heldOut: Case[] } {
+  const event = (c: Case) => ctx.hub.market(c.signal.conditionId)?.eventId || c.signal.conditionId;
+  const cut = Math.floor(cases.length * 0.66);
+  const train = cases.slice(0, cut);
+  const seen = new Set(train.map(event));
+  return { train, heldOut: cases.slice(cut).filter(c => !seen.has(event(c))).slice(-MAX_HELD_OUT) };
+}
+
+function forecastOf(ctx: EngineCtx, agentId: bigint, c: Case) {
+  for (const f of ctx.conn.db.agentForecast.signalId.filter(c.signal.id)) if (f.agentId === agentId) return f;
   return undefined;
 }
 
-/** Re-run one forecaster on a past case, with memory as it was at the time. */
-async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum): Promise<number | undefined> {
+/** Loss of one agent on one market: how far it fell short of the market's price, in nats. */
+function lossFor(ctx: EngineCtx, agentId: bigint, c: Case): number | undefined {
+  const f = forecastOf(ctx, agentId, c);
+  return f && -logScoreGain(f.probYes, c.benchmark, c.y);
+}
+
+/**
+ * What a forecaster would have been shown when the news broke. Memory is read
+ * as of then and the time left is counted from then. Operator notes carry no
+ * date, so a replay leaves them out rather than show today's.
+ */
+export function replayPrefix(ctx: EngineCtx, c: Case): string | undefined {
   const news = ctx.conn.db.newsItem.id.find(c.signal.newsId);
   const market = ctx.hub.market(c.signal.conditionId);
   if (!news || !market) return undefined;
@@ -89,40 +128,51 @@ async function replay(ctx: EngineCtx, persona: string, instructions: string, c: 
     asOfMs: newsMs,
     excludeKeys: [eventKey],
   });
+  const days = (Date.parse(market.endDate) - newsMs) / 86_400_000;
+  const left = !Number.isFinite(days) ? 'unknown' : days < 0 ? 'past end date' : days < 2 ? `${(days * 24).toFixed(1)} hours` : `${days.toFixed(1)} days`;
+  // marketBlock counts from the clock on the wall, so it is given no date to count to
+  return sharedPrefix({ ...market, endDate: '' }, news, mem, '').replace('ENDS: unknown (time left: unknown)', () => `ENDS: ${market.endDate || 'unknown'} (time left: ${left})`);
+}
+
+/** Re-run one forecaster on a past case, with memory as it was at the time. */
+async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum): Promise<number | undefined> {
+  const prefix = replayPrefix(ctx, c);
+  if (prefix === undefined) return undefined;
   const r = await generateJson<ForecastOut>({
     route: 'evolve-replay',
     tier: 'flash',
     system: FORECASTER_SYSTEM,
-    prefix: sharedPrefix(market, news, mem, operatorNotes(ctx, market.conditionId)),
+    prefix,
     suffix: agentSuffix({ persona, instructions }),
     schema: FORECAST_SCHEMA,
     thinking: 'low',
   });
   usage.add(r);
-  return Math.abs(deltaFromShift(c.signal.probMarket, r.data.shift) - c.realized);
+  if (!Number.isFinite(r.data.probYes)) return undefined;
+  // the same clamp a live forecast gets before it is stored
+  return -logScoreGain(clampProb(r.data.probYes, 0.03), c.benchmark, c.y);
 }
 
 function describeCase(ctx: EngineCtx, c: Case, agentId: bigint): string {
   const news = ctx.conn.db.newsItem.id.find(c.signal.newsId);
   const market = ctx.hub.market(c.signal.conditionId);
-  const f = [...ctx.conn.db.agentForecast.signalId.filter(c.signal.id)].find(x => x.agentId === agentId);
-  return `- NEWS: ${news?.title ?? '?'}\n  MARKET: ${market?.question ?? '?'}\n  YOU PREDICTED: ${f ? (100 * f.expectedDelta).toFixed(1) : '?'} pts; ACTUAL: ${(100 * c.realized).toFixed(1)} pts\n  YOUR REASONING: ${f?.rationale ?? ''}`;
+  const f = forecastOf(ctx, agentId, c);
+  const outcome = c.y === 0 || c.y === 1 ? `RESOLVED ${c.y ? 'YES' : 'NO'}` : `PRICE TWO HOURS AFTER THE NEWS: ${(100 * c.y).toFixed(0)}%`;
+  return `- NEWS: ${news?.title ?? '?'}\n  MARKET: ${market?.question ?? '?'}\n  YOU SAID: ${f ? (100 * f.probYes).toFixed(0) : '?'}% YES; THE MARKET SAID: ${(100 * c.benchmark).toFixed(0)}%; ${outcome}\n  YOUR REASONING: ${f?.rationale ?? ''}`;
 }
+
+const meanOf = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / Math.max(1, xs.length);
 
 export const evolveAgents: Handler = async ctx => {
   if (!geminiAvailable()) return { result: { skipped: 'no model' } };
-  const cases = reactionCases(ctx);
-  if (cases.length < 30) return { result: { skipped: `need ≥30 scored cases, have ${cases.length}` } };
-  const split = Math.floor(cases.length * 0.66);
-  const train = cases.slice(0, split);
-  const heldOut = cases.slice(split).slice(-20);
+  const { train, heldOut } = splitCases(ctx, skillCases(ctx));
+  if (heldOut.length < MIN_HELD_OUT) return { result: { skipped: `need ≥${MIN_HELD_OUT} held-out markets, have ${heldOut.length}` } };
   const agents = [...ctx.conn.db.agent.status.filter('active')].filter(a => a.tier === 'flash');
   const rng = mulberry32(Date.now() & 0xffffffff);
 
-  const cands: Candidate[] = agents.map(a => ({
-    id: a.id.toString(),
-    caseLosses: train.map(c => lossFor(ctx, a.id, c) ?? Number.NaN).map(x => (Number.isFinite(x) ? x : 1)),
-  }));
+  // a market an agent said nothing about is one it cannot win; one nobody spoke on is no case
+  const table = train.map(c => agents.map(a => lossFor(ctx, a.id, c))).filter(row => row.some(x => x !== undefined));
+  const cands: Candidate[] = agents.map((a, i) => ({ id: a.id.toString(), caseLosses: table.map(row => row[i] ?? Infinity) }));
   const parentId = sampleParent(rng, cands);
   const parent = agents.find(a => a.id.toString() === parentId);
   if (!parent) return { result: { skipped: 'no parent on the Pareto front' } };
@@ -131,20 +181,20 @@ export const evolveAgents: Handler = async ctx => {
     .map(c => ({ c, loss: lossFor(ctx, parent.id, c) }))
     .filter((x): x is { c: Case; loss: number } => x.loss !== undefined)
     .sort((a, b) => b.loss - a.loss);
-  if (scored.length < 8) return { result: { skipped: 'parent has too few scored cases' } };
+  if (scored.length < 8) return { result: { skipped: 'parent has too few scored markets' } };
   const usage = new UsageSum();
   const mut = await generateJson<MutateOut>({
     route: 'mutate',
     tier: 'pro',
     system: MUTATE_SYSTEM,
-    prefix: `CURRENT STYLE — ${parent.persona}:\n${parent.instructions}\n\nTRACK RECORD: reaction MAE ${(100 * parent.reactionMae).toFixed(2)} pts, direction hit ${(100 * parent.directionHit).toFixed(0)}%, Brier ${parent.brier.toFixed(3)}, n=${parent.nScored}.`,
+    prefix: `CURRENT STYLE — ${parent.persona}:\n${parent.instructions}\n\nTRACK RECORD: log score ${(-meanOf(scored.map(x => x.loss))).toFixed(4)} nats per market better than the market's own price (negative = worse), over ${scored.length} markets.`,
     suffix: `WORST CASES:\n${scored.slice(0, 5).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}\n\nBEST CASES:\n${scored.slice(-3).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}`,
     schema: MUTATE_SCHEMA,
     thinking: 'medium',
   });
   usage.add(mut);
 
-  // paired replay on held-out cases (both genomes see identical inputs)
+  // paired replay on held-out markets (both genomes see identical inputs)
   const gate = limiter(4);
   const pairs = await Promise.all(
     heldOut.map(c =>
@@ -166,10 +216,10 @@ export const evolveAgents: Handler = async ctx => {
     ok.map(x => x.pl),
     ok.map(x => x.cl),
     rng,
-    { minImprovement: 0.002, confidence: 0.95, minN: 16 }
+    { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT }
   );
-  const baseline = ok.reduce((s, x) => s + x.pl, 0) / Math.max(1, ok.length);
-  const candidate = ok.reduce((s, x) => s + x.cl, 0) / Math.max(1, ok.length);
+  const baseline = meanOf(ok.map(x => x.pl));
+  const candidate = meanOf(ok.map(x => x.cl));
 
   let childId = 0n;
   if (verdict.keep) {
@@ -191,18 +241,18 @@ export const evolveAgents: Handler = async ctx => {
           nScored: 0,
           brier: parent.brier,
           logLoss: parent.logLoss,
-          reactionMae: candidate,
+          reactionMae: parent.reactionMae,
           directionHit: parent.directionHit,
           lineageNote: mut.data.rationale.slice(0, 1500),
         },
       ],
     });
     childId = [...ctx.conn.db.agent.iter()].filter(a => a.parentId === parent.id).sort((a, b) => Number(b.id - a.id))[0]?.id ?? 0n;
-    // make room: retire the weakest, never the last of a niche
     const active = [...ctx.conn.db.agent.status.filter('active')].filter(a => a.tier === 'flash');
-    const retire = chooseRetirements(
-      active.map(a => ({ id: a.id.toString(), niche: a.niche, score: a.reactionMae, nScored: a.nScored })),
-      config.intel.maxActiveAgents
+    const retire = chooseReplacements(
+      active.map(a => ({ id: a.id.toString(), niche: a.niche })),
+      agentFitness(ctx, active),
+      { parentId: parent.id.toString(), childId: childId.toString(), maxActive: config.intel.maxActiveAgents }
     );
     for (const id of retire) {
       const a = ctx.conn.db.agent.id.find(BigInt(id));
@@ -220,10 +270,10 @@ export const evolveAgents: Handler = async ctx => {
       nEval: ok.length,
       decision: verdict.keep ? 'kept' : 'reverted',
       mutation: `${mut.data.persona}: ${mut.data.instructions}\n\nwhy: ${mut.data.rationale}\n\nverdict: ${verdict.reason} (p=${verdict.pBetter.toFixed(2)})`,
-      metric: 'reaction MAE',
+      metric: 'log loss vs market',
     },
   });
-  if (verdict.keep) await ctx.alerts.send('evolution', `Evolution kept a new forecaster from ${parent.name}: MAE ${(100 * baseline).toFixed(2)} → ${(100 * candidate).toFixed(2)} pts`);
+  if (verdict.keep) await ctx.alerts.send('evolution', `Evolution kept a new forecaster from ${parent.name}: log score vs the market ${(-baseline).toFixed(4)} → ${(-candidate).toFixed(4)} nats on ${ok.length} held-out markets`);
   log.info('evolution trial', { parent: parent.name, keep: verdict.keep, baseline: baseline.toFixed(4), candidate: candidate.toFixed(4), n: ok.length });
   return { result: { parent: parent.name, verdict }, usage: usage.get() };
 };
@@ -263,7 +313,81 @@ const UTILITY: Record<string, Utility> = {
   'news.direction': { tp: 1, fp: -1, fn: -0.3, tn: 0 },
   'news.urgency': { tp: 1, fp: -0.5, fn: -0.5, tn: 0 },
   'position.exit': { tp: 1, fp: -0.5, fn: -1, tn: 0 },
+  // a missed reversal loses the whole stake; a false alarm forgoes a few cents
+  'carry.settled': { tp: 1, fp: -0.05, fn: -1, tn: 0 },
 };
+const utilityOf = (key: string): Utility => UTILITY[key] ?? { tp: 1, fp: -1, fn: -1, tn: 0 };
+
+// ── scoreboard: does an accepted rewrite keep its gain?
+// Each rewrite leaves three evolution_trial rows: the Brier replay it was judged
+// on, the utility per case on the same held-out cases (question in use →
+// rewrite), and, once enough later cases have resolved, the utility per case
+// the question in use since then earned live. The last two are marked
+// 'measured', not 'kept', so nobody counts one accepted rewrite three times.
+export const HELD_OUT_UTILITY = 'utility per case (held-out)';
+export const LIVE_UTILITY = 'utility per case (live)';
+const MIN_LIVE = 40;
+
+interface TrialRow {
+  id: bigint;
+  subject: string;
+  metric: string;
+  generation: number;
+  baselineScore: number;
+  candidateScore: number;
+  mutation: string;
+  createdAt: { microsSinceUnixEpoch: bigint };
+}
+
+/** Live rows now due: first `MIN_LIVE` cases of the version in use since a rewrite was judged, once per rewrite. */
+export function liveUtilityTrials(
+  trials: readonly TrialRow[],
+  samplesOf: (key: string) => readonly { p: number; y: number; version: number; at: bigint }[],
+  thresholdOf: (key: string) => number | undefined
+) {
+  const reported = new Set(trials.filter(t => t.metric === LIVE_UTILITY).map(t => /^trial (\d+)/.exec(t.mutation)?.[1]));
+  const out = [];
+  for (const t of trials) {
+    if (t.metric !== HELD_OUT_UTILITY || reported.has(String(t.id))) continue;
+    const key = t.subject.replace(/^reflex:/, '');
+    const verdict = t.mutation.startsWith('kept') ? 'kept' : 'reverted';
+    const threshold = thresholdOf(key);
+    const live = samplesOf(key)
+      .filter(s => s.version === t.generation && s.at > t.createdAt.microsSinceUnixEpoch)
+      .sort((a, b) => Number(a.at - b.at))
+      .slice(0, MIN_LIVE);
+    if (threshold === undefined || live.length < MIN_LIVE) continue;
+    out.push({
+      subject: t.subject,
+      agentId: 0n,
+      parentId: 0n,
+      generation: t.generation,
+      // what the version in use promised on the held-out cases → what it earned
+      baselineScore: verdict === 'kept' ? t.candidateScore : t.baselineScore,
+      candidateScore: thresholdUtility(live, utilityOf(key), threshold) / live.length,
+      nEval: live.length,
+      decision: 'measured',
+      mutation: `trial ${t.id}: live result of version ${t.generation} after this rewrite was ${verdict}`,
+      metric: LIVE_UTILITY,
+    });
+  }
+  return out;
+}
+
+async function recordLiveUtility(ctx: EngineCtx): Promise<number> {
+  const due = liveUtilityTrials(
+    [...ctx.conn.db.evolutionTrial.iter()].filter(t => t.subject.startsWith('reflex:')),
+    key => {
+      const c = ctx.reflexes.calibratorFor(key);
+      return [...ctx.conn.db.calibrationSample.component.filter(`reflex:${key}`)]
+        .filter(s => s.outcome !== undefined)
+        .map(s => ({ p: applyPlatt(s.prob, c), y: s.outcome!, version: s.version, at: s.createdAt.microsSinceUnixEpoch }));
+    },
+    key => ctx.conn.db.reflex.key.find(key)?.threshold
+  );
+  for (const trial of due) await ctx.conn.reducers.recordTrial({ trial });
+  return due.length;
+}
 
 function parseState(snapshot: string): string | Record<string, unknown> {
   try {
@@ -274,20 +398,32 @@ function parseState(snapshot: string): string | Record<string, unknown> {
   }
 }
 
+/**
+ * A gate that is only ever labelled on the pairs it let through cannot have
+ * its threshold tuned from those labels: the sample says nothing about what
+ * it turned away. Its threshold moves by hand, with evidence.
+ */
+export function thresholdRetunable(key: string): boolean {
+  return !SELECTION_BIASED.has(key);
+}
+
 export const coachReflexes: Handler = async ctx => {
   const usage = new UsageSum();
-  const report: Record<string, unknown> = {};
+  const report: Record<string, unknown> = {
+    carryResolved: await resolveCarrySamples(ctx),
+    liveScored: await recordLiveUtility(ctx),
+  };
   // pick the reflex with the most room to improve
   const ranked = [...ctx.conn.db.reflex.iter()]
     .filter(r => r.enabled && r.nResolved >= 40)
     .sort((a, b) => b.brier - a.brier);
   const r = ranked[0];
-  if (!r) return { result: { skipped: 'no reflex with ≥40 resolved samples' } };
+  if (!r) return { result: { ...report, skipped: 'no reflex with ≥40 resolved samples' } };
   const def = rowToDef(r);
   const samples = [...ctx.conn.db.calibrationSample.component.filter(`reflex:${r.key}`)]
     .filter((s): s is CalibrationSample & { outcome: number } => s.outcome !== undefined && s.version === r.version && s.state.length > 0)
     .sort((a, b) => Number(a.createdAt.microsSinceUnixEpoch - b.createdAt.microsSinceUnixEpoch));
-  if (samples.length < 40) return { result: { skipped: `${r.key}: ${samples.length} usable samples` } };
+  if (samples.length < 40) return { result: { ...report, skipped: `${r.key}: ${samples.length} usable samples` } };
   // Tuning and judging use different cases: the older part teaches (it picks
   // the threshold and shows the coach its misfires), the newest part judges.
   // A change tested on the cases it was written from always looks better.
@@ -295,10 +431,10 @@ export const coachReflexes: Handler = async ctx => {
   const train = samples.slice(0, samples.length - holdN);
   const heldOut = samples.slice(-holdN);
 
-  // 1. numeric half: retune the firing threshold on calibrated probabilities
-  const cal = ctx.conn.db.calibrator.component.find(`reflex:${r.key}`);
-  const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal && cal.n >= 30 ? cal : undefined), y: s.outcome });
-  const util = UTILITY[r.key] ?? { tp: 1, fp: -1, fn: -1, tn: 0 };
+  // 1. numeric half: retune the firing threshold on the probabilities the reflex fires on live
+  const cal = ctx.reflexes.calibratorFor(r.key);
+  const calibrate = (s: CalibrationSample & { outcome: number }) => ({ p: applyPlatt(s.prob, cal), y: s.outcome });
+  const util = utilityOf(r.key);
   const tuned = tuneThreshold(train.map(calibrate), util);
   // judged on the held-out cases, against the threshold in use now
   const judge = heldOut.map(calibrate);
@@ -331,6 +467,7 @@ export const coachReflexes: Handler = async ctx => {
   let version = r.version;
   let instructions = r.instructions;
   let criteriaText = r.criteriaText;
+  let heldOutUtility: { now: number; rewrite: number } | undefined;
   if (candidate && candidate.instructions.trim()) {
     const candText = candidate.criteriaText.length === r.criteriaText.length ? candidate.criteriaText : r.criteriaText;
     const gate = limiter(8);
@@ -346,17 +483,16 @@ export const coachReflexes: Handler = async ctx => {
                 candidate: { def, instructions: candidate!.instructions, criteriaText: candText },
               },
             });
-            return {
-              base: brier(clampProb(reflexProb(def, answers.current), 1e-4), s.outcome),
-              cand: brier(clampProb(reflexProb(def, answers.candidate), 1e-4), s.outcome),
-            };
+            const pNow = reflexProb(def, answers.current);
+            const pNew = reflexProb(def, answers.candidate);
+            return { y: s.outcome, pNow, pNew, base: brier(clampProb(pNow, 1e-4), s.outcome), cand: brier(clampProb(pNew, 1e-4), s.outcome) };
           } catch {
             return undefined;
           }
         })
       )
     );
-    const ok = pairs.filter((x): x is { base: number; cand: number } => Boolean(x));
+    const ok = pairs.filter((x): x is NonNullable<typeof x> => Boolean(x));
     const verdict = ratchetAccept(
       ok.map(x => x.base),
       ok.map(x => x.cand),
@@ -372,9 +508,15 @@ export const coachReflexes: Handler = async ctx => {
       instructions = candidate.instructions;
       criteriaText = candText;
     }
-    report.rewrite = { verdict, baselineScore, candidateScore };
+    // as it would act live: same calibrator, same threshold, only the question differs
+    if (ok.length) {
+      const c = ctx.reflexes.calibratorFor(r.key);
+      const mean = (p: (x: (typeof ok)[number]) => number) => thresholdUtility(ok.map(x => ({ p: applyPlatt(p(x), c), y: x.y })), util, r.threshold) / ok.length;
+      heldOutUtility = { now: mean(x => x.pNow), rewrite: mean(x => x.pNew) };
+    }
+    report.rewrite = { verdict, baselineScore, candidateScore, heldOutUtility };
   }
-  const thresholdImproved = utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
+  const thresholdImproved = thresholdRetunable(r.key) && utilityTuned > utilityNow + 0.05 * Math.abs(utilityNow) + 1e-9 && Math.abs(tuned.threshold - r.threshold) >= 0.05;
   if (decision === 'kept' || thresholdImproved) {
     await ctx.conn.reducers.upsertReflexes({
       reflexes: [
@@ -410,6 +552,22 @@ export const coachReflexes: Handler = async ctx => {
       metric: 'Brier (replayed)',
     },
   });
+  if (heldOutUtility && candidate) {
+    await ctx.conn.reducers.recordTrial({
+      trial: {
+        subject: `reflex:${r.key}`,
+        agentId: 0n,
+        parentId: 0n,
+        generation: version,
+        baselineScore: heldOutUtility.now,
+        candidateScore: heldOutUtility.rewrite,
+        nEval,
+        decision: 'measured',
+        mutation: `${decision}: ${candidate.instructions}`,
+        metric: HELD_OUT_UTILITY,
+      },
+    });
+  }
   log.info('coached reflex', { key: r.key, decision, threshold: `${r.threshold}→${tuned.threshold}` });
   return { result: { key: r.key, decision, ...report }, usage: usage.get() };
 };

@@ -1,0 +1,32 @@
+1. Live half-spread, open standalone non-sports markets, mid 10–90¢, ≥45 d to end, volume so far ≥ $5K (2026-12-21T21:06:04.342Z): n = 231
+   $5000–50000: n 113, median 1.0¢, p75 1.5¢, p90 7.4¢
+   $50000–500000: n 107, median 0.5¢, p75 1.0¢, p90 1.5¢
+   $500000–10000000000000: n 11, median 0.5¢, p75 1.0¢, p90 1.0¢
+
+2. Rule at 48 h, charged the live cost of its FINAL-volume tier (a market 2 days old is thinner than that)   markets / events   points
+   at tier median half-spread 2401 / 1260   8.20 [5.39, 10.74]
+   at tier p75 half-spread    2401 / 1260   7.70 [4.89, 10.24]
+   break-even half-spread: gross 2401 / 1260   8.91 [6.11, 11.44]
+
+3. Variations (net of fee and 1¢)
+   final volume $5000–50000            1037 /  553   9.24 [3.73, 13.72]
+   final volume $50000–500000           926 /  604   6.46 [3.76, 9.23]
+   final volume $500000–10000000000000  438 /  288   7.86 [1.85, 13.16]
+   entry at age 7 d                    2327 / 1208   8.27 [5.29, 10.87]
+   entry at age 14 d                   1974 / 1068   8.20 [4.56, 11.16]
+   entry at age 30 d                   1459 /  812   7.26 [3.03, 10.88]
+   without crypto                      2071 / 1078   6.94 [3.76, 9.63]
+   YES mid 10–30¢                       918 /  642   5.46 [2.71, 7.78]
+   YES mid 30–60¢                       899 /  552   8.03 [3.74, 12.17]
+   YES mid 60–90¢                       584 /  398   11.61 [6.95, 16.41]
+   entered 2025 H1                      425 /  276   7.49 [3.27, 11.80]
+   entered 2025 H2                      949 /  529   8.35 [2.60, 13.15]
+   entered 2026 H1                      750 /  352   7.45 [3.45, 11.06]
+   entered 2026 H2                      276 /  176   8.27 [2.84, 13.89]
+
+4. Money-weighted (equal shares per market): net profit ÷ dollars staked on NO, and per dollar-year locked
+   return on stake, %           2401 / 1260   13.31 [8.67, 17.52]
+   per dollar-year locked, %    2401 / 1260   40.77 [26.60, 53.33]
+   one market per event (first), net 1¢ 1260 / 1260   9.41 [7.12, 11.73]
+   losers: 780 (median held 45 d); winners: 1614 (median held 105 d)
+   by entry month (net pts, n): 2024-12: 28.5 (1) | 2025-01: 7.8 (136) | 2025-02: 6.2 (78) | 2025-03: 12.0 (60) | 2025-04: 11.2 (50) | 2025-05: 4.9 (50) | 2025-06: 2.4 (51) | 2025-07: 4.1 (93) | 2025-08: 10.9 (84) | 2025-09: 12.1 (184) | 2025-10: 13.1 (146) | 2025-11: 8.7 (207) | 2025-12: 2.9 (235) | 2026-01: 13.2 (190) | 2026-02: 4.8 (125) | 2026-03: 8.3 (208) | 2026-04: -5.7 (57) | 2026-05: 9.9 (89) | 2026-06: 2.4 (81) | 2026-07: 4.3 (74) | 2026-08: 10.0 (83) | 2026-09: 11.8 (91) | 2026-10: 2.2 (28)

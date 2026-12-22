@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { useReducer, useSpacetimeDB, useTable } from 'spacetimedb/react';
+import { DEFAULT_STRATEGY_CAPS } from '@midas/core';
 import { reducers, tables } from '@midas/stdb-bindings';
 import { Button, cx } from '@/components/ui';
 import { sameIdentity, useAction, useConnection } from '@/lib/stdb';
@@ -67,6 +68,7 @@ export function Wizard() {
         mode: d.mode,
         bankrollUsd: d.bankrollUsd,
         risk: d.risk,
+        strategyCaps: DEFAULT_STRATEGY_CAPS,
         intel: d.intel,
         thesis: d.thesis,
         markets: d.markets.map(m => ({ conditionId: m.conditionId, note: m.note.trim(), prior: m.prior })),

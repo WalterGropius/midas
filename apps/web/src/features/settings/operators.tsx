@@ -1,116 +1,151 @@
 'use client';
 
+import { useState } from 'react';
+import { Identity } from 'spacetimedb';
 import { useReducer, useSpacetimeDB, useTable } from 'spacetimedb/react';
 import { reducers, tables } from '@midas/stdb-bindings';
-import { Button, Card, Empty, ErrorText, Pill, TableWrap } from '@/components/ui';
+import { Button, Card, ErrorText, Field, Pill, TableWrap, inputCls } from '@/components/ui';
+import { connectionTarget } from '@/lib/config';
 import { dateTime, relTime, shortHex, tsMs } from '@/lib/format';
 import { sameIdentity, useAction, useMyRole, useNow } from '@/lib/stdb';
 
-/** Operators: trust-on-first-use per role; later claims become requests an admin resolves. */
-export function OperatorsCard() {
-  const { identity } = useSpacetimeDB();
-  const [ops, ready] = useTable(tables.operator);
-  const [requests] = useTable(tables.operatorRequest);
-  const { role } = useMyRole();
-  const claim = useReducer(reducers.claimOperator);
-  const resolve = useReducer(reducers.resolveOperatorRequest);
-  const { run, pending, error, clear } = useAction();
-  const now = useNow(30_000);
-  const isAdmin = role === 'admin';
-  const adminTaken = ops.some(o => o.role === 'admin');
-  const myPending = requests.find(r => sameIdentity(r.identity, identity) && r.status === 'pending');
-  const open = requests.filter(r => r.status === 'pending').sort((a, b) => Number(a.id - b.id));
-  const recent = requests.filter(r => r.status !== 'pending').sort((a, b) => Number(b.id - a.id)).slice(0, 5);
+const ROLES = {
+  member: 'runs their own sessions and sees only those',
+  engine: 'the engine process: sees every session, writes orders and accounting',
+  admin: 'sees every session, grants roles, approves live trading, lifts a halt',
+} as const;
+type Role = keyof typeof ROLES;
 
+/** Operators: the publisher is the first admin; every other role is granted here or from the CLI, never claimed. */
+export function OperatorsCard() {
+  const { role, ready } = useMyRole();
   return (
     <Card title="Operators">
       <div className="space-y-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-ink-2">Your role:</span>
-          {role ? <Pill className="text-ink">{role}</Pill> : <span className="text-muted">none (viewer — you can run your own sessions)</span>}
-          {!isAdmin && (
-            <Button size="sm" variant={adminTaken ? 'default' : 'primary'} disabled={pending || !!myPending} onClick={() => void run(() => claim({ role: 'admin' }))}>
-              {myPending ? 'Admin request pending…' : adminTaken ? 'Request admin' : 'Claim admin'}
-            </Button>
-          )}
+          {!ready ? <span className="text-muted">subscribing…</span> : role ? <Pill className="text-ink">{role}</Pill> : <span className="text-warn">none</span>}
+          {role && role in ROLES && <span className="text-muted">{ROLES[role as Role]}</span>}
         </div>
-        <p className="text-muted">
-          {adminTaken
-            ? 'An admin exists. Asking again creates a request the current admin approves or rejects below.'
-            : 'No admin yet: the first identity to claim it wins. Do this right after publishing the module.'}{' '}
-          The engine claims the <span className="font-mono">engine</span> role on its first boot.
-        </p>
-        <ErrorText error={error} onClose={clear} />
-
-        {!ready ? (
-          <div className="text-muted">subscribing…</div>
-        ) : ops.length === 0 ? (
-          <Empty title="No operators">Nobody has claimed admin or engine yet.</Empty>
-        ) : (
-          <TableWrap>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Identity</th>
-                  <th>Role</th>
-                  <th className="r">Since</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ops.map(o => (
-                  <tr key={o.identity.toHexString()}>
-                    <td className="num text-ink" title={o.identity.toHexString()}>
-                      {shortHex(o.identity.toHexString(), 16)}
-                      {sameIdentity(o.identity, identity) && <span className="ml-1.5 font-sans text-accent">(you)</span>}
-                    </td>
-                    <td className="font-mono text-[11px] uppercase">{o.role}</td>
-                    <td className="num r text-muted" title={dateTime(tsMs(o.createdAt))}>
-                      {relTime(tsMs(o.createdAt), now)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
-        )}
-
-        <div>
-          <div className="mb-1 text-[10.5px] uppercase tracking-wide text-muted">Pending requests · {open.length}</div>
-          {open.length === 0 ? (
-            <div className="text-muted">None.</div>
-          ) : (
-            <ul className="divide-y divide-line rounded-md border border-line">
-              {open.map(r => (
-                <li key={r.id.toString()} className="flex flex-wrap items-center gap-2 px-3 py-2">
-                  <span className="num text-ink" title={r.identity.toHexString()}>
-                    {shortHex(r.identity.toHexString(), 16)}
-                  </span>
-                  <span className="text-muted">wants</span>
-                  <span className="font-mono uppercase">{r.role}</span>
-                  <span className="num text-muted">{relTime(tsMs(r.createdAt), now)}</span>
-                  <span className="ml-auto flex gap-1.5">
-                    <Button size="sm" disabled={!isAdmin || pending} title={isAdmin ? undefined : 'Admins only'} onClick={() => void run(() => resolve({ requestId: r.id, approve: true }))}>
-                      Approve
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={!isAdmin || pending} onClick={() => void run(() => resolve({ requestId: r.id, approve: false }))}>
-                      Reject
-                    </Button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {recent.length > 0 && (
-            <div className="mt-2 space-y-0.5 text-[11px] text-muted">
-              {recent.map(r => (
-                <div key={r.id.toString()}>
-                  {shortHex(r.identity.toHexString())} → {r.role}: {r.status}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        {role === 'admin' ? <ManageOperators /> : ready && <HowToGetARole hasRole={!!role} />}
       </div>
     </Card>
+  );
+}
+
+function HowToGetARole({ hasRole }: { hasRole: boolean }) {
+  const { identity } = useSpacetimeDB();
+  const [copied, setCopied] = useState(false);
+  if (!identity) return null;
+  const { uri, db } = connectionTarget();
+  const command = `spacetime call --server ${uri.replace(/^ws/, 'http')} ${db} grant_operator '"0x${identity.toHexString()}"' '"admin"'`;
+  return (
+    <>
+      <p className="text-muted">
+        {hasRole ? 'Only an admin can change roles.' : 'Without a role this browser sees no sessions and cannot start one.'} Send your identity (under
+        Connection) to an admin. If this is your own deployment, run this with the login that published the module:
+      </p>
+      <div className="flex items-start gap-2 rounded-md border border-line px-3 py-2">
+        <code className="num min-w-0 flex-1 break-all text-ink">{command}</code>
+        <button
+          type="button"
+          className="shrink-0 text-accent hover:underline"
+          onClick={() => {
+            void navigator.clipboard?.writeText(command).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            });
+          }}
+        >
+          {copied ? 'copied' : 'copy'}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function ManageOperators() {
+  const { identity: me } = useSpacetimeDB();
+  const [ops, ready] = useTable(tables.operatorList);
+  const grant = useReducer(reducers.grantOperator);
+  const revoke = useReducer(reducers.revokeOperator);
+  const { run, pending, error, clear } = useAction();
+  const now = useNow(30_000);
+  const [hex, setHex] = useState('');
+  const [role, setRole] = useState<Role>('member');
+  const id = hex.trim().replace(/^0x/i, '').toLowerCase();
+  const valid = /^[0-9a-f]{64}$/.test(id);
+
+  return (
+    <>
+      <form
+        className="grid items-end gap-2 sm:grid-cols-[1fr_auto_auto]"
+        onSubmit={e => {
+          e.preventDefault();
+          void run(() => grant({ identity: Identity.fromString(id), role })).then(ok => ok && setHex(''));
+        }}
+      >
+        <Field label="Identity" hint={hex && !valid ? '64 hex digits, as shown under Connection' : undefined}>
+          <input className={inputCls} value={hex} onChange={e => setHex(e.target.value)} placeholder="0x…" spellCheck={false} />
+        </Field>
+        <Field label="Role">
+          <select className={inputCls} value={role} onChange={e => setRole(e.target.value as Role)}>
+            {Object.keys(ROLES).map(r => (
+              <option key={r}>{r}</option>
+            ))}
+          </select>
+        </Field>
+        <Button type="submit" variant="primary" disabled={!valid || pending}>
+          Grant
+        </Button>
+      </form>
+      <p className="text-muted">
+        {role}: {ROLES[role]}.
+      </p>
+      <ErrorText error={error} onClose={clear} />
+
+      {!ready ? (
+        <div className="text-muted">subscribing…</div>
+      ) : (
+        <TableWrap>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Identity</th>
+                <th>Role</th>
+                <th className="r">Since</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {ops.map(o => (
+                <tr key={o.identity.toHexString()}>
+                  <td className="num text-ink" title={o.identity.toHexString()}>
+                    {shortHex(o.identity.toHexString(), 16)}
+                    {sameIdentity(o.identity, me) && <span className="ml-1.5 font-sans text-accent">(you)</span>}
+                  </td>
+                  <td className="font-mono text-[11px] uppercase">{o.role}</td>
+                  <td className="num r text-muted" title={dateTime(tsMs(o.createdAt))}>
+                    {relTime(tsMs(o.createdAt), now)}
+                  </td>
+                  <td className="r">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={pending}
+                      onClick={() => {
+                        if (window.confirm(`Revoke ${o.role} from ${shortHex(o.identity.toHexString(), 16)}?`)) void run(() => revoke({ identity: o.identity }));
+                      }}
+                    >
+                      Revoke
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+    </>
   );
 }

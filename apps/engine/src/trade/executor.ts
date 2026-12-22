@@ -3,19 +3,23 @@
 // Paper mode walks the real order book (fresh from the venue), pays the real
 // taker fee (shares × rate × p × (1 − p)) and fills resting maker orders from
 // the public trade tape, behind the size that was queued ahead of them. Live
-// mode sends immediate orders to the venue and books the venue's fill report;
-// it places no resting orders, because a fill that arrives later would not be
-// seen by positions, cash or any limit until venue fills are reconciled.
+// mode records the order, sends it to the venue and books the venue's own trade
+// records (trade/reconcile.ts), now or whenever they arrive; it places no
+// resting orders unless the owner has switched them on.
 // Positions, cash and PnL are kept in SpacetimeDB either way.
+import { printForOutcome } from '../market/tape';
 import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
 import type { Market, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { ref } from '../util/time';
-import { venueFor, type OrderType } from '../venues';
+import { polymarket, venueFor, type OrderType } from '../venues';
+import { polymarketLive, type LiveAck } from '../venues/polymarket';
 import { rowToVenueMarket } from '../market/hub';
+import { leaseProblem } from './lease';
 import { readiness } from './readiness';
+import { reconcilerFor } from './reconcile';
 
 const log = logger('exec');
 
@@ -119,6 +123,66 @@ function paperFill(req: OrderRequest): FillResult {
   return { filled, avgPrice: filled > 0 ? proceeds / filled : 0, fee, status: filled >= req.size - 1e-6 ? 'filled' : filled > 0 ? 'partial' : 'cancelled', externalId: '' };
 }
 
+/** Shares of a position that live SELL orders may already have sold, but whose fills are not booked yet. */
+function sellsInFlight(ctx: EngineCtx, req: OrderRequest): number {
+  let n = 0;
+  for (const o of ctx.conn.db.tradeOrder.sessionId.filter(req.session.id)) {
+    if (o.status === 'open' && o.mode === 'live' && o.side === 'SELL' && o.conditionId === req.market.conditionId && o.outcome === req.outcome) n += Math.max(0, o.size - o.filledSize);
+  }
+  return n;
+}
+
+/**
+ * One order on Polymarket. The row is written before the order is sent, so a
+ * crash or a lost answer leaves a trace that reconciliation can follow, and its
+ * 'open' status keeps the cash reserved until the outcome is known.
+ */
+async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> {
+  const vm = rowToVenueMarket(req.market);
+  const tokenId = req.outcome === 'YES' ? vm.yesTokenId : vm.noTokenId;
+  const nothing = { filled: 0, avgPrice: 0, fee: 0, externalId: '' };
+  const wanted = req.side === 'BUY' ? Math.min(req.size, config.live.maxOrderUsd / Math.max(0.01, req.limitPrice)) : req.size - sellsInFlight(ctx, req);
+  // the venue takes two decimals; rounding up would sell shares we do not have
+  const size = Math.floor(wanted * 100 + 1e-6) / 100;
+  if (!(size > 0)) return { ...nothing, status: 'rejected', error: req.side === 'SELL' ? 'nothing left to sell: earlier sells are still settling' : 'order too small' };
+  const row = {
+    ref: ref('ord'),
+    sessionId: req.session.id,
+    decisionRef: req.decisionRef,
+    conditionId: req.market.conditionId,
+    tokenId,
+    outcome: req.outcome,
+    side: req.side,
+    price: req.limitPrice,
+    size,
+    status: 'open',
+    mode: 'live',
+    externalId: '',
+    filledSize: 0,
+    avgFillPrice: 0,
+    feeUsd: 0,
+    note: req.note.slice(0, 500),
+    strategy: req.plan?.strategy ?? '',
+    targetPrice: req.plan?.targetPrice ?? 0,
+    stopPrice: req.plan?.stopPrice ?? 0,
+    timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
+    queueAhead: 0,
+  };
+  await ctx.conn.reducers.upsertOrders({ orders: [row] });
+  const ack: LiveAck = await polymarket.placeOrder({ market: vm, outcome: req.outcome, tokenId, side: req.side, price: req.limitPrice, size, orderType: req.orderType, postOnly: req.postOnly });
+  const note = (ack.error ? `${req.note} | ${ack.error}` : req.note).slice(0, 500);
+  if (!ack.ok) {
+    const status = ack.unknown ? 'open' : 'rejected';
+    log.warn(ack.unknown ? 'live order sent, outcome unknown' : 'live order rejected', { market: req.market.slug, err: ack.error });
+    await ctx.conn.reducers.upsertOrders({ orders: [{ ...row, status, note }] });
+    return { ...nothing, status, error: ack.error };
+  }
+  await ctx.conn.reducers.upsertOrders({ orders: [{ ...row, externalId: ack.externalId, note }] });
+  const { order, booked } = await reconcilerFor(ctx, polymarketLive).follow(row.ref);
+  return { filled: booked.shares, avgPrice: booked.shares > 0 ? booked.notional / booked.shares : 0, fee: booked.fee, status: order?.status ?? 'open', externalId: ack.externalId };
+}
+
+/** Other venues report the whole fill in their answer. */
 async function liveFill(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> {
   const venue = venueFor(req.market.conditionId);
   const vm = rowToVenueMarket(req.market);
@@ -156,12 +220,18 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
     if (!(held > 0)) return rejected('no position to sell');
     if (req.size > held) req = { ...req, size: held };
   }
+  if (req.side === 'BUY') {
+    // the sizing behind this order is only good while no other worker can size too
+    const lost = leaseProblem();
+    if (lost) return rejected(lost);
+  }
   if (live) {
     const block = liveBlock(ctx, req.session, req.side);
     if (block) return rejected(block);
-    if (req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') {
-      return rejected('live resting orders are off until venue fills are reconciled');
+    if ((req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') && !config.live.restingOrders) {
+      return rejected('live resting orders are off (only the owner may switch them on)');
     }
+    if (venueFor(req.market.conditionId).id === polymarket.id) return executeLive(ctx, req);
   }
   const fill = live ? await liveFill(ctx, req) : paperFill(req);
   const resting = fill.status === 'open';
@@ -253,8 +323,7 @@ export async function simulateRestingOrders(ctx: EngineCtx) {
     let queueAhead = o.queueAhead;
     if (o.side === 'BUY') {
       for (const t of tape.get(o.conditionId) ?? []) {
-        // the tape is in YES terms: a YES buyer is the taker who sells NO at 1 − p
-        const print = o.outcome === 'YES' ? t : { price: 1 - t.price, size: t.size, takerSide: t.takerSide === 'BUY' ? ('SELL' as const) : ('BUY' as const) };
+        const print = printForOutcome(o.outcome as 'YES' | 'NO', t);
         const r = fillRestingBuy({ price: o.price, remaining: remaining - fill, queueAhead }, print);
         fill += r.fill;
         queueAhead = r.queueAhead;

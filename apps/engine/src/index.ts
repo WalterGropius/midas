@@ -15,11 +15,13 @@ import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
-import { equityLinks, equityScan, equityScore } from './equities/run';
+import { ShadowBook } from './intel/shadowbook';
+import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
+import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
 import { scoreReactions, scoreResolutions } from './learn/score';
@@ -35,10 +37,14 @@ import { compileWiki } from './memory/wiki';
 import { ReflexEngine } from './s1/reflexes';
 import { activeProviderName } from './s1/systemone';
 import { connectStdb, ensureEngineRole } from './stdb';
+import { digest } from './report';
 import { decide } from './trade/decide';
+import { bindSessionLeases } from './trade/lease';
 import { markAll } from './trade/portfolio';
+import { reconcilerFor } from './trade/reconcile';
 import { every } from './util/async';
 import { geminiAvailable, llmBackend } from './llm/gemini';
+import { polymarketLive } from './venues/polymarket';
 
 const log = logger('engine');
 
@@ -54,11 +60,13 @@ const HANDLERS: Record<string, Handler> = {
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,
+  'equity-orders': equityOrders,
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,
   coach: coachReflexes,
   arb: scanArb,
+  digest,
 };
 
 async function main() {
@@ -71,6 +79,7 @@ async function main() {
 
   const stdb = await connectStdb();
   await ensureEngineRole(stdb);
+  usage.attach(stdb.conn); // before any model call: budgets start at the day's real spend
   const activity = new ActivityBuffer();
   const ctx: EngineCtx = {
     conn: stdb.conn,
@@ -84,6 +93,7 @@ async function main() {
   ctxRef = ctx;
   await ctx.reflexes.ensureDefaults();
   await ensurePopulation(ctx.conn);
+  bindSessionLeases(ctx.conn); // before any task runs: sizing is exclusive across workers
   if (!geminiAvailable()) log.warn('no Gemini access (set GEMINI_API_KEY or AI_GATEWAY_API_KEY): swarm/Pro/wiki/evolution are idle');
   log.info('providers', { gemini: llmBackend() ?? 'none', s1: activeProviderName() });
 
@@ -108,6 +118,12 @@ async function main() {
       every('schedule', 60_000, () => schedule(ctx), { immediate: false }),
       startTelegram(ctx, ingest)
     );
+    stops.push(reconcilerFor(ctx, polymarketLive).start());
+    // not a ledger task: its trade tape has to be watched by one process without a break
+    if (config.shadow.markets > 0) {
+      const shadow = new ShadowBook(ctx);
+      stops.push(every('shadow', 60_000, () => shadow.tick(), { immediate: false }), () => shadow.close());
+    }
   }
 
   let worker: LedgerWorker | undefined;
@@ -136,6 +152,7 @@ async function main() {
           gemini: llmBackend() ?? false,
           timesfm: Boolean(config.modal.url),
           live: config.live.enabled,
+          liveClient: polymarketLive.configured() ? polymarketLive.status() : undefined,
           done: worker?.completed ?? 0,
           failed: worker?.failed ?? 0,
           spentToday: Number(usage.spent().toFixed(4)),
@@ -143,6 +160,9 @@ async function main() {
       });
     })
   );
+
+  // feed health: only the process that polls has anything to write
+  stops.push(every('feed-health', 60_000, () => feedMonitor.flush(ctx), { immediate: false }));
 
   const shutdown = async (sig: string) => {
     log.info('shutting down', { sig });

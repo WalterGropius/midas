@@ -10,6 +10,12 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
+import {
+  BacktestRunInput,
+} from "./types";
+
 export default {
-  role: __t.string(),
+  get run() {
+    return BacktestRunInput;
+  },
 };

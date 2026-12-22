@@ -1,14 +1,17 @@
 # MIDAS explainer (motion graphic)
 
 A 2:15 motion graphic: a hook short enough to share on social, then the
-architecture, what makes MIDAS different, the markets it targets, and an
-honest $500 × 6-month ROI model.
+architecture, what makes MIDAS different, the markets it targets, and what
+$500 could do in six months if its forecasts are worse than the market price,
+no better, or somewhat better. No strategy has a proven edge yet.
 
 | File | What it is |
 |---|---|
 | `midas-explainer.html` | The animation. One self-contained page (fonts and data inlined) drawing every frame on a canvas as a pure function of time. Open it in a browser to play, scrub or jump between chapters. |
 | `midas-explainer.mp4` | 1920×1080, 30 fps, H.264, silent. Fits X/Twitter's 2:20 limit. |
-| `roi-sim.ts` | The Monte Carlo behind the ROI chapter. Writes its results into the page. |
+| `roi-sim.ts` | The Monte Carlo behind the $500 chapter. Writes its results into the page. |
+| `measure-markets.mjs` | Samples live Polymarket quotes for the model and writes `market-sample.json`. |
+| `market-sample.json` | The sample in use: price, spread, fee rate, tick and depth per market, with its date. |
 | `render.mjs` | Renders the page to MP4 frame by frame (no screen recording, so no dropped frames). |
 
 ## Storyboard
@@ -24,40 +27,55 @@ honest $500 × 6-month ROI model.
 | 1:16 | Infrastructure | Vercel + SpacetimeDB + Modal; the engine is killed and resumes from the tables. |
 | 1:26 | Why it's different | Six documented failure modes of LLM traders and MIDAS's answer to each. |
 | 1:37 | Where it hunts | 15–85¢, 3–90 days out, thinner and second-order markets, neg-risk sets, low fees. |
-| 1:48 | $500 × 6 months | Fan chart of three edge scenarios, the LLM bill, the aggressive preset. |
+| 1:48 | $500 × 6 months | Nobody knows yet: fan chart of three what-ifs including the losing one, the LLM bill, how often the kill switch trips, and the live gate. |
 | 2:08 | Outro | Paper by default. Live behind a triple gate. Only ground truth teaches. |
 
-## How honest is the ROI chapter?
+## What the $500 chapter does and does not say
 
-MIDAS has no live track record yet (v0.1 is paper-first, and real money is
-refused until the readiness gate passes), so the video shows a scenario model,
-not results, and says so on screen.
+MIDAS has no track record, no backtest result and no shadow-book result yet,
+so no strategy has a proven edge and the chapter is not a forecast of returns.
+It shows what happens **if** the forecasts mislead, add nothing, or add
+something. Live trading stays refused until the paper record passes the
+readiness gate.
 
-- **What is real code:** `sizePosition` (fractional Kelly walked through the
-  book), `maxStakeUsd` (3% per market, 40% gross, cash), `circuitBreaker`
-  (−5% day pause, −15% drawdown kill), Polymarket's `p(1−p)` taker fee, the
-  value-trade hurdle and the reaction-trade target/stop rules — all from
-  `@midas/core` and `apps/engine/src/trade/decide.ts`.
-- **What is assumed:** how much of the edge the system claims is real. Value
-  trades blend the forecast with the market at `modelTrust` 0.25, so the
-  claimed edge is 0.25 × the raw disagreement. If the truly optimal weight is
-  w*, the real edge is w*/0.25 of the claim:
-  - **bull** w* = 0.20, the research optimum (Halawi et al.: 4:1 crowd:model)
-  - **base** w* = 0.10
-  - **bear** w* = 0, the forecasts add nothing beyond the price
-- **Also assumed:** 2.5 gate-clearing candidates a day (55% of them news
-  reactions), spreads of 1–4¢, a 55% fill rate on resting maker orders with 0.75 pt
-  of adverse selection, and an LLM budget of $1/day (`MIDAS_LLM_DAILY_BUDGET_USD`).
-- **Conservative choices:** value trades are held to a binary payoff, a
-  kill-switch trip ends the six months, and markets are treated as
-  independent.
+Every input in `roi-sim.ts` is a named constant tagged with its source and date:
 
-Change any of these at the top of `roi-sim.ts` and re-run it; the chart, the
-cards and the cost box all read the new numbers.
+- **CODE** — taken from this repo: `sizePosition`, `maxStakeUsd` and
+  `circuitBreaker` from `@midas/core` with the balanced preset, the gates and
+  exit rule in `trade/strategies.ts`, the depth cap in `trade/decide.ts`, the
+  live bankroll and order caps in `config.ts`.
+- **MEASURED** — `market-sample.json`: 161 open markets at 15–85¢ and at least
+  72 h from resolution, out of the 993 busiest, on 2026-12-21. Spread 1¢ at the
+  median and 3¢ at the 90th percentile. Busy markets are tighter than the rest,
+  so this flatters execution slightly.
+- **DOCS** — Polymarket's fee formula and rates, and maker rebates that start
+  at $200,000 of 30-day volume, so zero here (checked 2026-12-21).
+- **ASSUMPTION** — how much of the claimed edge is real, trades per day, size
+  of moves, holding times, that resting orders keep none of the spread they
+  appear to earn, and $1/day of LLM calls. Nobody has measured these for MIDAS.
+
+Results of the run in the page (4,000 paths each, $500 start, before LLM cost):
+
+| What if the forecasts… | Median | Middle 80% | Paths that lose | Kill switch tripped |
+|---|---|---|---|---|
+| mislead (w* = −0.10) | $418 | $347–$520 | 86% | 100% |
+| add nothing (w* = 0) | $459 | $372–$625 | 67% | 99% |
+| deserve half the best published weight (w* = 0.10) | $544 | $408–$979 | 38% | 91% |
+
+w* is the weight the forecast deserves against the market price; the code uses
+0.25, so the real edge is w*/0.25 of what the system claims. The middle 80%
+shows luck within one what-if, not uncertainty about which one is true.
+
+Not modelled: correlated markets, per-strategy capital budgets, exits of value
+trades before resolution.
+
+When backtest or shadow-book numbers exist, use them in place of the
+assumptions.
 
 ## Regenerate
 
 ```bash
+NODE_USE_ENV_PROXY=1 node docs/explainer/measure-markets.mjs   # fresh quotes (the variable matters only behind a proxy)
 npx tsx docs/explainer/roi-sim.ts            # re-run the Monte Carlo, update the page
 npm install --no-save playwright-core        # once; uses an installed Chromium
 CHROMIUM_PATH=/path/to/chromium node docs/explainer/render.mjs

@@ -21,6 +21,46 @@ jobs:
       - name: Build static UI
         run: npm run build
 
+  # The module, its generated bindings and the engine, against a real SpacetimeDB.
+  spacetimedb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Read the pinned SpacetimeDB version
+        id: stdb
+        run: echo "version=$(node -p "require('./spacetimedb/package.json').dependencies.spacetimedb")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cli
+        with:
+          path: ~/spacetime-bin
+          key: spacetime-${{ steps.stdb.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Download the SpacetimeDB CLI
+        if: steps.cli.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/spacetime-bin
+          curl -fsSL --retry 3 "https://github.com/clockworklabs/SpacetimeDB/releases/download/v${{ steps.stdb.outputs.version }}/spacetime-x86_64-unknown-linux-gnu.tar.gz" | tar xz -C ~/spacetime-bin
+          ln -sf spacetimedb-cli ~/spacetime-bin/spacetime
+      - run: echo "$HOME/spacetime-bin" >> "$GITHUB_PATH"
+      - run: spacetime --version
+      - name: Generated bindings match the schema
+        run: |
+          npm run stdb:generate
+          git add --intent-to-add packages/stdb-bindings
+          git diff --exit-code -- packages/stdb-bindings
+      - name: Install faketime (the day-roll test moves the server's clock)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq faketime
+      - name: Reducer tests
+        working-directory: apps/engine
+        run: npx vitest run --config test/stdb/vitest.config.ts
+      - name: Smoke run without provider keys
+        run: scripts/smoke.sh
+
   python:
     runs-on: ubuntu-latest
     steps:

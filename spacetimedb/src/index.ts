@@ -2,20 +2,28 @@
 //
 // Reducers are transactional and deterministic: no network, no clocks, no
 // Math.random. Time comes from ctx.timestamp, identity from ctx.sender.
-// Clients (the Next.js UI, engine workers) read everything via subscriptions.
+// Clients (the Next.js UI, engine workers) read everything via subscriptions,
+// limited to the rows access.ts lets them see.
+//
+// Every reducer a client can call starts with one of the require… checks below,
+// before it looks at anything else. apps/engine/test/access.test.ts holds the
+// reducer × role table and fails for a reducer that is not in it.
 import spacetimedb, {
   ActivityInput,
   AgentForecastInput,
   AgentForecastScoreInput,
   AgentInput,
+  BacktestRunInput,
   CalibrationOutcomeInput,
   CalibrationSampleInput,
   CalibratorInput,
   DecisionInput,
   EquityLinkInput,
+  EquityOrderInput,
   EquityPointInput,
   EquityScoreInput,
   EquitySignalInput,
+  FeedPollInput,
   OpportunityInput,
   IntelConfig,
   LlmUsageInput,
@@ -25,6 +33,8 @@ import spacetimedb, {
   NewsInput,
   NewsTriageInput,
   OrderInput,
+  PathBandInput,
+  PathBandScoreInput,
   PathForecastInput,
   FillInput,
   SessionMarkInput,
@@ -34,23 +44,36 @@ import spacetimedb, {
   RiskConfig,
   SeedFileInput,
   SessionMarketInput,
+  ShadowAccrualInput,
+  ShadowMarkoutInput,
+  ShadowQuoteInput,
+  ShadowQuoteUpdateInput,
   SignalInput,
   SignalScoreInput,
+  StrategyCap,
   TaskInput,
   TaskUsageInput,
   TrialInput,
   housekeepingTimer,
+  recordRows,
 } from './schema';
 import { t, SenderError, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
-import { ScheduleAt, Timestamp, type Infer } from 'spacetimedb';
+import { ScheduleAt, Timestamp, type Identity, type Infer } from 'spacetimedb';
 
 export { default } from './schema';
+export * from './access';
 
 type Ctx = ReducerCtx<InferSchema<typeof spacetimedb>>;
 
 const MICROS_PER_SEC = 1_000_000n;
 const SESSION_STATUSES = ['running', 'paused', 'stopped', 'killed', 'pending_approval', 'archived'];
+const ROLES = ['admin', 'engine', 'member'];
 const TASK_TERMINAL = ['done', 'failed', 'cancelled'];
+const EQUITY_ORDER_FINAL = ['filled', 'cancelled', 'rejected', 'expired'];
+// in the order an order moves through them
+const EQUITY_ORDER_STATUSES = ['pending', 'submitted', 'partial', ...EQUITY_ORDER_FINAL];
+// strategies that open positions in a session, i.e. the ones a cap can apply to
+const CAPPABLE_STRATEGIES = ['reaction', 'value', 'arb', 'carry'];
 
 // ───────────────────────────── helpers (not exported) ─────────────────────────────
 
@@ -89,16 +112,68 @@ function isEngine(ctx: Ctx): boolean {
   return role === 'engine' || role === 'admin';
 }
 
+// Anyone can connect, so an identity means nothing until an admin gives it a role.
+function requireRole(ctx: Ctx) {
+  if (!operatorRole(ctx)) throw new SenderError('this identity has no role: an admin has to grant one (Settings → Operators)');
+}
+
 function requireSession(ctx: Ctx, sessionId: bigint) {
   const s = ctx.db.session.id.find(sessionId);
   if (!s) throw new SenderError(`session ${sessionId} not found`);
   return s;
 }
 
-function requireOwnerOrEngine(ctx: Ctx, sessionId: bigint) {
+// The role is checked as well, so revoking it also takes away control of the
+// sessions that identity created.
+function requireOwner(ctx: Ctx, sessionId: bigint) {
+  requireRole(ctx);
   const s = requireSession(ctx, sessionId);
-  if (!s.owner.equals(ctx.sender) && !isEngine(ctx)) throw new SenderError('not your session');
+  if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
   return s;
+}
+
+function requireOwnerOrEngine(ctx: Ctx, sessionId: bigint) {
+  return isEngine(ctx) ? requireSession(ctx, sessionId) : requireOwner(ctx, sessionId);
+}
+
+/**
+ * Brings one identity's session_access rows in line with its role and the
+ * sessions it owns. Called wherever either changes, and on connect, which is
+ * what fills the table on a database that was published before it existed.
+ */
+function syncAccess(ctx: Ctx, viewer: Identity) {
+  const role = ctx.db.operator.identity.find(viewer)?.role;
+  const want = new Set<bigint>(role ? [0n] : []);
+  const all = role === 'admin' || role === 'engine';
+  for (const s of all ? ctx.db.session.iter() : ctx.db.session.owner.filter(viewer)) want.add(s.id);
+  for (const a of [...ctx.db.sessionAccess.viewer.filter(viewer)]) {
+    if (!want.delete(a.sessionId)) ctx.db.sessionAccess.id.delete(a.id);
+  }
+  for (const sessionId of want) ctx.db.sessionAccess.insert({ id: 0n, viewer, sessionId });
+}
+
+/** After sessions were added: their owners, and everyone who sees all sessions. */
+function syncAccessForNewSessions(ctx: Ctx, owners: Identity[]) {
+  const viewers = new Map(owners.map(o => [o.toHexString(), o]));
+  for (const o of ctx.db.operator.iter()) if (o.role !== 'member') viewers.set(o.identity.toHexString(), o.identity);
+  for (const v of viewers.values()) syncAccess(ctx, v);
+}
+
+function requireAnotherAdmin(ctx: Ctx, than: Identity) {
+  if (ctx.db.operator.identity.find(than)?.role !== 'admin') return;
+  const others = [...ctx.db.operator.iter()].some(o => o.role === 'admin' && !o.identity.equals(than));
+  if (!others) throw new SenderError('that is the last admin: make another identity admin first');
+}
+
+function shortId(identity: Identity): string {
+  return `${identity.toHexString().slice(0, 12)}…`;
+}
+
+function setRole(ctx: Ctx, identity: Identity, role: string) {
+  const existing = ctx.db.operator.identity.find(identity);
+  if (existing) ctx.db.operator.identity.update({ ...existing, role });
+  else ctx.db.operator.insert({ identity, role, createdAt: ctx.timestamp });
+  syncAccess(ctx, identity);
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -115,6 +190,17 @@ function slugify(s: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 48) || 'session'
   );
+}
+
+function sanitizeCaps(caps: Infer<typeof StrategyCap>[]): Infer<typeof StrategyCap>[] {
+  const byStrategy = new Map<string, number>();
+  for (const c of caps) {
+    // a cap on a misspelt name would silently limit nothing
+    if (!CAPPABLE_STRATEGIES.includes(c.strategy)) throw new SenderError(`strategy cap: unknown strategy "${c.strategy}"`);
+    // clamp turns a non-number into 0, so an unreadable cap allows nothing; of two caps the lower one holds
+    byStrategy.set(c.strategy, Math.min(byStrategy.get(c.strategy) ?? 1, clamp(c.maxPct, 0, 1)));
+  }
+  return [...byStrategy].map(([strategy, maxPct]) => ({ strategy, maxPct }));
 }
 
 function sanitizeRisk(r: Infer<typeof RiskConfig>): Infer<typeof RiskConfig> {
@@ -305,9 +391,21 @@ export const init = spacetimedb.init(ctx => {
     job: 'prune',
   });
   ctx.db.globalFlag.insert({ key: 'halt_all', value: 'false', updatedAt: ctx.timestamp });
+  // Here the sender is the identity that published the module: it is the first
+  // admin, and every other role is granted by an admin.
+  setRole(ctx, ctx.sender, 'admin');
 });
 
-export const onConnect = spacetimedb.clientConnected(_ctx => {});
+export const onConnect = spacetimedb.clientConnected(ctx => {
+  const invite = ctx.db.operatorInvite.identity.find(ctx.sender);
+  if (invite && ROLES.includes(invite.role)) {
+    ctx.db.operatorInvite.identity.delete(ctx.sender);
+    setRole(ctx, ctx.sender, invite.role);
+    logActivity(ctx, 0n, 'warn', 'operator', `${invite.role}: ${shortId(ctx.sender)} by invitation of the database owner`);
+    return;
+  }
+  syncAccess(ctx, ctx.sender);
+});
 
 export const onDisconnect = spacetimedb.clientDisconnected(_ctx => {});
 
@@ -361,60 +459,57 @@ export const housekeeping = spacetimedb.reducer(
       for (const u of [...ctx.db.llmUsage.iter()]) {
         if (t0 - u.hour.microsSinceUnixEpoch > 30n * day) ctx.db.llmUsage.key.delete(u.key);
       }
+      for (const l of [...ctx.db.sessionLease.iter()]) {
+        if (t0 - l.expiresAt.microsSinceUnixEpoch > day) ctx.db.sessionLease.sessionId.delete(l.sessionId);
+      }
+      for (const q of [...ctx.db.shadowQuote.iter()]) {
+        // A quote that never filled has nothing left to say once its rewards are
+        // in shadow_quote_day; fills are the evidence and stay for a quarter.
+        const keepDays = q.filledShares > 0 || q.status === 'open' ? 90n : 1n;
+        if (t0 - q.placedAt.microsSinceUnixEpoch > keepDays * day) ctx.db.shadowQuote.ref.delete(q.ref);
+      }
+      for (const b of [...ctx.db.pathBand.iter()]) {
+        // as long as the price bars it is scored against
+        if (t0 - b.createdAt.microsSinceUnixEpoch > 14n * day) ctx.db.pathBand.key.delete(b.key);
+      }
     }
   }
 );
 
 // ─────────────────────────────── operators ───────────────────────────────
 
-// First caller per role wins (trust-on-first-use). Claim 'admin' from the UI
-// right after publishing; the engine claims 'engine' on first boot. Later
-// claims become requests an admin must approve.
-export const claimOperator = spacetimedb.reducer({ role: t.string() }, (ctx, { role }) => {
-  if (role !== 'admin' && role !== 'engine') throw new SenderError('role must be admin|engine');
-  const existing = ctx.db.operator.identity.find(ctx.sender);
-  if (existing) {
-    if (existing.role === role || existing.role === 'admin') return;
-  }
-  const roleTaken = [...ctx.db.operator.iter()].some(o => o.role === role);
-  if (!roleTaken && !existing) {
-    ctx.db.operator.insert({ identity: ctx.sender, role, createdAt: ctx.timestamp });
-    logActivity(ctx, 0n, 'info', 'operator', `${role} claimed by ${ctx.sender.toHexString().slice(0, 12)}…`);
-    return;
-  }
-  for (const r of ctx.db.operatorRequest.iter()) {
-    if (r.identity.equals(ctx.sender) && r.role === role && r.status === 'pending') return;
-  }
-  ctx.db.operatorRequest.insert({
-    id: 0n,
-    identity: ctx.sender,
-    role,
-    status: 'pending',
-    createdAt: ctx.timestamp,
-  });
-});
-
-export const resolveOperatorRequest = spacetimedb.reducer(
-  { requestId: t.u64(), approve: t.bool() },
-  (ctx, { requestId, approve }) => {
+// The publisher is the first admin (see init). Nobody can claim or ask for a
+// role here: a request would let any stranger write to the database.
+export const grantOperator = spacetimedb.reducer(
+  { identity: t.identity(), role: t.string() },
+  (ctx, { identity, role }) => {
     requireAdmin(ctx);
-    const req = ctx.db.operatorRequest.id.find(requestId);
-    if (!req || req.status !== 'pending') throw new SenderError('no such pending request');
-    ctx.db.operatorRequest.id.update({ ...req, status: approve ? 'approved' : 'rejected' });
-    if (!approve) return;
-    const existing = ctx.db.operator.identity.find(req.identity);
-    if (existing) ctx.db.operator.identity.update({ ...existing, role: req.role });
-    else ctx.db.operator.insert({ identity: req.identity, role: req.role, createdAt: ctx.timestamp });
+    if (!ROLES.includes(role)) throw new SenderError(`role must be ${ROLES.join('|')}`);
+    if (role !== 'admin') requireAnotherAdmin(ctx, identity);
+    setRole(ctx, identity, role);
+    logActivity(ctx, 0n, 'warn', 'operator', `${role}: ${shortId(identity)} by ${shortId(ctx.sender)}`);
   }
 );
 
+export const revokeOperator = spacetimedb.reducer({ identity: t.identity() }, (ctx, { identity }) => {
+  requireAdmin(ctx);
+  if (!ctx.db.operator.identity.find(identity)) throw new SenderError('that identity has no role');
+  requireAnotherAdmin(ctx, identity);
+  ctx.db.operator.identity.delete(identity);
+  syncAccess(ctx, identity);
+  logActivity(ctx, 0n, 'warn', 'operator', `revoked: ${shortId(identity)} by ${shortId(ctx.sender)}`);
+});
+
 // 'halt_all' = 'true' stops every order everywhere (engine and UI kill switch).
+// Releasing it takes a human. The engine is let through because its control API
+// releases for a caller with the admin token (connectors/control.ts); it never
+// does so by itself.
 export const setFlag = spacetimedb.reducer({ key: t.string(), value: t.string() }, (ctx, { key, value }) => {
   requireEngine(ctx);
   const row = ctx.db.globalFlag.key.find(key);
   if (row) ctx.db.globalFlag.key.update({ ...row, value, updatedAt: ctx.timestamp });
   else ctx.db.globalFlag.insert({ key, value, updatedAt: ctx.timestamp });
-  logActivity(ctx, 0n, 'warn', 'flag', `${key} = ${value}`);
+  logActivity(ctx, 0n, 'warn', 'flag', `${key} = ${value} by ${operatorRole(ctx)} ${shortId(ctx.sender)}`);
 });
 
 // ──────────────────────────────── sessions ────────────────────────────────
@@ -425,12 +520,15 @@ export const createSession = spacetimedb.reducer(
     mode: t.string(),
     bankrollUsd: t.f64(),
     risk: RiskConfig,
+    // absent: no caps on a new session, no change on an existing one; []: remove them all
+    strategyCaps: t.option(t.array(StrategyCap)),
     intel: IntelConfig,
     thesis: t.string(),
     markets: t.array(SessionMarketInput),
     files: t.array(SeedFileInput),
   },
   (ctx, args) => {
+    requireRole(ctx);
     const name = args.name.trim().slice(0, 120);
     if (!name) throw new SenderError('name required');
     if (!(args.bankrollUsd > 0) || args.bankrollUsd > 10_000_000) throw new SenderError('bankroll out of range');
@@ -458,7 +556,9 @@ export const createSession = spacetimedb.reducer(
       thesis: args.thesis.slice(0, 20_000),
       createdAt: ctx.timestamp,
       updatedAt: ctx.timestamp,
+      strategyCaps: sanitizeCaps(args.strategyCaps ?? []),
     });
+    syncAccessForNewSessions(ctx, [ctx.sender]);
     for (const m of args.markets) addSessionMarketRow(ctx, row.id, m);
     for (const f of args.files) upsertSeedFileRow(ctx, row.id, f.path, f.kind, f.content, 'user');
     logActivity(ctx, row.id, 'info', 'session', `session "${name}" created (${mode}, $${args.bankrollUsd})`);
@@ -471,12 +571,12 @@ export const updateSessionConfig = spacetimedb.reducer(
     name: t.string(),
     bankrollUsd: t.f64(),
     risk: RiskConfig,
+    strategyCaps: t.option(t.array(StrategyCap)),
     intel: IntelConfig,
     thesis: t.string(),
   },
   (ctx, args) => {
-    const s = requireSession(ctx, args.sessionId);
-    if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+    const s = requireOwner(ctx, args.sessionId);
     if (!(args.bankrollUsd > 0)) throw new SenderError('bankroll must be positive');
     // Changing the bankroll is a deposit/withdrawal against cash.
     const delta = args.bankrollUsd - s.bankrollUsd;
@@ -492,6 +592,8 @@ export const updateSessionConfig = spacetimedb.reducer(
       intel: sanitizeIntel(args.intel),
       thesis: args.thesis.slice(0, 20_000),
       updatedAt: ctx.timestamp,
+      // a client that does not know about caps must not lift them by saving a form
+      strategyCaps: args.strategyCaps ? sanitizeCaps(args.strategyCaps) : s.strategyCaps,
     });
   }
 );
@@ -516,8 +618,7 @@ export const setSessionStatus = spacetimedb.reducer(
 export const setSessionMode = spacetimedb.reducer(
   { sessionId: t.u64(), mode: t.string() },
   (ctx, { sessionId, mode }) => {
-    const s = requireSession(ctx, sessionId);
-    if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+    const s = requireOwner(ctx, sessionId);
     if (mode !== 'paper' && mode !== 'live') throw new SenderError('mode must be paper|live');
     const open = [...ctx.db.position.sessionId.filter(sessionId)].some(p => !p.closed);
     if (open) throw new SenderError('close positions before switching mode');
@@ -559,6 +660,34 @@ export const approveLive = spacetimedb.reducer(
   }
 );
 
+/**
+ * Takes the session's lease if it is free, expired or already ours (which
+ * renews it). Losing is not an error: the caller reads the row afterwards and
+ * goes ahead only if `holder` is its own.
+ */
+export const acquireSessionLease = spacetimedb.reducer(
+  { sessionId: t.u64(), holder: t.string(), ttlMs: t.u32() },
+  (ctx, { sessionId, holder, ttlMs }) => {
+    requireEngine(ctx);
+    if (!holder) throw new SenderError('holder required');
+    requireSession(ctx, sessionId);
+    const t0 = now(ctx);
+    const row = { sessionId, holder, expiresAt: ts(t0 + BigInt(Math.round(clamp(ttlMs, 1_000, 300_000))) * 1000n) };
+    const held = ctx.db.sessionLease.sessionId.find(sessionId);
+    if (!held) ctx.db.sessionLease.insert(row);
+    else if (held.holder === holder || held.expiresAt.microsSinceUnixEpoch <= t0) ctx.db.sessionLease.sessionId.update(row);
+  }
+);
+
+export const releaseSessionLease = spacetimedb.reducer(
+  { sessionId: t.u64(), holder: t.string() },
+  (ctx, { sessionId, holder }) => {
+    requireEngine(ctx);
+    // a worker whose lease ran out must not release the next holder's
+    if (ctx.db.sessionLease.sessionId.find(sessionId)?.holder === holder) ctx.db.sessionLease.sessionId.delete(sessionId);
+  }
+);
+
 export const addSessionMarket = spacetimedb.reducer(
   { sessionId: t.u64(), market: SessionMarketInput },
   (ctx, { sessionId, market }) => {
@@ -568,6 +697,7 @@ export const addSessionMarket = spacetimedb.reducer(
 );
 
 export const removeSessionMarket = spacetimedb.reducer({ id: t.u64() }, (ctx, { id }) => {
+  requireRole(ctx);
   const row = ctx.db.sessionMarket.id.find(id);
   if (!row) return;
   requireOwnerOrEngine(ctx, row.sessionId);
@@ -586,10 +716,10 @@ export const upsertSeedFile = spacetimedb.reducer(
 );
 
 export const deleteSeedFile = spacetimedb.reducer({ id: t.u64() }, (ctx, { id }) => {
+  requireRole(ctx);
   const f = ctx.db.seedFile.id.find(id);
   if (!f) return;
-  const s = requireSession(ctx, f.sessionId);
-  if (!s.owner.equals(ctx.sender)) throw new SenderError('not your session');
+  requireOwner(ctx, f.sessionId);
   ctx.db.seedFile.id.delete(id);
 });
 
@@ -827,9 +957,9 @@ function openPositionRow(ctx: Ctx, sessionId: bigint, conditionId: string, outco
 /**
  * Books one fill against the open position and the session's cash in a single
  * transaction, so concurrent workers can never lose each other's updates.
+ * Returns false when there was nothing to sell and nothing was booked.
  */
-export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f }) => {
-  requireEngine(ctx);
+function applyFill(ctx: Ctx, f: Infer<typeof FillInput>): boolean {
   if (f.side !== 'BUY' && f.side !== 'SELL') throw new SenderError(`bad side ${f.side}`);
   if (!(f.shares > 0) || !(f.price >= 0 && f.price <= 1) || !(f.fee >= 0)) throw new SenderError('bad fill');
   const s = requireSession(ctx, f.sessionId);
@@ -877,7 +1007,7 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
       });
     }
   } else {
-    if (!pos) return;
+    if (!pos) return false;
     const sold = Math.min(pos.shares, f.shares);
     const proceeds = sold * f.price - f.fee;
     // costUsd carries the entry fees, so realized PnL is net of fees on both sides.
@@ -911,7 +1041,50 @@ export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill: f
     peakEquityUsd: Math.max(s.peakEquityUsd, equity),
     updatedAt: ctx.timestamp,
   });
+  return true;
+}
+
+export const bookFill = spacetimedb.reducer({ fill: FillInput }, (ctx, { fill }) => {
+  requireEngine(ctx);
+  applyFill(ctx, fill);
 });
+
+/**
+ * Books a fill the live venue reported, exactly once: the key, the money and the
+ * order's totals change in one transaction, and a key that is already there
+ * changes nothing. A refusal leaves no key behind, so the fill can still be
+ * booked once its cause is fixed. The order's status is the reconciler's to set:
+ * only the venue knows whether more fills will come.
+ */
+export const bookVenueFill = spacetimedb.reducer(
+  { key: t.string(), orderRef: t.string(), tradeId: t.string(), fill: FillInput },
+  (ctx, { key, orderRef, tradeId, fill: f }) => {
+    requireEngine(ctx);
+    if (ctx.db.venueFill.key.find(key)) return;
+    const o = ctx.db.tradeOrder.ref.find(orderRef);
+    if (!o) throw new SenderError(`unknown order ${orderRef}`);
+    // Two spellings of one fill's key would book it twice.
+    if (!tradeId || !o.externalId || key !== `${tradeId}:${o.externalId}`) throw new SenderError(`fill key ${key} does not name trade ${tradeId} and order ${orderRef}`);
+    if (f.sessionId !== o.sessionId || f.conditionId !== o.conditionId || f.outcome !== o.outcome || f.side !== o.side) {
+      throw new SenderError(`fill does not belong to order ${orderRef}`);
+    }
+    // A session can leave live mode while an order is still at the venue; its
+    // fill must not enter the paper record.
+    if (o.mode !== 'live' || requireSession(ctx, o.sessionId).mode !== 'live') throw new SenderError('venue fills are booked in live mode only');
+    // bookFill ignores a sale of nothing. Here the venue did sell something, so
+    // writing the key would hide proceeds that were never booked.
+    if (!applyFill(ctx, f)) throw new SenderError(`no open position to sell for order ${orderRef}`);
+    ctx.db.venueFill.insert({ key, sessionId: o.sessionId, orderRef, tradeId, shares: f.shares, price: f.price, fee: f.fee, bookedAt: ctx.timestamp });
+    const filledSize = o.filledSize + f.shares;
+    ctx.db.tradeOrder.id.update({
+      ...o,
+      filledSize,
+      avgFillPrice: (o.filledSize * o.avgFillPrice + f.shares * f.price) / filledSize,
+      feeUsd: o.feeUsd + f.fee,
+      updatedAt: ctx.timestamp,
+    });
+  }
+);
 
 // ───────────────────────────── agents & evolution ─────────────────────────────
 
@@ -1213,6 +1386,7 @@ export const heartbeat = spacetimedb.reducer(
       status: args.status,
       inflight: args.inflight,
       info: args.info.slice(0, 2000),
+      sessionId: 0n,
     };
     if (ctx.db.engineHeartbeat.workerId.find(args.workerId)) ctx.db.engineHeartbeat.workerId.update(row);
     else ctx.db.engineHeartbeat.insert(row);
@@ -1340,6 +1514,320 @@ export const scoreEquitySignals = spacetimedb.reducer({ scores: t.array(EquitySc
     ctx.db.equitySignal.id.update({ ...row, entryPrice: sc.entryPrice, realizedReturn: sc.realizedReturn, excessReturn: sc.excessReturn, scoredAt: ctx.timestamp });
   }
 });
+
+/**
+ * Creates or advances orders behind equity signals. What was ordered never
+ * changes after the first call, fills only grow, and a finished order is final.
+ */
+export const upsertEquityOrders = spacetimedb.reducer({ orders: t.array(EquityOrderInput) }, (ctx, { orders }) => {
+  requireEngine(ctx);
+  for (const o of orders) {
+    if (!o.ref || !o.signalRef) throw new SenderError('equity order: ref and signalRef required');
+    if (o.mode !== 'paper' && o.mode !== 'sim') throw new SenderError(`equity order ${o.ref}: mode must be paper|sim`);
+    if (o.side !== 'BUY' && o.side !== 'SELL') throw new SenderError(`equity order ${o.ref}: bad side ${o.side}`);
+    if (!EQUITY_ORDER_STATUSES.includes(o.status)) throw new SenderError(`equity order ${o.ref}: bad status ${o.status}`);
+    const amounts = [o.qty, o.filledQty, o.filledAvgPrice, o.feeUsd];
+    if (!(o.qty > 0) || amounts.some(x => !Number.isFinite(x) || x < 0)) throw new SenderError(`equity order ${o.ref}: bad amounts`);
+    const closedAt = EQUITY_ORDER_FINAL.includes(o.status) ? ctx.timestamp : undefined;
+    const old = ctx.db.equityOrder.ref.find(o.ref);
+    if (!old) {
+      ctx.db.equityOrder.insert({ ...o, submittedAt: ctx.timestamp, closedAt, updatedAt: ctx.timestamp, sessionId: 0n });
+      continue;
+    }
+    if (EQUITY_ORDER_FINAL.includes(old.status)) continue;
+    // reports can arrive out of order: neither the status nor a fill goes backwards
+    const newer = o.filledQty >= old.filledQty;
+    const advanced = EQUITY_ORDER_STATUSES.indexOf(o.status) >= EQUITY_ORDER_STATUSES.indexOf(old.status);
+    ctx.db.equityOrder.ref.update({
+      ...old,
+      status: advanced ? o.status : old.status,
+      brokerOrderId: o.brokerOrderId || old.brokerOrderId,
+      filledQty: newer ? o.filledQty : old.filledQty,
+      filledAvgPrice: newer ? o.filledAvgPrice : old.filledAvgPrice,
+      feeUsd: newer ? o.feeUsd : old.feeUsd,
+      exitReason: o.exitReason || old.exitReason,
+      closedAt,
+      updatedAt: ctx.timestamp,
+    });
+  }
+});
+
+// ───────────────────────────── evidence: shadow book, backtests, bands, feeds ─────────────────────────────
+
+/** Places hypothetical quotes; a ref that exists is left alone. */
+export const insertShadowQuotes = spacetimedb.reducer({ quotes: t.array(ShadowQuoteInput) }, (ctx, { quotes }) => {
+  requireEngine(ctx);
+  for (const q of quotes) {
+    if (!q.ref || !q.policy) throw new SenderError('shadow quote: ref and policy required');
+    if (q.side !== 'BUY' && q.side !== 'SELL') throw new SenderError(`shadow quote ${q.ref}: bad side ${q.side}`);
+    if (!(q.price > 0 && q.price < 1) || !(q.size > 0) || !(q.queueAhead >= 0)) throw new SenderError(`shadow quote ${q.ref}: bad price, size or queue`);
+    if (ctx.db.shadowQuote.ref.find(q.ref)) continue;
+    ctx.db.shadowQuote.insert({
+      ...q,
+      placedAt: ctx.timestamp,
+      status: 'open',
+      filledShares: 0,
+      filledAt: undefined,
+      markoutOneMin: undefined,
+      markoutFiveMin: undefined,
+      markoutThirtyMin: undefined,
+      updatedAt: ctx.timestamp,
+    });
+  }
+});
+
+/** Advances open quotes from the trade tape: fills only grow, the queue ahead only shrinks. */
+export const updateShadowQuotes = spacetimedb.reducer({ updates: t.array(ShadowQuoteUpdateInput) }, (ctx, { updates }) => {
+  requireEngine(ctx);
+  for (const u of updates) {
+    const q = ctx.db.shadowQuote.ref.find(u.ref);
+    if (!q || q.status !== 'open') continue;
+    const filledShares = Math.max(q.filledShares, clamp(u.filledShares, 0, q.size));
+    ctx.db.shadowQuote.ref.update({
+      ...q,
+      filledShares,
+      queueAhead: Number.isFinite(u.queueAhead) ? clamp(u.queueAhead, 0, q.queueAhead) : q.queueAhead,
+      filledAt: q.filledAt ?? (filledShares > 0 ? ctx.timestamp : undefined),
+      status: filledShares >= q.size - 1e-6 ? 'filled' : u.cancel ? 'cancelled' : 'open',
+      updatedAt: ctx.timestamp,
+    });
+  }
+});
+
+/** Records what fills were worth later; each horizon is written once. */
+export const scoreShadowQuotes = spacetimedb.reducer({ scores: t.array(ShadowMarkoutInput) }, (ctx, { scores }) => {
+  requireEngine(ctx);
+  const finite = (x: number | undefined) => (x !== undefined && Number.isFinite(x) ? x : undefined);
+  for (const s of scores) {
+    const q = ctx.db.shadowQuote.ref.find(s.ref);
+    if (!q || !(q.filledShares > 0)) continue;
+    ctx.db.shadowQuote.ref.update({
+      ...q,
+      markoutOneMin: q.markoutOneMin ?? finite(s.markoutOneMin),
+      markoutFiveMin: q.markoutFiveMin ?? finite(s.markoutFiveMin),
+      markoutThirtyMin: q.markoutThirtyMin ?? finite(s.markoutThirtyMin),
+      updatedAt: ctx.timestamp,
+    });
+  }
+});
+
+/** Adds one accrual per policy and market to its UTC day; a sample already counted is ignored. */
+export const accrueShadowDays = spacetimedb.reducer({ items: t.array(ShadowAccrualInput) }, (ctx, { items }) => {
+  requireEngine(ctx);
+  const nowMin = Number(now(ctx) / (60n * MICROS_PER_SEC));
+  for (const a of items) {
+    if (!a.policy || !a.conditionId) throw new SenderError('shadow accrual: policy and conditionId required');
+    if (a.sampleMin > nowMin + 2) throw new SenderError('shadow accrual: sample lies in the future');
+    const amounts = [a.rewardUsd, a.fillPnlUsd, a.markoutUsd, a.inventoryShares, a.inventoryMarkUsd];
+    if (amounts.some(x => !Number.isFinite(x))) throw new SenderError('shadow accrual: amounts must be finite');
+    const utc = Math.floor(a.sampleMin / 1440);
+    const key = `${utc}:${a.policy}:${a.conditionId}`;
+    const old = ctx.db.shadowQuoteDay.key.find(key);
+    if (old && a.sampleMin <= old.lastSampleMin) continue;
+    const row = {
+      key,
+      utcDay: utc,
+      policy: a.policy,
+      conditionId: a.conditionId,
+      rewardUsd: (old?.rewardUsd ?? 0) + a.rewardUsd,
+      fillPnlUsd: (old?.fillPnlUsd ?? 0) + a.fillPnlUsd,
+      markoutUsd: (old?.markoutUsd ?? 0) + a.markoutUsd,
+      inventoryShares: a.inventoryShares,
+      inventoryMarkUsd: a.inventoryMarkUsd,
+      minutesQuoted: Math.min(1440, (old?.minutesQuoted ?? 0) + a.minutes),
+      lastSampleMin: a.sampleMin,
+      updatedAt: ctx.timestamp,
+    };
+    if (old) ctx.db.shadowQuoteDay.key.update(row);
+    else ctx.db.shadowQuoteDay.insert(row);
+  }
+});
+
+function requireJson(what: string, text: string) {
+  // cut-off JSON is worse than a refusal, so nothing here is truncated
+  if (text.length > 500_000) throw new SenderError(`${what}: too large (${text.length} characters)`);
+  try {
+    JSON.parse(text);
+  } catch {
+    throw new SenderError(`${what}: not valid JSON`);
+  }
+}
+
+/** Stores a finished backtest; a result that is written is never revised. */
+export const recordBacktestRun = spacetimedb.reducer({ run: BacktestRunInput }, (ctx, { run }) => {
+  requireEngine(ctx);
+  if (!run.id || !run.strategy) throw new SenderError('backtest run: id and strategy required');
+  if (ctx.db.backtestRun.id.find(run.id)) return;
+  requireJson('backtest params', run.params);
+  requireJson('backtest detail', run.detail);
+  if ([run.pnlUsd, run.pnlLowUsd ?? 0, run.pnlHighUsd ?? 0].some(x => !Number.isFinite(x))) throw new SenderError('backtest run: PnL must be finite');
+  ctx.db.backtestRun.insert({ ...run, createdAt: ctx.timestamp });
+});
+
+/** Stores forecast bands before the fact; a band that exists is left alone. */
+export const insertPathBands = spacetimedb.reducer({ bands: t.array(PathBandInput) }, (ctx, { bands }) => {
+  requireEngine(ctx);
+  const nowMin = Number(now(ctx) / (60n * MICROS_PER_SEC));
+  for (const b of bands) {
+    if (!b.conditionId || !b.model || !(b.horizonMin > 0)) throw new SenderError('path band: conditionId, model and horizonMin required');
+    // a "forecast" written after its horizon would be scored on what it already saw
+    if (b.madeAtMin > nowMin + 2 || b.madeAtMin + b.horizonMin <= nowMin) throw new SenderError('path band: must be made now, for a horizon still ahead');
+    if (![b.q10, b.q50, b.q90, b.priceAtMade].every(x => x >= 0 && x <= 1) || b.q10 > b.q50 || b.q50 > b.q90) throw new SenderError('path band: need 0 ≤ q10 ≤ q50 ≤ q90 ≤ 1');
+    const key = `${b.conditionId}:${b.madeAtMin}:${b.horizonMin}:${b.model}`;
+    if (ctx.db.pathBand.key.find(key)) continue;
+    ctx.db.pathBand.insert({ ...b, key, createdAt: ctx.timestamp, realized: undefined, scoredAt: undefined });
+  }
+});
+
+/** Scores bands against the realized price: once, and only after the horizon has passed. */
+export const scorePathBands = spacetimedb.reducer({ scores: t.array(PathBandScoreInput) }, (ctx, { scores }) => {
+  requireEngine(ctx);
+  const nowMin = Number(now(ctx) / (60n * MICROS_PER_SEC));
+  for (const s of scores) {
+    const b = ctx.db.pathBand.key.find(s.key);
+    if (!b || b.scoredAt !== undefined || b.madeAtMin + b.horizonMin > nowMin) continue;
+    if (!(s.realized >= 0 && s.realized <= 1)) continue;
+    ctx.db.pathBand.key.update({ ...b, realized: s.realized, scoredAt: ctx.timestamp });
+  }
+});
+
+/** One row per feed. The failure count and streak are kept here so every worker agrees on them. */
+export const recordFeedPolls = spacetimedb.reducer({ polls: t.array(FeedPollInput) }, (ctx, { polls }) => {
+  requireEngine(ctx);
+  for (const p of polls) {
+    if (!p.feed) throw new SenderError('feed required');
+    const old = ctx.db.feedHealth.feed.find(p.feed);
+    const row = {
+      feed: p.feed,
+      lastOkAt: p.ok ? ctx.timestamp : old?.lastOkAt,
+      consecutiveFailures: p.ok ? 0 : (old?.consecutiveFailures ?? 0) + 1,
+      itemsDay: p.itemsDay,
+      medianLagSec: p.medianLagSec !== undefined && Number.isFinite(p.medianLagSec) ? p.medianLagSec : undefined,
+      failingSince: p.ok ? undefined : (old?.failingSince ?? ctx.timestamp),
+      lastError: p.ok ? '' : p.error.slice(0, 500),
+      updatedAt: ctx.timestamp,
+    };
+    if (old) ctx.db.feedHealth.feed.update(row);
+    else ctx.db.feedHealth.insert(row);
+  }
+});
+
+// ───────────────────────────── restoring the record ─────────────────────────────
+
+interface IdTable<R> {
+  id: { find(id: bigint): R | null | undefined; delete(id: bigint): boolean };
+  insert(row: R): R;
+}
+
+/**
+ * Puts rows back under the ids they had, so everything that refers to them
+ * still does. Inserting an explicit id leaves the id counter where it was, and
+ * the next ordinary insert would then collide with a restored row; so the
+ * counter is walked up to each id instead.
+ */
+function restoreIds<R extends { id: bigint }>(name: string, table: IdTable<R>, rows: R[], same: (a: R, b: R) => boolean) {
+  for (const row of [...rows].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    if (row.id === 0n) throw new SenderError(`${name}: row without an id`);
+    const old = table.id.find(row.id);
+    if (old) {
+      if (same(old, row)) continue;
+      throw new SenderError(`${name} ${row.id} is already a different row: restore into a freshly published database, before the engine starts`);
+    }
+    let placed = table.insert({ ...row, id: 0n });
+    while (placed.id < row.id) {
+      table.id.delete(placed.id);
+      placed = table.insert({ ...row, id: 0n });
+    }
+    if (placed.id !== row.id) {
+      table.id.delete(placed.id);
+      table.insert(row);
+    }
+  }
+}
+
+function sameTime(a: Timestamp, b: Timestamp): boolean {
+  return a.microsSinceUnixEpoch === b.microsSinceUnixEpoch;
+}
+
+/**
+ * Writes exported rows back after a publish that had to wipe the database
+ * (`npm run record:import`). It only ever adds rows that are missing: nothing
+ * that exists is changed, so running it twice is harmless. Live approval is
+ * never restored — a wiped database has to be approved again by an admin.
+ */
+export const restoreRecord = spacetimedb.reducer(
+  {
+    session: t.array(recordRows.session),
+    seedFile: t.array(recordRows.seedFile),
+    sessionMarket: t.array(recordRows.sessionMarket),
+    market: t.array(recordRows.market),
+    newsItem: t.array(recordRows.newsItem),
+    signal: t.array(recordRows.signal),
+    agentForecast: t.array(recordRows.agentForecast),
+    decision: t.array(recordRows.decision),
+    tradeOrder: t.array(recordRows.tradeOrder),
+    venueFill: t.array(recordRows.venueFill),
+    position: t.array(recordRows.position),
+    equityPoint: t.array(recordRows.equityPoint),
+    agent: t.array(recordRows.agent),
+    evolutionTrial: t.array(recordRows.evolutionTrial),
+    memNode: t.array(recordRows.memNode),
+    memEdge: t.array(recordRows.memEdge),
+    llmUsage: t.array(recordRows.llmUsage),
+    calibrationSample: t.array(recordRows.calibrationSample),
+    calibrator: t.array(recordRows.calibrator),
+    reflex: t.array(recordRows.reflex),
+    equityLink: t.array(recordRows.equityLink),
+    equitySignal: t.array(recordRows.equitySignal),
+    equityOrder: t.array(recordRows.equityOrder),
+    shadowQuote: t.array(recordRows.shadowQuote),
+    shadowQuoteDay: t.array(recordRows.shadowQuoteDay),
+    backtestRun: t.array(recordRows.backtestRun),
+    pathBand: t.array(recordRows.pathBand),
+  },
+  (ctx, r) => {
+    requireEngine(ctx);
+    const db = ctx.db;
+    const sessions = r.session.map(s => {
+      const live = s.mode === 'live' && !['killed', 'archived', 'stopped'].includes(s.status);
+      return {
+        ...s,
+        liveApproved: false,
+        status: live ? 'pending_approval' : s.status,
+        statusReason: live ? 'restored: live trading requires admin approval' : s.statusReason,
+      };
+    });
+    const created = <R extends { createdAt: Timestamp }>(a: R, b: R) => sameTime(a.createdAt, b.createdAt);
+    restoreIds('session', db.session, sessions, created);
+    syncAccessForNewSessions(ctx, sessions.map(s => s.owner));
+    restoreIds('seed_file', db.seedFile, r.seedFile, (a, b) => a.sessionId === b.sessionId && a.path === b.path);
+    restoreIds('session_market', db.sessionMarket, r.sessionMarket, (a, b) => sameTime(a.addedAt, b.addedAt));
+    restoreIds('news_item', db.newsItem, r.newsItem, (a, b) => a.hash === b.hash);
+    restoreIds('signal', db.signal, r.signal, (a, b) => a.ref === b.ref);
+    restoreIds('agent_forecast', db.agentForecast, r.agentForecast, created);
+    restoreIds('decision', db.decision, r.decision, (a, b) => a.ref === b.ref);
+    restoreIds('trade_order', db.tradeOrder, r.tradeOrder, (a, b) => a.ref === b.ref);
+    restoreIds('position', db.position, r.position, (a, b) => sameTime(a.openedAt, b.openedAt));
+    restoreIds('equity_point', db.equityPoint, r.equityPoint, (a, b) => sameTime(a.ts, b.ts));
+    restoreIds('agent', db.agent, r.agent, created);
+    restoreIds('evolution_trial', db.evolutionTrial, r.evolutionTrial, created);
+    restoreIds('mem_node', db.memNode, r.memNode, (a, b) => a.key === b.key);
+    restoreIds('mem_edge', db.memEdge, r.memEdge, (a, b) => a.key === b.key);
+    restoreIds('calibration_sample', db.calibrationSample, r.calibrationSample, created);
+    restoreIds('equity_signal', db.equitySignal, r.equitySignal, (a, b) => a.ref === b.ref);
+    for (const x of r.venueFill) if (!db.venueFill.key.find(x.key)) db.venueFill.insert(x);
+    for (const x of r.market) if (!db.market.conditionId.find(x.conditionId)) db.market.insert(x);
+    for (const x of r.llmUsage) if (!db.llmUsage.key.find(x.key)) db.llmUsage.insert(x);
+    for (const x of r.calibrator) if (!db.calibrator.component.find(x.component)) db.calibrator.insert(x);
+    for (const x of r.reflex) if (!db.reflex.key.find(x.key)) db.reflex.insert(x);
+    for (const x of r.equityLink) if (!db.equityLink.key.find(x.key)) db.equityLink.insert(x);
+    for (const x of r.equityOrder) if (!db.equityOrder.ref.find(x.ref)) db.equityOrder.insert(x);
+    for (const x of r.shadowQuote) if (!db.shadowQuote.ref.find(x.ref)) db.shadowQuote.insert(x);
+    for (const x of r.shadowQuoteDay) if (!db.shadowQuoteDay.key.find(x.key)) db.shadowQuoteDay.insert(x);
+    for (const x of r.backtestRun) if (!db.backtestRun.id.find(x.id)) db.backtestRun.insert(x);
+    for (const x of r.pathBand) if (!db.pathBand.key.find(x.key)) db.pathBand.insert(x);
+  }
+);
 
 // ───────────────────────────── System-1 reflexes ─────────────────────────────
 

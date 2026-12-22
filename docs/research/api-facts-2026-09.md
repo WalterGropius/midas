@@ -225,6 +225,7 @@ Sources: https://docs.polymarket.com/llms.txt, `changelog/predictions.md`, `trad
 - CLOB: 9,000 per 10 s general; `/book` 1,500; `/books` 500; `/price` 1,500; `/midpoint` 1,500; `/prices-history` 1,000.
 - CLOB trading: `POST /order` 5,000 per 10 s burst and 120,000 per 10 min sustained. `POST /orders` 2,000 per 10 s. `DELETE /orders` max 1,000 IDs per call. `DELETE /cancel-all` 250 per 10 s.
 - Data API v2: 800 per 10 s general; `/v2/prices-history` 200 per 10 s.
+- **`/v2/trades` is cached for 300 s by URL** (measured 2026-12-21, P05 live hour): repeating a URL can return an old tape; changing a query parameter the API accepts (e.g. `limit`) gets a fresh one. Anything that re-requests recent trades must vary the URL or page by timestamp. The only caller, `scripts/strategy/e1-review/fetch-trades.mjs`, takes its page size from the run's start second (`trades-url.mjs`); the engine and ingest do not call the endpoint (live tape comes from the WebSocket).
 
 ### 2.6 `@polymarket/clob-client-v2` 1.2.0 (d.ts in `node_modules/@polymarket/clob-client-v2/dist`)
 Dependencies are viem ^2 and `@ethersproject/wallet` v5. The signer is `EthersSigner` (ethers **v5** `_signTypedData`) or a viem **`WalletClient`**. ethers v6 is not accepted.

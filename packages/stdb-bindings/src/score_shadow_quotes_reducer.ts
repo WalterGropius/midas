@@ -10,7 +10,12 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
+import {
+  ShadowMarkoutInput,
+} from "./types";
+
 export default {
-  requestId: __t.u64(),
-  approve: __t.bool(),
+  get scores() {
+    return __t.array(ShadowMarkoutInput);
+  },
 };

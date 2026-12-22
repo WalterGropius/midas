@@ -130,4 +130,25 @@ describe('live gate', () => {
       Object.assign(config.live, saved);
     }
   });
+
+  // The triple gate on new risk: the env flag, the admin's approval and the
+  // bankroll cap each refuse a BUY on their own; none of them blocks a SELL.
+  it('refuses a BUY when the flag is off, the session is unapproved or the bankroll is over the cap', async () => {
+    const { config } = await import('../src/config');
+    const { liveBlock } = await import('../src/trade/executor');
+    const saved = { ...config.live };
+    const approved = { liveApproved: true, bankrollUsd: 100 } as never;
+    try {
+      Object.assign(config.live, { enabled: false, privateKey: '0xabc', signatureType: 0, requireReadiness: false, maxSessionBankrollUsd: 500 });
+      expect(liveBlock({} as never, approved)).toBe('MIDAS_LIVE_TRADING is off');
+      expect(liveBlock({} as never, approved, 'SELL')).toBeUndefined();
+      config.live.enabled = true;
+      expect(liveBlock({} as never, { liveApproved: false, bankrollUsd: 100 } as never)).toBe('session not approved for live trading');
+      expect(liveBlock({} as never, { liveApproved: false, bankrollUsd: 100 } as never, 'SELL')).toBeUndefined();
+      expect(liveBlock({} as never, { liveApproved: true, bankrollUsd: 501 } as never)).toMatch(/^bankroll above MIDAS_LIVE_MAX_BANKROLL_USD/);
+      expect(liveBlock({} as never, approved)).toBeUndefined();
+    } finally {
+      Object.assign(config.live, saved);
+    }
+  });
 });

@@ -2,7 +2,8 @@
 // dedupe keys, so any number of leaders can run without double-scheduling.
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
-import { equitiesEnabled } from '../equities/run';
+import { equitiesEnabled, equityOrdersDue } from '../equities/run';
+import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
 
 function bucket(minutes: number): number {
@@ -30,6 +31,9 @@ export async function schedule(ctx: EngineCtx) {
     tasks.push(task('equity-scan', `equity-scan:${bucket(6 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
     tasks.push(task('equity-score', `equity-score:${bucket(12 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
   }
+  if (equityOrdersDue(ctx)) {
+    tasks.push(task('equity-orders', `equity-orders:${bucket(60)}`, {}, { priority: 6, maxAttempts: 1 }));
+  }
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));
   tasks.push(task('evolve', `evolve:${bucket(l.evolveEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
@@ -38,5 +42,8 @@ export async function schedule(ctx: EngineCtx) {
     if (s.status !== 'running' && s.status !== 'paused') continue;
     tasks.push(task('wiki', `wiki:${s.id}:${bucket(l.wikiEveryMin)}`, { sessionId: s.id.toString() }, { sessionId: s.id, priority: 3, maxAttempts: 1 }));
   }
+  // one attempt and one key per UTC day: however many engines run, the digest is sent at most once
+  const day = digestDay(Date.now());
+  if (day !== undefined && ctx.alerts.configured()) tasks.push(task('digest', `digest:${day}`, {}, { priority: 1, maxAttempts: 1 }));
   await ctx.conn.reducers.enqueueTasks({ tasks });
 }

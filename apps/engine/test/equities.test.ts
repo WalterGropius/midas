@@ -4,17 +4,21 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTickerIndex,
   extractCustomerMentions,
+  extractTaggedCustomers,
   fetchCustomerLinks,
   filingText,
+  hadName,
   latestFilings,
   loadTickerIndex,
   normalizeCompanyName,
+  parseNameLookup,
   parseSubmissions,
   parseTickerFile,
   resolveCustomer,
 } from '../src/equities/edgar';
 import { fetchIpoCalendar, parseIpoCalendar, parseUsDate, toIpoRecord } from '../src/equities/ipo-calendar';
-import { fetchDailyBars, parseStooqCsv, stooqSymbol } from '../src/equities/prices';
+import { cleanBars, fetchDailyBars, loadBars, parseYahooChart, type PriceBar, type PriceSource } from '../src/equities/prices';
+import { config } from '../src/config';
 import { ALPACA_PAPER_URL, AlpacaClient, num } from '../src/equities/alpaca';
 import type { FetchLike } from '../src/equities/http';
 
@@ -166,32 +170,82 @@ describe('customer-concentration extraction', () => {
     none('Acme accounted for 140% of our revenue.');
   });
 
-  it('turns a filing into links, unresolved names and unnamed customers', async () => {
+  it('turns a filing into links, and a newer 10-Q updates them', async () => {
+    const q = 'fn-20260925.htm';
+    const subs = JSON.parse(fixture('sec-submissions-FN.trimmed.json'));
+    subs.filings.recent.primaryDocument[2] = q;
     const { fetchFn, calls } = fakeFetch({
       'company_tickers.json': fixture('sec-company-tickers.trimmed.json'),
-      'CIK0001408710.json': fixture('sec-submissions-FN.trimmed.json'),
+      'CIK0001408710.json': JSON.stringify(subs),
+      [q]: '<p>For the three months ended September 25, 2026, NVIDIA Corporation accounted for 31.5% of our total revenues.</p>',
       '/Archives/edgar/data/1408710/': fixture('sec-10k-FN.excerpt.htm'),
     });
     const res = (await fetchCustomerLinks('fn', { userAgent: UA, fetch: fetchFn, delayMs: 0 }))!;
     expect(res.filing).toMatchObject({ form: '10-K', accession: '0001408710-26-000028', filingDate: '2026-08-18' });
-    expect(res.links.map(l => [l.customer, l.revenueShare])).toEqual([
-      ['CSCO', 0.199],
-      ['NVDA', 0.163],
-      ['NOK', 0.107],
-      ['AMZN', 0.105],
+    expect(res.links.map(l => [l.customer, l.revenueShare, l.form])).toEqual([
+      ['NVDA', 0.315, '10-Q'],
+      ['CSCO', 0.199, '10-K'],
+      ['NOK', 0.107, '10-K'],
+      ['AMZN', 0.105, '10-K'],
     ]);
-    expect(res.links[0]).toMatchObject({
+    // each link is dated by the filing it came from, so a replay cannot see the update early
+    expect(res.links[0].asOfMs).toBe(Date.UTC(2026, 10, 4));
+    expect(res.links[1]).toMatchObject({
       supplier: 'FN',
       asOfMs: Date.UTC(2026, 7, 19),
       source: 'edgar:0001408710-26-000028',
       accession: '0001408710-26-000028',
-      form: '10-K',
     });
-    expect(res.links[0].evidence).toContain('contributed 19.9%, 16.3%, 10.7% and 10.5%');
+    expect(res.links[1].evidence).toContain('contributed 19.9%, 16.3%, 10.7% and 10.5%');
     expect(res.unresolved).toEqual([]);
     expect(res.unnamed).toHaveLength(1);
-    expect(calls.map(c => new URL(c.url).host)).toEqual(['www.sec.gov', 'data.sec.gov', 'www.sec.gov']);
+    expect(calls.map(c => new URL(c.url).host)).toEqual(['www.sec.gov', 'data.sec.gov', 'www.sec.gov', 'www.sec.gov']);
     expect(calls.every(c => c.headers['User-Agent'] === UA)).toBe(true);
+    const annual = (await fetchCustomerLinks('FN', { userAgent: UA, fetch: fetchFn, delayMs: 0, form: '10-K' }))!;
+    expect(annual.links.map(l => l.customer)).toEqual(['CSCO', 'NVDA', 'NOK', 'AMZN']);
+  });
+
+  it('resolves a brand or a former name only when the record backs it', async () => {
+    const run = async (sentence: string, over: Record<string, string> = {}, tickers: object = { 1: { cik_str: 1326801, ticker: 'META', title: 'Meta Platforms, Inc.' }, 2: { cik_str: 1018724, ticker: 'AMZN', title: 'AMAZON COM INC' } }) => {
+      const { fetchFn } = fakeFetch({
+        'company_tickers.json': JSON.stringify({ 0: { cik_str: 4127, ticker: 'SWKS', title: 'SKYWORKS SOLUTIONS, INC.' }, ...tickers }),
+        'CIK0000004127.json': fixture('sec-submissions-SWKS.trimmed.json'),
+        // the real record, data.sec.gov 2026-12-21
+        'CIK0001326801.json': JSON.stringify({ formerNames: [{ name: 'Facebook Inc', from: '2005-05-06T04:00:00.000Z', to: '2021-10-27T04:00:00.000Z' }] }),
+        'cik-lookup-data.txt': 'FACEBOOK INC:0001326801:\nMETA PLATFORMS, INC.:0001326801:\nAPEX CORP:0000000007:\nAPEX INC:0000000008:\n',
+        '/Archives/edgar/data/4127/': `<p>${sentence}</p>`,
+        ...over,
+      });
+      const r = (await fetchCustomerLinks('SWKS', { userAgent: UA, fetch: fetchFn, delayMs: 0, form: '10-K', attempts: 1 }))!;
+      return [r.links.map(l => l.customer), r.unresolved.map(u => u.name)];
+    };
+    const says = (n: string) => `Sales to ${n} accounted for 20% of our net revenue.`;
+    expect(await run(says('Facebook'))).toEqual([['META'], []]);
+    expect(await run(says('Amazon'))).toEqual([['AMZN'], []]);
+    // the ticker now belongs to someone else
+    expect(await run(says('Amazon'), {}, { 2: { cik_str: 5, ticker: 'AMZN', title: 'Something Else' } })).toEqual([[], ['Amazon']]);
+    // two filers used the name; the name was taken after the filing; nobody ever filed under it
+    expect(await run(says('Apex Corp'))).toEqual([[], ['Apex Corp']]);
+    expect(await run(says('Facebook'), { 'CIK0001326801.json': JSON.stringify({ formerNames: [{ name: 'Facebook Inc', from: '2030-01-01T00:00:00.000Z' }] }) })).toEqual([[], ['Facebook']]);
+    expect(await run(says('Unheard Of Systems'), {})).toEqual([[], ['Unheard Of Systems']]);
+    expect(parseNameLookup('BIG CO /DE/:0000000012:\n', new Set(['big']))).toEqual(new Map([['big', new Set([12])]]));
+    expect(hadName({}, 'x', 0)).toBe(false);
+  });
+
+  it('reads customers tagged in inline XBRL', () => {
+    const ctx = (id: string, member: string, benchmark: string, start: string, end: string) =>
+      `<xbrli:context id="${id}"><xbrli:entity><xbrli:segment><xbrldi:explicitMember dimension="us-gaap:ConcentrationRiskByBenchmarkAxis">us-gaap:${benchmark}</xbrldi:explicitMember><xbrldi:explicitMember dimension="srt:MajorCustomersAxis">x:${member}</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>${start}</xbrli:startDate><xbrli:endDate>${end}</xbrli:endDate></xbrli:period></xbrli:context>`;
+    const fact = (id: string, v: string) => `<ix:nonFraction unitRef="number" contextRef="${id}" decimals="2" name="us-gaap:ConcentrationRiskPercentage1" scale="-2">${v}</ix:nonFraction>`;
+    const rev = 'RevenueFromContractWithCustomerSegmentBenchmarkMember';
+    const html =
+      ctx('a', 'AppleIncMember', rev, '2025-10-04', '2026-10-02') +
+      ctx('b', 'AppleIncMember', rev, '2024-09-28', '2025-10-03') +
+      ctx('c', 'CustomerAMember', rev, '2025-10-04', '2026-10-02') +
+      ctx('d', 'NVIDIACorporationMember', 'AccountsReceivableMember', '2025-10-04', '2026-10-02') +
+      ctx('e', 'OldBuyerMember', rev, '2024-09-28', '2025-10-03') +
+      [fact('b', '67'), fact('a', '61'), fact('c', '12'), fact('d', '40'), fact('e', '11')].join('');
+    expect(extractTaggedCustomers(html)).toMatchObject([{ name: 'Apple Inc', revenueShare: 0.61, year: 2026 }]);
+    expect(extractTaggedCustomers(fixture('sec-10k-SWKS.excerpt.htm'))).toEqual([]);
   });
 
   it('returns an unmatched name as unresolved, never as a link', async () => {
@@ -250,55 +304,71 @@ describe('IPO calendar', () => {
 });
 
 describe('daily bars', () => {
-  // Stooq's documented CSV layout; the live endpoint answered with a browser check when probed.
-  const csv = ['Date,Open,High,Low,Close,Volume', '2026-12-02,101,103,100,102,5000', '2026-12-01,100,102,99,101,4000', '2026-12-03,102,104,101,103,'].join('\r\n');
+  const D = (d: number) => Date.UTC(2026, 11, d);
+  const bar = (d: number, close = 101, over: Partial<PriceBar> = {}): PriceBar => ({ tMs: D(d), open: 100, high: 104, low: 99, close, volume: 10, ...over });
+  const source = (id: string, load: PriceSource['load'], enabled = true): PriceSource => ({ id, enabled: () => enabled, load });
+  const nowMs = Date.UTC(2026, 11, 4, 18);
 
-  it('parses CSV into ascending bars', () => {
-    const { bars, rejected, reason } = parseStooqCsv(csv);
-    expect(reason).toBeUndefined();
-    expect(rejected).toBe(0);
-    expect(bars.map(b => b.tMs)).toEqual([Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2), Date.UTC(2026, 11, 3)]);
-    expect(bars[0]).toEqual({ tMs: Date.UTC(2026, 11, 1), open: 100, high: 102, low: 99, close: 101, volume: 4000 });
-    expect(bars[2].volume).toBe(0);
+  it('keeps well-formed, finished sessions only', () => {
+    const bad = [bar(2, 101, { high: 98 }), bar(2, 101, { low: 102 }), bar(2, 0), bar(2, NaN), bar(2, 101, { volume: -5 }), bar(NaN)];
+    const { bars, rejected } = cleanBars([bar(3), bar(1), bar(1), ...bad, bar(4)], nowMs);
+    expect(bars.map(b => b.tMs)).toEqual([D(1), D(3)]);
+    expect(rejected).toBe(bad.length + 1);
+    // the session of the 4th counts once it has closed
+    expect(cleanBars([bar(4)], Date.UTC(2026, 11, 4, 22)).bars).toHaveLength(1);
   });
 
-  it('rejects malformed rows', () => {
-    const bad = [
-      'Date,Open,High,Low,Close,Volume',
-      '2026-12-01,100,102,99,101,4000',
-      '2026-12-01,100,102,99,101,4000', // duplicate date
-      '2026-12-02,100,99,98,101,1', // high below close
-      '2026-12-03,100,102,101,101,1', // low above open
-      '2026-12-04,0,102,99,101,1',
-      '2026-12-05,abc,102,99,101,1',
-      '12/06/2026,100,102,99,101,1',
-      '2026-12-07,100,102,99',
-      '2026-12-08,100,102,99,101,-5',
-      '2026-12-09,,,,,',
-    ].join('\n');
-    const { bars, rejected } = parseStooqCsv(bad);
-    expect(bars).toHaveLength(1);
-    expect(rejected).toBe(9);
-    expect(bars.every(b => Object.values(b).every(Number.isFinite))).toBe(true);
+  it('falls through failing, stale and empty sources, and says what it tried', async () => {
+    const down = source('down', async () => { throw new Error('503'); });
+    const stale = source('stale', async () => [bar(1)]);
+    const empty = source('empty', async () => []);
+    const good = source('good', async () => [bar(2), bar(3)]);
+    const later = Date.UTC(2026, 11, 9, 18);
+    const a = await loadBars('fn', { nowMs: later }, [source('off', async () => [bar(8)], false), down, stale, empty, good]);
+    expect(a.series).toMatchObject({ source: 'good', bars: [{ tMs: D(2) }, { tMs: D(3) }] });
+    expect(a.tried).toEqual([
+      { source: 'off', reason: 'not enabled' },
+      { source: 'down', reason: '503' },
+      { source: 'stale', reason: 'stale: last bar 2026-12-01' },
+      { source: 'empty', reason: 'no finished sessions in range' },
+    ]);
+    expect((await loadBars('FN', { nowMs: later }, [down, stale])).series).toBeUndefined();
   });
 
-  it('explains non-CSV answers instead of parsing them', () => {
-    expect(parseStooqCsv('No data')).toEqual({ bars: [], rejected: 0, reason: 'no data for symbol' });
-    expect(parseStooqCsv('Exceeded the daily hits limit').reason).toBe('rate limited');
-    expect(parseStooqCsv(fixture('stooq-browser-check.trimmed.html')).reason).toMatch(/html instead of csv/);
-    expect(parseStooqCsv('').reason).toBe('empty response');
+  it('asks nobody without keys or an opt-in', async () => {
+    const { fetchFn, calls } = fakeFetch({});
+    expect(await fetchDailyBars('AAPL', { fetch: fetchFn, nowMs })).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
-  it('never throws into the caller', async () => {
-    const ok = fakeFetch({ 's=aapl.us': csv });
-    const bars = await fetchDailyBars('AAPL', { fetch: ok.fetchFn, fromMs: Date.UTC(2026, 11, 1), toMs: Date.UTC(2026, 11, 3) });
-    expect(bars).toHaveLength(3);
-    expect(ok.calls[0].url).toBe('https://stooq.com/q/d/l/?s=aapl.us&i=d&d1=20261201&d2=20261203');
-    expect(await fetchDailyBars('AAPL', { fetch: fakeFetch({ stooq: 'No data' }).fetchFn })).toEqual([]);
-    expect(await fetchDailyBars('AAPL', { fetch: fakeFetch({ stooq: { status: 503, body: 'busy' } }).fetchFn })).toEqual([]);
-    expect(await fetchDailyBars('AAPL', { fetch: async () => { throw new Error('socket hang up'); } })).toEqual([]);
-    expect(stooqSymbol('BRK.B')).toBe('brk-b.us');
-    expect(stooqSymbol('spy.us')).toBe('spy.us');
+  it('pages through the broker bars with the keys in headers', async () => {
+    const e = config.equities;
+    const saved = [e.alpacaKeyId, e.alpacaSecretKey];
+    [e.alpacaKeyId, e.alpacaSecretKey] = ['id', 'secret'];
+    try {
+      const row = (d: string) => ({ t: `${d}T05:00:00Z`, o: 100, h: 104, l: 99, c: 101, v: 5 });
+      const { fetchFn, calls } = fakeFetch({ 'page_token=p2': JSON.stringify({ bars: [row('2026-12-03')], next_page_token: null }), '/v2/stocks/FN/bars': JSON.stringify({ bars: [row('2026-12-02')], next_page_token: 'p2' }) });
+      const { series } = await loadBars('FN', { fetch: fetchFn, nowMs, fromMs: D(1) });
+      expect(series?.bars.map(b => b.tMs)).toEqual([D(2), D(3)]);
+      expect(calls[0].url).toContain('adjustment=all');
+      expect(calls[0].headers).toEqual({ 'APCA-API-KEY-ID': 'id', 'APCA-API-SECRET-KEY': 'secret' });
+      expect(calls[0].url).not.toContain('secret');
+    } finally {
+      [e.alpacaKeyId, e.alpacaSecretKey] = saved;
+    }
+  });
+
+  it('adjusts chart bars for dividends and refuses a split still in the prices', () => {
+    // layout of the live answer on 2026-12-21, invented numbers
+    const chart = (close: number[], adjclose: number[], splits = {}) => ({
+      chart: { error: null, result: [{ meta: { gmtoffset: -18000, currency: 'USD' }, timestamp: [D(1), D(2)].map(t => t / 1000 + 52_200), events: { splits }, indicators: { quote: [{ open: close, high: close, low: close, close, volume: [1, 2] }], adjclose: [{ adjclose }] } }] },
+    });
+    expect(parseYahooChart(chart([200, 100], [190, 100])).map(b => [b.tMs, b.open])).toEqual([[D(1), 190], [D(2), 100]]);
+    const split = { s: { date: D(2) / 1000 + 52_200, numerator: 2, denominator: 1 } };
+    expect(() => parseYahooChart(chart([200, 101], [200, 101], split))).toThrow(/2:1 split of 2026-12-02 not adjusted/);
+    expect(parseYahooChart(chart([100, 101], [100, 101], split))).toHaveLength(2);
+    expect(() => parseYahooChart({ chart: { result: null, error: { code: 'Not Found', description: 'No data found' } } })).toThrow(/No data/);
+    expect(() => parseYahooChart({})).toThrow(/no chart/);
   });
 });
 
@@ -306,15 +376,14 @@ describe('Alpaca client', () => {
   const keys = { keyId: 'key-id', secretKey: 'secret' };
   const order = { id: 'o-1', client_order_id: 'midas-1', symbol: 'AAPL', side: 'buy', type: 'market', time_in_force: 'day', status: 'accepted', qty: '3', filled_qty: '0', filled_avg_price: null, limit_price: null };
 
-  it('talks only to the paper endpoint unless allowLive is passed', () => {
-    expect(new AlpacaClient(keys)).toMatchObject({ baseUrl: ALPACA_PAPER_URL, paper: true });
-    expect(new AlpacaClient({ ...keys, baseUrl: 'https://paper-api.alpaca.markets/' }).paper).toBe(true);
+  it('talks only to the paper endpoint, and no option changes that', () => {
+    expect(new AlpacaClient(keys).baseUrl).toBe(ALPACA_PAPER_URL);
+    expect(new AlpacaClient({ ...keys, baseUrl: 'https://paper-api.alpaca.markets/' }).baseUrl).toBe(ALPACA_PAPER_URL);
     for (const baseUrl of ['https://api.alpaca.markets', 'https://paper-api.alpaca.markets.evil.example', 'http://paper-api.alpaca.markets', 'https://example.com/paper-api.alpaca.markets']) {
       expect(() => new AlpacaClient({ ...keys, baseUrl })).toThrow(/refusing non-paper/);
     }
-    expect(() => new AlpacaClient({ ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: 'yes' as unknown as boolean })).toThrow(/refusing/);
-    expect(new AlpacaClient({ ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: true }).paper).toBe(false);
-    expect(() => new AlpacaClient({ ...keys, baseUrl: 'http://api.alpaca.markets', allowLive: true })).toThrow(/https/);
+    const live = { ...keys, baseUrl: 'https://api.alpaca.markets', allowLive: true };
+    expect(() => new AlpacaClient(live)).toThrow(/refusing non-paper/);
     expect(() => new AlpacaClient({ ...keys, baseUrl: 'not a url' })).toThrow(/not a URL/);
     expect(() => new AlpacaClient({ keyId: '', secretKey: '' })).toThrow(/required/);
   });

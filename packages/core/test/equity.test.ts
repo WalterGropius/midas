@@ -5,13 +5,19 @@ import {
   avgDailyDollarVolume,
   customerMomentum,
   dailyVolatility,
+  equityExposure,
+  equityPositions,
+  evaluateEquityExit,
   evaluateIpo,
   scoreShadow,
   selectCustomerMomentum,
+  simulateFill,
   sizeEquityPosition,
+  splitRatio,
   trailingReturn,
   visibleBars,
   type DailyBar,
+  type EquityOrderState,
   type IpoRecord,
   type SupplyLink,
 } from '../src/equity';
@@ -326,5 +332,122 @@ describe('shadow scoring', () => {
     expect(scoreShadow({ ...long, horizonDays: 0 }, bars, far)).toBeUndefined();
     expect(scoreShadow({ ...long, horizonDays: 1.5 }, bars, far)).toBeUndefined();
     expect(scoreShadow(long, [], far)).toBeUndefined();
+  });
+});
+
+describe('order lifecycle', () => {
+  const H = 3_600_000;
+  const far = session(50);
+  const order = (o: Partial<EquityOrderState> = {}): EquityOrderState => ({
+    ref: 's:entry', signalRef: 's', symbol: 'X', side: 'BUY', mode: 'sim', qty: 10, status: 'filled',
+    filledQty: 10, filledAvgPrice: 100, feeUsd: 0.1, exitReason: '', submittedMs: session(0) - 2 * H, ...o,
+  });
+
+  describe('simulated fills', () => {
+    const bars = [bar(0, 101, { open: 100 }), bar(1, 103, { open: 102 }), bar(7, 110)];
+    const at = (submittedMs: number, asOf = far, side = 'BUY') => simulateFill({ mode: 'sim', side, qty: 10, submittedMs }, bars, asOf, { slippageBps: 10, feeBps: 2 });
+
+    it('takes the first open after the order, at a worse price on either side', () => {
+      const buy = at(session(0) + 2 * H);
+      expect(buy).toMatchObject({ status: 'filled', tMs: session(0) });
+      expect((buy as { price: number }).price).toBeCloseTo(100.1);
+      expect((buy as { feeUsd: number }).feeUsd).toBeCloseTo((10 * 100.1 * 2) / 10_000);
+      expect((at(session(0) + 2 * H, far, 'SELL') as { price: number }).price).toBeCloseTo(99.9);
+    });
+    it('never takes an open that was already past', () => {
+      expect(at(session(0) + 13.5 * H)).toMatchObject({ tMs: session(1) });
+      expect(at(session(0) + 13.5 * H - 1)).toMatchObject({ tMs: session(0) });
+    });
+    it('waits until the session is over', () => {
+      expect(at(session(0), session(0) + DAY_MS - 1)).toBeUndefined();
+      expect(at(session(0), session(0) + DAY_MS)).toMatchObject({ status: 'filled' });
+    });
+    it('gives up on an entry with no session in reach, never on an exit', () => {
+      const late = session(1) + 20 * H; // the next bar is eight days away
+      expect(at(late, late + 6 * DAY_MS)).toBeUndefined();
+      expect(at(late, late + 8 * DAY_MS)).toEqual({ status: 'expired' });
+      expect(at(late, far)).toEqual({ status: 'expired' });
+      expect(at(late, late + 7 * DAY_MS, 'SELL')).toBeUndefined();
+      expect(at(late, far, 'SELL')).toMatchObject({ status: 'filled', tMs: session(7) });
+    });
+  });
+
+  describe('exits', () => {
+    const entry = order();
+    const hold = (rest: DailyBar[], o: { stopPrice?: number; reversed?: boolean; horizonDays?: number } = {}, asOf = session(5)) =>
+      evaluateEquityExit({ entry, horizonDays: 30, ...o }, rest, asOf);
+
+    it('puts the stop before a reversal and a reversal before the horizon', () => {
+      const bars = [bar(0, 100), bar(1, 95, { low: 90 })];
+      expect(hold(bars, { stopPrice: 90, reversed: true, horizonDays: 2 }).reason).toBe('stop');
+      expect(hold(bars, { stopPrice: 89, reversed: true, horizonDays: 2 }).reason).toBe('reversed');
+      expect(hold(bars, { stopPrice: 89, horizonDays: 2 }).reason).toBe('horizon');
+      expect(hold(bars, { stopPrice: 89, horizonDays: 3 }).reason).toBeUndefined();
+    });
+    it('judges the entry session by its close: its low may have come before the fill', () => {
+      expect(hold([bar(0, 100, { low: 80 })], { stopPrice: 90 }).reason).toBeUndefined();
+      expect(hold([bar(0, 89, { low: 80 })], { stopPrice: 90 }).reason).toBe('stop');
+    });
+    it('does not see a session before it is over, nor one from before the entry', () => {
+      const bars = [bar(-1, 80), bar(0, 100), bar(1, 80)];
+      expect(hold(bars, { stopPrice: 90 }, session(1) + DAY_MS - 1).reason).toBeUndefined();
+      expect(hold(bars, { stopPrice: 90 }, session(1) + DAY_MS).reason).toBe('stop');
+    });
+    it('counts the session a broker filled in even when the order came after its open', () => {
+      const during = { ...entry, mode: 'paper', submittedMs: session(0) + 15 * H };
+      const bars = [bar(0, 100), bar(1, 100)];
+      expect(evaluateEquityExit({ entry: during, horizonDays: 2 }, bars, session(5)).reason).toBe('horizon');
+      expect(evaluateEquityExit({ entry: { ...during, mode: 'sim' }, horizonDays: 2 }, bars, session(5)).reason).toBeUndefined();
+    });
+    it('ends a position on the calendar when no bars arrive', () => {
+      // 5 sessions take 7 days, plus 6 of grace
+      expect(hold([], { horizonDays: 5 }, entry.submittedMs + 13 * DAY_MS - 1).reason).toBeUndefined();
+      expect(hold([], { horizonDays: 5 }, entry.submittedMs + 13 * DAY_MS).reason).toBe('horizon');
+    });
+    it('moves the stop with a split', () => {
+      const split = [bar(0, 10), bar(1, 9.5)];
+      expect(hold(split, { stopPrice: 90 })).toEqual({ split: 10 });
+      expect(hold([...split, bar(2, 8.9)], { stopPrice: 90 })).toEqual({ reason: 'stop', split: 10 });
+    });
+  });
+
+  it('recognizes splits, not sessions or dividends', () => {
+    expect(splitRatio(100, bar(0, 100))).toBe(1);
+    expect(splitRatio(100, bar(0, 92))).toBe(1);
+    expect(splitRatio(100.05, bar(0, 50))).toBe(2);
+    expect(splitRatio(100.05, bar(0, 66.7))).toBe(1.5);
+    expect(splitRatio(103, bar(0, 10))).toBe(10);
+    expect(splitRatio(1, bar(0, 10))).toBe(0.1);
+    expect(splitRatio(0, bar(0, 10))).toBe(1);
+  });
+
+  it('rebuilds round trips from order rows in any order', () => {
+    const sell = (n: number, qty: number, filledQty: number, status: string) =>
+      order({ ref: `s:exit${n > 1 ? `:${n}` : ''}`, side: 'SELL', qty, filledQty, filledAvgPrice: filledQty ? 110 : 0, status, submittedMs: session(n) });
+    const rows = [sell(3, 4, 4, 'filled'), order(), sell(1, 10, 6, 'cancelled'), sell(2, 4, 0, 'rejected')];
+    expect(equityPositions([rows[1], rows[2]])).toMatchObject([{ openQty: 4, live: true }]);
+    expect(equityPositions([rows[1], rows[2], rows[3]])).toMatchObject([{ openQty: 4, live: true }]);
+    const [trip] = equityPositions(rows);
+    expect(trip).toMatchObject({ openQty: 0, live: false, working: undefined });
+    expect(trip.exits.map(o => o.ref)).toEqual(['s:exit', 's:exit:2', 's:exit:3']);
+    expect(trip.cashUsd).toBeCloseTo(10 * 110 - 10 * 100 - 0.4);
+    // bought before a 10:1 split, sold after it: the money is right although the counts differ
+    expect(equityPositions([order(), sell(1, 100, 100, 'filled')])).toMatchObject([{ openQty: 0, live: false }]);
+    // an entry that never filled leaves nothing behind
+    expect(equityPositions([order({ status: 'expired', filledQty: 0, filledAvgPrice: 0, feeUsd: 0 })])).toMatchObject([{ live: false, cashUsd: 0 }]);
+    expect(equityPositions([sell(1, 10, 0, 'submitted')])).toEqual([]);
+  });
+
+  it('counts held shares at the higher of cost and market, and working entries in full', () => {
+    const ps = equityPositions([
+      order(),
+      order({ ref: 'p:entry', signalRef: 'p', symbol: 'Y', status: 'partial', filledQty: 4, filledAvgPrice: 20 }),
+      order({ ref: 'z:entry', signalRef: 'z', symbol: 'Z', status: 'rejected', filledQty: 0 }),
+    ]);
+    const close = (c: Record<string, number>) => (s: string) => c[s];
+    expect(equityExposure(ps, close({ X: 90, Y: 25 }))).toBe(10 * 100 + 4 * 25 + 6 * 25);
+    expect(equityExposure(ps, close({ X: 120, Y: 10 }))).toBe(10 * 120 + 4 * 20 + 6 * 10);
+    expect(equityExposure(ps, close({ X: 120 }))).toBeNaN();
+    expect(equityExposure([], close({}))).toBe(0);
   });
 });

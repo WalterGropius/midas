@@ -1,11 +1,15 @@
 // Minimal Alpaca trading-API v2 client for paper-trading the equity playbooks.
 //
 // Money safety is in the constructor, not the caller's good intentions: the
-// client only talks to the paper endpoint unless it is built with
-// `allowLive: true`, and nothing in this file reads the environment — whoever
-// wires it decides that from the repo's live-trading gates. Every order needs
-// a caller-supplied `client_order_id`, so a retry after a timeout can look the
-// order up instead of sending it twice; requests are never retried here.
+// client talks to the paper endpoint and refuses every other address. There is
+// no option that changes that. Every order needs a caller-supplied
+// `client_order_id`, so a retry after a timeout can look the order up instead
+// of sending it twice; requests are never retried here.
+//
+// Order semantics checked against docs.alpaca.markets on 2026-12-21: a `day`
+// order sent after the close is queued for the next session and cancelled if
+// that session ends without a fill; 403 = not enough buying power or shares,
+// or a potential wash trade; 422 = parameters refused.
 //
 // Alpaca sends decimals as strings. They are kept as strings on the wire types
 // and converted only by `num`, which returns undefined rather than NaN.
@@ -17,10 +21,8 @@ export const ALPACA_PAPER_URL = 'https://paper-api.alpaca.markets';
 export interface AlpacaOptions {
   keyId: string;
   secretKey: string;
-  /** defaults to the paper endpoint */
+  /** the paper endpoint, which is also the default; anything else is refused */
   baseUrl?: string;
-  /** required to use any base URL other than the paper endpoint */
-  allowLive?: boolean;
   fetch?: FetchLike;
   timeoutMs?: number;
 }
@@ -99,9 +101,26 @@ export function num(s: string | number | null | undefined): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** The order was turned down: sending the same one again gets the same answer. */
+export class OrderRefused extends HttpError {}
+
+/** Alpaca's order states in the words `equity_order` uses. A state not listed can still change. */
+export function orderStatus(o: Pick<AlpacaOrder, 'status' | 'filled_qty'>): 'submitted' | 'partial' | 'filled' | 'cancelled' | 'rejected' | 'expired' {
+  switch (o.status) {
+    case 'filled':
+    case 'rejected':
+    case 'expired':
+      return o.status;
+    case 'canceled':
+    case 'replaced': // we never replace an order: this is a corporate action ending it
+      return 'cancelled';
+    default:
+      return (num(o.filled_qty) ?? 0) > 0 ? 'partial' : 'submitted';
+  }
+}
+
 export class AlpacaClient {
   readonly baseUrl: string;
-  readonly paper: boolean;
   private readonly headers: Record<string, string>;
   private readonly fetchFn: FetchLike;
   private readonly timeoutMs: number;
@@ -113,11 +132,7 @@ export class AlpacaClient {
     } catch {
       throw new Error(`Alpaca base URL is not a URL: ${opts.baseUrl}`);
     }
-    this.paper = url.protocol === 'https:' && url.host === new URL(ALPACA_PAPER_URL).host;
-    if (!this.paper && opts.allowLive !== true) {
-      throw new Error(`refusing non-paper Alpaca endpoint ${url.origin}: pass allowLive: true from behind the live-trading gates`);
-    }
-    if (url.protocol !== 'https:') throw new Error('Alpaca base URL must be https');
+    if (url.origin !== ALPACA_PAPER_URL) throw new Error(`refusing non-paper Alpaca endpoint ${url.origin}`);
     if (!opts.keyId || !opts.secretKey) throw new Error('Alpaca key id and secret key are required');
     this.baseUrl = url.origin;
     this.headers = { 'APCA-API-KEY-ID': opts.keyId, 'APCA-API-SECRET-KEY': opts.secretKey, Accept: 'application/json' };
@@ -148,12 +163,13 @@ export class AlpacaClient {
     return (await this.call<AlpacaClock>('GET', '/v2/clock')).json;
   }
 
-  /** Day order for whole shares. Throws before sending anything malformed. */
+  /** Day order for whole shares. Refuses anything malformed before sending it. */
   async submitOrder(req: AlpacaOrderRequest): Promise<AlpacaOrder> {
-    if (!/^[A-Z][A-Z0-9.]{0,9}$/.test(req.symbol)) throw new Error(`bad symbol: ${req.symbol}`);
-    if (!Number.isSafeInteger(req.qty) || req.qty < 1) throw new Error(`qty must be a positive whole number, got ${req.qty}`);
-    if (req.side !== 'buy' && req.side !== 'sell') throw new Error(`bad side: ${String(req.side)}`);
-    if (!req.clientOrderId || req.clientOrderId.length > 128) throw new Error('clientOrderId is required (max 128 characters)');
+    const refuse = (why: string) => new OrderRefused(why, 0);
+    if (!/^[A-Z][A-Z0-9.]{0,9}$/.test(req.symbol)) throw refuse(`bad symbol: ${req.symbol}`);
+    if (!Number.isSafeInteger(req.qty) || req.qty < 1) throw refuse(`qty must be a positive whole number, got ${req.qty}`);
+    if (req.side !== 'buy' && req.side !== 'sell') throw refuse(`bad side: ${String(req.side)}`);
+    if (!req.clientOrderId || req.clientOrderId.length > 128) throw refuse('clientOrderId is required (max 128 characters)');
     const body: Record<string, string> = {
       symbol: req.symbol,
       qty: String(req.qty),
@@ -164,14 +180,19 @@ export class AlpacaClient {
     };
     if (req.type === 'limit') {
       if (!(typeof req.limitPrice === 'number' && Number.isFinite(req.limitPrice) && req.limitPrice > 0)) {
-        throw new Error(`limit order needs a positive limitPrice, got ${req.limitPrice}`);
+        throw refuse(`limit order needs a positive limitPrice, got ${req.limitPrice}`);
       }
       // sub-penny limits are rejected at or above $1
       body.limit_price = req.limitPrice.toFixed(req.limitPrice >= 1 ? 2 : 4);
     } else if (req.type !== 'market') {
-      throw new Error(`unsupported order type: ${String(req.type)}`);
+      throw refuse(`unsupported order type: ${String(req.type)}`);
     }
-    return (await this.call<AlpacaOrder>('POST', '/v2/orders', body)).json;
+    try {
+      return (await this.call<AlpacaOrder>('POST', '/v2/orders', body)).json;
+    } catch (err) {
+      if (err instanceof HttpError && (err.status === 403 || err.status === 422)) throw new OrderRefused(err.message, err.status, err.body);
+      throw err;
+    }
   }
 
   /** The order sent with this id, or undefined if Alpaca never received it. */

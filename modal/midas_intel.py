@@ -43,14 +43,19 @@ def _gpu(value: str) -> str | None:
 # Deploy-time knobs. They are forwarded into every container (env=) so the module
 # re-imported inside a container sees the same values the deploy did.
 MODAL_ENV_VARS = (
-    "MIDAS_TIMESFM_GPU", "MIDAS_LAYA_GPU", "MIDAS_INTEL_SCALEDOWN",
+    "MIDAS_TIMESFM_GPU", "MIDAS_LAYA_GPU", "MIDAS_INTEL_SCALEDOWN", "MIDAS_TIMESFM_SCALEDOWN",
     "MIDAS_TIMESFM_MIN_CONTAINERS", "MIDAS_TIMESFM_MAX_CONTAINERS",
     "MIDAS_LAYA_MIN_CONTAINERS", "MIDAS_LAYA_MAX_CONTAINERS",
 )  # fmt: skip
 FORWARDED_ENV = {k: os.environ[k] for k in (*ia.CONFIG_ENV_VARS, *MODAL_ENV_VARS) if os.environ.get(k)}
 TIMESFM_GPU = _gpu(os.environ.get("MIDAS_TIMESFM_GPU", "L4"))
 LAYA_GPU = _gpu(os.environ.get("MIDAS_LAYA_GPU", "T4"))
-SCALEDOWN = ia.env_int("MIDAS_INTEL_SCALEDOWN", 300)  # idle seconds a GPU container stays warm (billed)
+SCALEDOWN = ia.env_int("MIDAS_INTEL_SCALEDOWN", 300)  # idle seconds a Laya container stays warm (billed)
+# TimesFM is asked once every MIDAS_FORECAST_EVERY_MIN (10) for all markets in one request, and no
+# trade waits for the answer, so warmth buys nothing: staying up 300 s after each call billed half of
+# every day on an L4 ($0.000206/s on 2026-12-21, so about $9 a day idle; 20 s is about $0.60). For the
+# same reason there is no warm minimum, no buffer container and no memory snapshot.
+TIMESFM_SCALEDOWN = ia.env_int("MIDAS_TIMESFM_SCALEDOWN", 20)
 TIMESFM_MIN_CONTAINERS = ia.env_int("MIDAS_TIMESFM_MIN_CONTAINERS", 0)  # 1 = no cold starts, always billed
 TIMESFM_MAX_CONTAINERS = ia.env_int("MIDAS_TIMESFM_MAX_CONTAINERS", 4)  # caps backtest fan-out cost
 LAYA_MIN_CONTAINERS = ia.env_int("MIDAS_LAYA_MIN_CONTAINERS", 0)
@@ -101,7 +106,7 @@ def _load_and_persist(runtime: ia.TimesFMRuntime | ia.LayaRuntime) -> None:
     memory=4096,
     timeout=600,
     startup_timeout=1200,  # first container downloads ~0.9 GB of weights
-    scaledown_window=SCALEDOWN,
+    scaledown_window=TIMESFM_SCALEDOWN,
     min_containers=TIMESFM_MIN_CONTAINERS,
     max_containers=TIMESFM_MAX_CONTAINERS,
 )
@@ -113,6 +118,11 @@ class TimesFMForecaster:
 
     @modal.method()
     def forecast(self, req: dict) -> dict:
+        """One input carries every series (up to 1,024); the runtime runs them MIDAS_TIMESFM_BATCH at a time.
+
+        @modal.batched is not used: it merges separate small calls, which the engine does not make,
+        and it allows no second method on the class.
+        """
         return ia.call_enveloped(self.runtime.forecast, req)
 
     @modal.method()

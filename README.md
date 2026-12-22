@@ -11,9 +11,18 @@ better from every outcome.
 > [docs/RESEARCH.md](docs/RESEARCH.md)); MIDAS is built to find out honestly
 > whether an edge exists before risking capital.
 
+**Where it stands (measured 2026-12-21):** no strategy has shown an edge yet.
+Carry on 95–99¢ favourites: +0.33 points [−0.91, +1.20] over 4,182 markets,
+so it buys nothing. TimesFM, audited and correctly configured, does not beat
+a random walk (+1.2% [−2.0%, +5.8%] pinball loss, 310 markets). Naive reward quoting netted ≈ 0. The equity rules have no result yet.
+The full table is in [docs/RESEARCH.md](docs/RESEARCH.md#what-midas-has-measured-itself).
+
 **2-minute explainer:** [`docs/explainer/`](docs/explainer/) — a motion
 graphic of the architecture, the target markets and a $500 × 6-month scenario
-model built on MIDAS's own sizing code.
+model built on MIDAS's own sizing code. Its headline — the 15% drawdown stop
+ends most runs — was audited: with the default per-strategy caps the best
+case is 77.5% [76.2, 78.8] of runs stopped, not the 91% the video shows (the
+video has not been re-rendered).
 
 ## What it does
 
@@ -21,8 +30,9 @@ model built on MIDAS's own sizing code.
    bankroll, a risk preset, the Polymarket markets you care about, your thesis
    and sources, and compiles them into a seed folder (an "LLM wiki": `raw/`
    you own, `wiki/` the agents keep compiling).
-2. **It reads the news.** Bloomberg, WSJ, CNBC, Fed, SEC, ECB, BBC, FT and
-   more (verified live feeds), plus anything you push via HTTP or Telegram.
+2. **It reads the news.** Bloomberg, WSJ, CNBC, Fed, SEC, ECB, the White
+   House, gov.uk, the EU Commission and more (`npm run feeds:check`; each
+   feed's health is tracked), plus anything you push via HTTP or Telegram.
 3. **System 1 reacts in milliseconds.** Jev or Laya decision models (or
    fallbacks) fire typed, calibrated reflexes over every headline × market
    pair in parallel: relevant? which direction? how urgent? new? — and can
@@ -54,12 +64,12 @@ share one intelligence layer and one live dashboard.
 
 | | |
 |---|---|
-| State & realtime | **SpacetimeDB** 2.10 (Maincloud) — 28 tables, 52 reducers, task-ledger DAG, graph memory |
+| State & realtime | **SpacetimeDB** 2.10.1 (Maincloud) — task-ledger DAG, graph memory, role-based access (admin / engine / member) |
 | UI | **Next.js 16** static export on **Vercel** — talks to SpacetimeDB directly |
 | Compute | **Modal** — always-on Node engine + scale-to-zero GPU models |
 | System 2 | **Gemini** 3.8 Flash (swarm, triage, wiki) · 3.1 Pro (supervisor, evolution, coach) · embeddings 2 — direct or via **Vercel AI Gateway** |
 | System 1 | **Jev** (TypeSafe, direct or via AI Gateway) · **Laya** (Convai, self-hosted on Modal) · Flash-Lite / heuristic fallback |
-| Forecasting | **TimesFM 2.5** on Modal (baseline + volatility band), logit-space |
+| Forecasting | **TimesFM 2.5** on Modal, logit-space: a baseline with no measured edge over the random walk, whose (over-wide, uncalibrated) band the trade gate uses |
 | Markets | **Polymarket** (Gamma, CLOB V2, WebSocket), Manifold (play-money sandbox), Kalshi (read-only) |
 | Connectors | HTTP control API, MCP server (Claude/agents drive MIDAS as tools), Telegram (commands + alerts), Discord/Slack/webhooks |
 
@@ -83,12 +93,28 @@ docs/                 ARCHITECTURE · RESEARCH · DEPLOY · research reports
 ```bash
 npm install
 curl -sSf https://install.spacetimedb.com | sh && spacetime start   # local DB on :3000
-npm run stdb:publish:local
+npm run stdb:publish:local      # the login that publishes becomes the first admin
 cp .env.example .env            # set AI_GATEWAY_API_KEY (one key: Gemini + Jev), or GEMINI_API_KEY
 npm run seed:import -- seeds/example-macro-geopolitics
+#   ↑ the first run stops and prints the engine's identity and the one command
+#     that grants it the `engine` role; run that as the publisher, then repeat.
 npm run engine                  # engine + control API on :8080
-npm run web                     # UI on http://localhost:3001
+npm run web                     # UI on http://localhost:3001  (Settings → Operators to get a role)
 ```
+
+Nothing has a role until an admin grants one — there is no "first visitor
+becomes admin". Full steps, and how to upgrade a database published before
+this change: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Commands
+
+| | |
+|---|---|
+| `npm run report [-- --json]` | the record per strategy, each section labelled *result* or *estimate*; also `GET /api/report` and the UI's `/record` page |
+| `npm run backtest -- carry \| reaction \| value \| equity-supply \| equity-ipo [--from --to --dry]` | stores one `backtest_run` row; a carry run over 12,000 markets takes about 20 minutes and needs no key. **Run `carry` once against your real database** — until a run is stored, carry sessions buy on an unproven 0.005 edge |
+| `npm run record:export -- out/record.json` / `record:import` | save and restore the paper record around a breaking schema change (import after the publish, before the engine starts) |
+| `npm run venues:check` · `feeds:check` · `equities:check -- TICKER` | ask the live public APIs once through the adapters; exit 1 on a mismatch |
+| `scripts/smoke.sh` | publish to a throwaway local database and run the engine for 75 s without keys |
 
 One `AI_GATEWAY_API_KEY` is enough: Vercel AI Gateway serves Jev, Gemini,
 embeddings and any second model family. Without any model key the engine
@@ -104,20 +130,32 @@ Deploying to your own Vercel + Modal + SpacetimeDB accounts:
   taker fee (`shares × rate × p(1−p)`); maker orders fill only when the market
   trades through them.
 - **Live needs three keys:** `MIDAS_LIVE_TRADING=true`, an admin approval per
-  session, and the readiness gate (≥300 resolved forecasts, Brier below the
-  market, ECE < 0.05, paper PnL 95% CI > 0) — plus per-order and per-session
-  USD caps.
+  session, and the readiness gate (≥300 resolved markets where the model
+  beats the market price at 95% confidence, one observation per market,
+  ECE < 0.05, paper PnL 95% CI > 0) — plus per-order and per-session USD
+  caps. Live sessions never rest orders, never execute baskets and never run
+  carry. The live client books fills only from venue trade records; it has
+  **not** been run against a real account.
+- **Capital budgets per strategy** (`session.strategyCaps`): new sessions get
+  20% reaction, 20% value, 10% arb, 10% carry.
+- **Roles.** Every reducer checks the caller's role; owner data is visible
+  only to its owner, admins and the engine. Signals, forecasts, agents,
+  opportunities and LLM usage are readable by anyone who knows the database.
 - **Money rules are code.** Limits, breakers and gates live in
   `packages/core/src/risk.ts` and `apps/engine/src/trade/`; no prompt, agent
   or evolution step can change them.
-- **Global halt** from the UI, Telegram (`/halt`) or `POST /api/halt`.
+- **Global halt** from the UI, Telegram (`/halt`), MCP or `POST /api/halt`.
+  Engaging it is open to every channel; **releasing it needs an admin** (the
+  Command page, or `MIDAS_ADMIN_TOKEN`).
 
 ## Tests
 
 ```bash
-npm test          # core math (35) + engine parsers (7)
+npm test          # core math (247) + engine (423) + web record page (14)
 npm run typecheck
-python -m pytest modal/test_core_math.py   # intel service math (73)
+python -m pytest modal/test_core_math.py   # intel service math
+cd apps/engine && npx vitest run --config test/stdb/vitest.config.ts   # reducers on a real server (spacetime 2.10.1 + faketime)
+scripts/smoke.sh                           # 75 s engine run, no keys
 ```
 
 ## License

@@ -13,6 +13,7 @@ import {
 import {
   RiskConfig,
   IntelConfig,
+  StrategyCap,
   SessionMarketInput,
   SeedFileInput,
 } from "./types";
@@ -23,6 +24,9 @@ export default {
   bankrollUsd: __t.f64(),
   get risk() {
     return RiskConfig;
+  },
+  get strategyCaps() {
+    return __t.option(__t.array(StrategyCap));
   },
   get intel() {
     return IntelConfig;
