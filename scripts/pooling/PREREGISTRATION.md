@@ -84,3 +84,11 @@ looked at: is the price itself less reliable where little has been traded?
 - What it can say: how much a formula could gain from the price alone. What it
   cannot say: what a forecaster with other information adds. The final-volume
   floor also selects markets that traded late, which favours upsets.
+
+## Amendment, 2026-12-29, before any forecast had resolved
+
+The bar for test number m is the repository's shared one (`trialAlpha` in
+`packages/core/src/trials.ts`): a one-sided p-value of at most 0.05 / (m(m+1)),
+on top of the paired bootstrap above at 97.5%. It equals the bar above for the
+first test (0.025) and is stricter for every later one (0.0083 against 0.0125 at
+m = 2).

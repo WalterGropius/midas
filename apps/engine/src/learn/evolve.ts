@@ -54,7 +54,7 @@ import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
 import { resolveCarrySamples } from '../s1/carry-reflex';
 import { rowToDef, SELECTION_BIASED } from '../s1/reflexes';
-import { limiter } from '../util/async';
+import { limiter, safeJson } from '../util/async';
 import { msFromTs } from '../util/time';
 import { UsageSum, type Handler } from '../ledger/types';
 import { agentFitness, groundTruth, pricesAtForecast } from './score';
@@ -196,8 +196,13 @@ const meanOf = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / Math.max(1, xs.
 
 export const evolveAgents: Handler = async ctx => {
   if (!geminiAvailable()) return { result: { skipped: 'no model' } };
-  const { train, heldOut } = splitCases(ctx, skillCases(ctx));
-  if (heldOut.length < MIN_HELD_OUT) return { result: { skipped: `need ≥${MIN_HELD_OUT} held-out markets, have ${heldOut.length}` } };
+  const split = splitCases(ctx, skillCases(ctx));
+  const train = split.train;
+  // Every try raises the bar for the next, so one is only worth making on
+  // markets no earlier try was judged on. Asked before any model is paid.
+  const judgedToMs = Math.max(0, ...[...ctx.conn.db.strategyTrial.iter()].filter(t => t.family === AGENT_FAMILY).map(t => safeJson<{ about?: { judgedToMs?: number } }>(t.detail, {}).about?.judgedToMs ?? 0));
+  const heldOut = split.heldOut.filter(c => msFromTs(c.signal.createdAt) > judgedToMs);
+  if (heldOut.length < MIN_HELD_OUT) return { result: { skipped: `need ≥${MIN_HELD_OUT} held-out markets no trial has used, have ${heldOut.length}` } };
   const agents = [...ctx.conn.db.agent.status.filter('active')].filter(a => a.tier === 'flash');
   const rng = mulberry32(Date.now() & 0xffffffff);
 
@@ -251,7 +256,7 @@ export const evolveAgents: Handler = async ctx => {
     { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT, priorTrials: priorTrials(ctx.conn, AGENT_FAMILY, legacy), events: ok.map(x => x.event), days: ok.map(x => x.day) }
   );
   // counted before it is acted on; a replay that mostly failed judged nothing and is no trial
-  if (verdict.n >= MIN_HELD_OUT) await recordTrials(ctx.conn, AGENT_FAMILY, 'evolution', [trialOf(verdict, `agent:${parent.id} ${mut.data.persona}`, { metric: AGENT_METRIC, reason: verdict.reason })], { legacy });
+  if (verdict.n >= MIN_HELD_OUT) await recordTrials(ctx.conn, AGENT_FAMILY, 'evolution', [trialOf(verdict, `agent:${parent.id} ${mut.data.persona}`, { metric: AGENT_METRIC, reason: verdict.reason, judgedToMs: Math.max(...heldOut.map(c => msFromTs(c.signal.createdAt))) })], { legacy });
   const baseline = meanOf(ok.map(x => x.pl));
   const candidate = meanOf(ok.map(x => x.cl));
 
@@ -476,9 +481,12 @@ export const coachReflexes: Handler = async ctx => {
   const utilityNow = thresholdUtility(judge, util, r.threshold);
   report.threshold = { from: r.threshold, to: tuned.threshold, heldOutUtility: utilityTuned, heldOutUtilityNow: utilityNow };
 
-  // 2. linguistic half: Pro rewrites the question from misfires
+  // 2. linguistic half: Pro rewrites the question from misfires, once enough
+  // cases have resolved since the last rewrite was judged (see evolveAgents)
   let candidate: CoachOut | undefined;
-  if (geminiAvailable()) {
+  const lastTrial = [...ctx.conn.db.strategyTrial.iter()].filter(t => t.family === reflexFamily(r.key)).reduce((m, t) => (t.createdAt.microsSinceUnixEpoch > m ? t.createdAt.microsSinceUnixEpoch : m), 0n);
+  const unjudged = heldOut.filter(s => (s.resolvedAt ?? s.createdAt).microsSinceUnixEpoch > lastTrial);
+  if (geminiAvailable() && unjudged.length >= MIN_HELD_OUT) {
     const fp = train.filter(s => s.prob >= r.threshold && s.outcome < 0.5).slice(-6);
     const fn = train.filter(s => s.prob < r.threshold && s.outcome >= 0.5).slice(-6);
     const misfires = (xs: typeof train) => (xs.length ? untrusted('states', xs.map(s => `- p=${s.prob.toFixed(2)} :: ${s.state.slice(0, 500)}`).join('\n')) : '- none');
@@ -507,7 +515,7 @@ export const coachReflexes: Handler = async ctx => {
     const candText = candidate.criteriaText.length === r.criteriaText.length ? candidate.criteriaText : r.criteriaText;
     const gate = limiter(8);
     const pairs = await Promise.all(
-      heldOut.map(s =>
+      unjudged.map(s =>
         gate(async () => {
           try {
             const state = parseState(s.state);

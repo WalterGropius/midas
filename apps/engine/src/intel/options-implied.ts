@@ -27,7 +27,7 @@ import { fetchSmiles } from '../venues/deribit';
 import { fromGamma, polymarket } from '../venues/polymarket';
 import { bestPrices } from '../venues/polymarket-batch';
 import type { VenueMarket } from '../venues';
-import { NAIVE, realizedAt } from './forecast';
+import { NAIVE, OPTIONS, realizedAt } from './forecast';
 
 const log = logger('options-implied');
 
@@ -42,7 +42,6 @@ const MAX_SPREAD = 0.05;
 /** the venue keeps one-minute prices for a week */
 const SCORE_WITHIN_MIN = 6 * 1440;
 
-export const OPTIONS = 'options-implied';
 export const LABELS: OptionsLabels = { options: OPTIONS, market: 'market-implied', walk: NAIVE };
 /** the trial id carries the rule's version: a changed rule is a new trial */
 const TRIAL_ID = `${OPTIONS}:v1`;

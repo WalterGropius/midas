@@ -79,12 +79,11 @@ describe('the record', () => {
     expect(rows).toMatchObject([{ key: `violation:${s.id}:${NOW / MIN}`, conditionId: '', grp: 'ladder', edgeUsd: 3 }]);
   });
 
-  it('extends it on the next scan, ends it when it is gone, and starts anew after a gap', () => {
+  it('extends it on the next scan, ends it when it is gone, and keeps it over scans that never ran', () => {
     expect(recordScan([open(5)], [seen(s, 4)], new Set(), NOW)).toEqual({ rows: [], sightings: [{ key: open(5).key, edgeUsd: 4, ended: false }] });
     expect(recordScan([open(5)], [], new Set(), NOW).sightings).toMatchObject([{ ended: true }]);
-    const gap = recordScan([open(20)], [seen(s)], new Set(), NOW);
-    expect(gap.sightings).toMatchObject([{ ended: true }]);
-    expect(gap.rows).toHaveLength(1);
+    // a new row after every missed scan would count one standing violation many times
+    expect(recordScan([open(20)], [seen(s)], new Set(), NOW)).toMatchObject({ rows: [], sightings: [{ key: open(20).key, ended: false }] });
     // the venue did not answer this once: neither seen nor gone
     expect(recordScan([open(5)], [], new Set([s.id]), NOW)).toEqual({ rows: [], sightings: [] });
   });

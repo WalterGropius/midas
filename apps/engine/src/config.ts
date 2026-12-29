@@ -68,8 +68,9 @@ export const config = {
     embedDims: num('MIDAS_GEMINI_EMBED_DIMS', 768),
     // USD per 1M tokens (input, cached input, output) — keep in sync with Google's pricing page.
     price: {
-      // gemini-3.8-flash promo pricing until 2026-12-31 (then 1.50 / 0.15 / 7.50)
-      flash: [num('MIDAS_PRICE_FLASH_IN', 0.75), num('MIDAS_PRICE_FLASH_CACHED', 0.075), num('MIDAS_PRICE_FLASH_OUT', 3.75)],
+      // the list price from 2027-01-01; the promotion at half of it ends 2026-12-31,
+      // and a budget that counts too much for two days beats one that counts half after them
+      flash: [num('MIDAS_PRICE_FLASH_IN', 1.5), num('MIDAS_PRICE_FLASH_CACHED', 0.15), num('MIDAS_PRICE_FLASH_OUT', 7.5)],
       flashLite: [num('MIDAS_PRICE_LITE_IN', 0.3), num('MIDAS_PRICE_LITE_CACHED', 0.03), num('MIDAS_PRICE_LITE_OUT', 2.5)],
       pro: [num('MIDAS_PRICE_PRO_IN', 2), num('MIDAS_PRICE_PRO_CACHED', 0.2), num('MIDAS_PRICE_PRO_OUT', 12)],
       embed: [num('MIDAS_PRICE_EMBED_IN', 0.2), 0, 0],
@@ -83,7 +84,7 @@ export const config = {
     // unset with a gateway key = one member on altDefault; 'none' = Gemini only
     altModels: list('MIDAS_ALT_MODELS', []),
     // Checked 2026-12-29: listed by the gateway with structured output and low
-    // reasoning effort at $1 / $5 per 1M tokens (gemini-3.8-flash: $0.75 / $3.75),
+    // reasoning effort at $1 / $5 per 1M tokens (gemini-3.8-flash: $1.50 / $7.50 from 2027-01-01),
     // and level with it on Prophet Arena (86.32 ± 0.56 against 86.37 ± 0.51).
     altDefault: 'openai/gpt-6.1-terra',
     globalDailyBudgetUsd: num('MIDAS_LLM_DAILY_BUDGET_USD', 25),

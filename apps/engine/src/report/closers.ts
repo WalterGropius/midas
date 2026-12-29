@@ -3,7 +3,8 @@
 // structural violations pay for being hunted, do listed options know more than
 // crypto threshold markets. The rows and verdicts come from @midas/core.
 import { carryVerifyReport, optionsReport, violationReport, type CarryVerifyReport, type OptionsReport, type ViolationReport } from '@midas/core';
-import { OPTIONS, optionsSummaries } from '../intel/options-implied';
+import { OPTIONS } from '../intel/forecast';
+import { optionsSummaries } from '../intel/options-implied';
 import { scanWindow } from '../intel/violations';
 import type { ExtraSection } from './extra';
 

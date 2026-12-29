@@ -137,6 +137,18 @@ describe('promotion of a rewritten forecaster', () => {
     expect(row).toMatchObject({ passedRaw: true, passedDeflated: false });
     expect(events).toEqual(['counted', 'recorded']);
   });
+  it('pays for no try on markets an earlier one was judged on', async () => {
+    const asked = async (judgedToMs: number) => {
+      vi.mocked(generateJson).mockClear();
+      const { events } = await trial(old(1, { detail: JSON.stringify({ about: { judgedToMs } }) }));
+      return { events, calls: vi.mocked(generateJson).mock.calls.length };
+    };
+    expect(await asked(NEWS + 999 * DAY)).toEqual({ events: [], calls: 0 });
+    expect((await asked(NEWS - 999 * DAY)).events).toContain('counted');
+  });
+  it('writes down how far it judged', async () => {
+    expect(JSON.parse(String((await trial([])).row.detail)).about.judgedToMs).toBeGreaterThan(0);
+  });
   it('counts the trials from before the ledger, but not reflex rows or replays that judged nothing', async () => {
     const before = old(200, { metric: 'log loss vs market', nEval: 30, subject: 'agent:1' });
     expect((await trial([], before)).row.passedDeflated).toBe(false);

@@ -101,7 +101,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         route: 'triage',
         tier: 'flash',
         system: TRIAGE_SYSTEM,
-        prefix: `CANDIDATE MARKETS:\n${relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n')}`,
+        prefix: `CANDIDATE MARKETS:\n${untrusted('markets', relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n'))}`,
         suffix: `NEWS ITEMS:\n[0] (published ${new Date(msFromTs(news.publishedAt)).toISOString()})\n${untrusted(news.source, `${news.title}\n${news.summary.slice(0, 1200)}`)}`,
         schema: TRIAGE_SCHEMA,
         thinking: 'low',

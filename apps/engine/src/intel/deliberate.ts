@@ -127,12 +127,15 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
   const injected = pro.injectionSuspected === true;
 
   // 3. groundedness reflex: are the rationale's claims in the evidence?
+  // the pages the search returned are evidence too: tracing a source must not read as making it up
+  const found = search.results.length ? `SEARCH RETURNED:\n${untrusted('search', search.results.map(x => `- ${[x.title, x.url].filter(Boolean).join(' ')}`).join('\n'))}\n` : '';
+  const evidence = `${newsBlock(news)}\n${found}${mem.text}`;
   const grounded = await ctx.reflexes
     .fire(
       ['claim.grounded'],
       {
-        text: `RATIONALE: ${pro.rationale}\n\nEVIDENCE:\n${newsBlock(news)}\n${mem.text}`,
-        payload: { rationale: pro.rationale, evidence: `${newsBlock(news)}\n${mem.text}`.slice(0, 8000) },
+        text: `RATIONALE: ${pro.rationale}\n\nEVIDENCE:\n${evidence}`,
+        payload: { rationale: pro.rationale, evidence: evidence.slice(0, 8000) },
       },
       `pro:${p.signalRef}`
     )

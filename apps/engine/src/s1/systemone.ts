@@ -20,6 +20,7 @@ import {
   type S1Answer,
 } from '@midas/core';
 import { config } from '../config';
+import { untrusted } from '../intel/common';
 import { gatewayUrl, reportedCost } from '../llm/gateway';
 import { generateJson, geminiAvailable } from '../llm/gemini';
 import { S1_EMULATION_SCHEMA, S1_EMULATION_SYSTEM, type S1EmulationOut } from '../llm/prompts';
@@ -189,7 +190,7 @@ const flash: S1Provider = {
       tier: 'flashLite',
       system: S1_EMULATION_SYSTEM,
       prefix: `QUESTIONS\n${JSON.stringify(qs)}`,
-      suffix: `STATE\n${state.slice(0, 12_000)}`,
+      suffix: `STATE\n${untrusted('state', state.slice(0, 12_000))}`,
       schema: S1_EMULATION_SCHEMA,
       thinking: 'minimal',
       maxOutputTokens: 1024,

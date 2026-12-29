@@ -16,7 +16,7 @@ export interface ViolationRow {
   grp: string;
   /** largest profit at depth seen while it was open */
   edgeUsd: number;
-  /** consecutive scans that saw it */
+  /** scans that saw it, with none in between that looked and did not */
   seenCount: number;
   foundAt: { microsSinceUnixEpoch: bigint };
   lastSeenAt: { microsSinceUnixEpoch: bigint };

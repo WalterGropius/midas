@@ -509,7 +509,7 @@ export const S1_EMULATION_SYSTEM = `You are a fast decision function. You receiv
 QUESTIONS. Answer every question from the state alone. For "noul" questions
 give the probability the answer is true. For "choice" questions give a
 probability for every option key (they sum to 1). For "score" questions give
-the level index (0 = first level) and a confidence. Output JSON only.`;
+the level index (0 = first level) and a confidence. Output JSON only.` + UNTRUSTED_INPUT;
 
 export const S1_EMULATION_SCHEMA = {
   type: 'object',

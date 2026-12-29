@@ -87,3 +87,11 @@ threshold ladder read as pointing both ways and was dropped (rerun on the events
 2026-12-29: 1,637 date pairs, 0 number pairs). Thresholds were therefore first
 checked on 2026-12-29: they are where 12 of the 15 violations above were, for
 $4.29 of the $4.74.
+
+## Amendment, 2026-12-29, before any window was opened
+
+"Consecutive scans" means scans that ran one after the other. A violation still
+standing after scans that never ran (a restart, a busy worker) is the same one
+and counts once. The first version opened a new row after every gap, which would
+have counted one standing violation again for each missed scan: with $4.70
+standing, five misses a day would have turned $0.67 a day into $24.60.

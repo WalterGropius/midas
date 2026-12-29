@@ -263,7 +263,7 @@ export interface HeldOutTest {
   gain: number;
   low: number;
   high: number;
-  /** two-sided */
+  /** one-sided, that the fitted value is not better */
   pValue: number;
   /** better at 95%, judged alone */
   passed: boolean;

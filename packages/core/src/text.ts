@@ -113,6 +113,8 @@ const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\uf
 const CONTROL = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g;
 const MARKER = /<{2,}\s*SOURCE|SOURCE\s*>{2,}/gi;
 
+const MAX_EXTERNAL = 60_000;
+
 /**
  * Text from outside, made safe to put between the `<<<SOURCE` and `SOURCE>>>`
  * markers of a prompt: no hidden characters, no runs of whitespace, and no
@@ -121,7 +123,8 @@ const MARKER = /<{2,}\s*SOURCE|SOURCE\s*>{2,}/gi;
  * Line breaks stay, because memory and wiki pages are lists.
  */
 export function sanitizeExternal(text: string): string {
-  let out = text.replace(INVISIBLE, '').replace(CONTROL, '').replace(/[＜﹤]/g, '<').replace(/[＞﹥]/g, '>');
+  // a long run of '<' makes the marker search quadratic; no prompt part comes near this length
+  let out = text.slice(0, MAX_EXTERNAL).replace(INVISIBLE, '').replace(CONTROL, '').replace(/[＜﹤]/g, '<').replace(/[＞﹥]/g, '>');
   for (let before = ''; before !== out; ) {
     before = out;
     out = out.replace(MARKER, '');

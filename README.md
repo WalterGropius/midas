@@ -112,7 +112,7 @@ this change: [docs/DEPLOY.md](docs/DEPLOY.md).
 | | |
 |---|---|
 | `npm run report [-- --json]` | the record per strategy, each section labelled *result* or *estimate*; also `GET /api/report` and the UI's `/record` page |
-| `npm run backtest -- carry \| reaction \| value \| equity-supply \| equity-ipo [--from --to --dry]` | stores one `backtest_run` row; a carry run over 12,000 markets takes about 20 minutes and needs no key. **Run `carry` once against your real database** — until a run is stored, carry sessions buy on an unproven 0.005 edge |
+| `npm run backtest -- carry \| premium \| reaction \| value \| equity-supply \| equity-ipo [--from --to --dry]` | stores one `backtest_run` row; a carry run over 12,000 markets takes about 20 minutes and needs no key. **Run `carry` once against your real database** — until a run is stored, carry sessions buy on an unproven 0.005 edge |
 | `npm run record:export -- out/record.json` / `record:import` | save and restore the paper record around a breaking schema change (import after the publish, before the engine starts) |
 | `npm run venues:check` · `feeds:check` · `equities:check -- TICKER` | ask the live public APIs once through the adapters; exit 1 on a mismatch |
 | `npm run keys:check` | which providers are configured, with one free read each; never prints a key ([docs/KEYS.md](docs/KEYS.md)) |

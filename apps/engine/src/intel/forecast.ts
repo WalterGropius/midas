@@ -143,13 +143,19 @@ export interface BandReport {
   adaptive: BandAcceptance;
 }
 
+/** Bands of the comparison with listed options (options-implied.ts), which has its own scoring. */
+export const OPTIONS = 'options-implied';
+
 /** How the stored bands have done, and which one the gate uses for `model`. */
 export function bandReport(conn: Conn, model?: string): BandReport {
   const rows: ScoredBand[] = [];
   // one pass: a client-side index lookup is a full scan
   const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId || undefined]));
-  for (const b of conn.db.pathBand.iter()) {
-    if (b.realized === undefined) continue;
+  const caseOf = (b: { conditionId: string; madeAtMin: number; horizonMin: number }) => `${b.conditionId}:${b.madeAtMin}:${b.horizonMin}`;
+  const stored = [...conn.db.pathBand.iter()];
+  const others = new Set(stored.filter(b => b.model === OPTIONS).map(caseOf));
+  for (const b of stored) {
+    if (b.realized === undefined || others.has(caseOf(b))) continue;
     rows.push({ market: b.conditionId, event: events.get(b.conditionId), last: b.priceAtMade, madeAtMin: b.madeAtMin, horizonMin: b.horizonMin, model: b.model, q10: b.q10, q50: b.q50, q90: b.q90, realized: b.realized });
   }
   const models = [...new Set(rows.map(r => r.model))].filter(m => m !== NAIVE && m !== ADAPTIVE_BAND).map(m => compareBands(rows, m, NAIVE));

@@ -27,17 +27,13 @@ export function timeLeft(m: Market): string {
   return `${(h / 24).toFixed(1)} days`;
 }
 
-/** Market block for prompts. No price: forecasters are blind to the crowd. */
+/**
+ * Market block for prompts. No price: forecasters are blind to the crowd. The
+ * wording is the venue's, and on some venues any user's, so it is marked too.
+ */
 export function marketBlock(m: Market): string {
-  return [
-    `MARKET: ${m.question}`,
-    m.outcomeLabel ? `OUTCOME: ${m.outcomeLabel}` : '',
-    `ENDS: ${m.endDate || 'unknown'} (time left: ${timeLeft(m)})`,
-    `CATEGORY: ${m.category || 'n/a'}`,
-    `RESOLUTION CRITERIA: ${m.description.slice(0, 1800) || 'n/a'}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const text = [`MARKET: ${m.question}`, m.outcomeLabel ? `OUTCOME: ${m.outcomeLabel}` : '', `CATEGORY: ${m.category || 'n/a'}`, `RESOLUTION CRITERIA: ${m.description.slice(0, 1800) || 'n/a'}`];
+  return `THE QUESTION TO FORECAST\n${untrusted('market', text.filter(Boolean).join('\n'))}\nENDS: ${m.endDate || 'unknown'} (time left: ${timeLeft(m)})`;
 }
 
 /**

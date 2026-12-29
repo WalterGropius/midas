@@ -37,6 +37,8 @@ function parseNumber(text: string): number {
 function direction(template: string, kind: LadderKey['kind']): 1 | -1 | 0 {
   if (kind === 'date') return /\b(by|before|on or before)\s+(the end of\s+)?<d>/.test(template) ? -1 : /\b(after|not before)\s+<d>/.test(template) ? 1 : 0;
   if (/\b(between|exactly|range|from)\b|<n>\s*(-|–|to)\s/.test(template)) return 0;
+  // "no more than", "not exceed", "fail to reach": the word then means its opposite
+  if (/\b(no|not|never|fails? to|won't|without)\b/.test(template)) return 0;
   // A bare "hit 45%" can mean rising to it or falling to it (one event asked
   // both about an approval rating, 2026-12-29), so on its own it says nothing.
   const up = /\(high\)|\b(above|over|exceeds?|greater than|more than|at least|reach(es)?|higher than|or more|or higher)\b|<n>\+|>\s?<n>|≥|↑/.test(template);

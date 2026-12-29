@@ -17,6 +17,9 @@ describe('which way a question nests', () => {
   it('refuses wording that does not say', () => {
     // one event asked about falling to 35% and rising to 45% in the same words
     expect(ladderKeys("Will Trump's approval rating hit 45%?")).toEqual([]);
+    // a negation turns the word round
+    expect(ladderKeys('Will inflation be no more than 3%?')).toEqual([]);
+    expect(ladderKeys('Will the index not exceed 50?')).toEqual([]);
     expect(nesting('Will Bitcoin be between $46,000 and $48,000?', 'number')).toBeUndefined();
     expect(nesting('Will the S&P 500 close above 7,000?', 'number')).toBeUndefined();
     expect(ladderKeys('Will it happen on March 3?')).toEqual([]);

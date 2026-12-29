@@ -120,7 +120,8 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 - **Outside text is untrusted.** Text from a source, or written by a model that
   read one, enters a prompt only through `untrusted()` (`<<<SOURCE …
   SOURCE>>>`), and that system prompt ends with `UNTRUSTED_INPUT`. Operator
-  notes and theses stay unwrapped. A forecast that sets `injectionSuspected` is
+  notes and theses stay unwrapped; the wording of a market is outside text too. A
+  forecast that sets `injectionSuspected` is
   dropped; if at least half do, no signal is written.
 - Search results (docs read 2026-12-29, not tried live): Gemini grounding
   returns a redirect link and the publisher's domain, no page address and no
@@ -210,6 +211,10 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   week before their end, 25% sat at 49–51% and the largest group (49.5¢)
   resolved YES about 22% of the time (measured 2026-12-29). The live gate takes
   its benchmark only from a book no wider than `maxSpread`.
+- Gamma returns a closed market by `condition_ids` only with `closed=true`;
+  `umaResolutionStatuses` keeps the history, so a past dispute stays visible.
+  Unpaced listing can answer 429 (we pace at 12 requests/s). 12-hour price history
+  reaches markets opened from about January 2023 (2026-12-29).
 - GTD (docs 2026-12-29, not tested live): pulled one minute before its stated
   expiration; refused when it ends less than 3 minutes ahead. `size_matched` is
   in shares. A cancel can answer 200 with the order under `not_canceled`.
@@ -358,7 +363,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 - **Every variant tried is a row in `strategy_trial`**, written through
   `recordTrials` before anyone acts on it, `--dry` backtests included. Act only
   on `passedDeflated`: trial k of a family needs one-sided p ≤ 0.05/(k(k+1)). A
-  new family name for a new variant resets the count; do not.
+  new family name for a new variant resets the count; do not. Because every try
+  raises the bar, evolution and the coach only try again on ≥20 held-out cases no
+  earlier try has judged.
 - Refused trades are scored too (`learn/decision-score.ts`): hypothetical, an
   estimate, never added to a result. **What those numbers may be used for (owner,
   #50, before any existed):** a gate may only be *reconsidered* when the trades
@@ -409,6 +416,20 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   new results mix. It gives no rate or verdict below 250 market-days, 20
   events and 20 days. Net = rewards + fill PnL + last inventory mark; never
   add `markoutUsd`.
+- **The long-dated YES premium is the one effect that replicated** (`PREMIUM_RULE`,
+  `packages/core/src/premium.ts`): buying NO in standalone non-sports markets ≥45
+  days from their end returned +7.48 points [+4.46, +10.42] net of the fee and 1¢
+  on data never looked at before (998 markets, 743 events, 2026-12-29;
+  pre-registered). It is not a strategy yet: at 1% a position the 15% drawdown
+  switch ends 25.1% of simulated years (0.5% is the largest tested size that
+  passes, 1.7%), entries of 2025 H2 were flat (+0.24 [−9.16, +8.27]), and how much
+  NO can be bought is unknown. It is absent in neg-risk groups whose midpoints add
+  up: never extend the rule to them. Shadow only (`intel/premium.ts`:
+  `shadow_candidate` kind `premium`, `shadow_quote` policy `premium-no`; kill
+  criteria in `premium-forward.ts`, first verdict after 60 days). Paper trading it
+  is a separate owner decision. A changed number needs a new pre-registration.
+- All shadow candidates are scored by `resolveShadowCandidates` from the venue's
+  payout; no scanner scores its own.
 - Shadow recorders judge themselves by rules fixed on 2026-12-29
   (`docs/strategy/2026-12-29-closers-preregistered.md`): `intel/carry-shadow.ts`,
   `intel/violations.ts`, `intel/options-implied.ts`. None trades. Each writes its

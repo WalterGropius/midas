@@ -354,6 +354,11 @@ Three things run beside the news pipeline, all as ordinary `agent_task` work:
   Net = rewards + fill PnL + the last inventory mark at the bid after the
   exit fee; no rate or verdict is given below 250 market-days, 20 events and
   20 days (about a month at the default).
+- **The long-dated premium** (`intel/premium.ts`): `premium-scan` (every 30 min)
+  writes down what NO really costs in each new market that meets the rule,
+  `premium-bids` (hourly) follows one hypothetical resting NO bid per market
+  through the trade history, and `shadow-score` (hourly) values every kind of
+  shadow candidate at the venue's payout. No orders.
 - **Shadow recorders** ask one question each, never trade, and stop once they have
   an answer. `structural` also writes every carry favourite with the settlement
   reflex's verdict (#88). `violations` scans every 5 minutes for 7 days for sets

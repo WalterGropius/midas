@@ -13,12 +13,13 @@ import { usage } from './usage';
  * The other-family model the i-th forecaster runs on, or undefined for Gemini.
  * Models named in MIDAS_ALT_MODELS take every other seat. With none named, a
  * gateway key is enough for one seat: the smallest swarm that is not one vendor.
+ * MIDAS_GEMINI_VIA=direct says the gateway is not for forecasts, so none then.
  */
 export function altModelFor(i: number): string | undefined {
   const named = config.gemini.altModels;
   if (named[0]?.toLowerCase() === 'none') return undefined;
   if (named.length > 0) return i % 2 === 1 && (gatewayAvailable() || config.s1.openRouterKey) ? named[Math.floor(i / 2) % named.length] : undefined;
-  return i === 1 && gatewayAvailable() ? config.gemini.altDefault : undefined;
+  return i === 1 && gatewayAvailable() && config.gemini.via !== 'direct' ? config.gemini.altDefault : undefined;
 }
 
 /** Longer than this and the news is priced in; the seat goes back to Gemini. */

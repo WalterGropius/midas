@@ -36,7 +36,8 @@ live only behind a readiness gate — with the intelligence layered on top.
 ## What MIDAS has measured itself
 
 Measured 2026-12-21 and 2026-12-29 on public market data; intervals are 95%.
-Nothing below shows an edge that could be traded today. Sources: `scripts/skeptic/RESULTS.md`,
+One effect has now held on data nobody had looked at, the long-dated YES premium;
+nothing below is ready to be traded. Sources: `scripts/skeptic/RESULTS.md`,
 `docs/research/2026-12-21-sota.md`, and the `backtest_run` rows a run stores.
 
 | Question | Result | n | Verdict |
@@ -62,7 +63,7 @@ Nothing below shows an edge that could be traded today. Sources: `scripts/skepti
 | Crypto thresholds against Deribit options, one moment | mean absolute gap 0.61 points, largest 3.2 | 49 markets, 14 events | a smoke check; judged after 21 days and 30 expired events |
 | Mid-range calibration at 48 h of market age, buy NO | +3.14 points [+1.49, +4.84] on midpoints; clean subset +0.39 [−2.21, +3.09] gross, −0.84 net | 3,017 markets / 1,095 events; clean 1,148 / 530 | **a false pass**: it sits in untradable midpoints |
 | Long-dated YES premium, buy NO and hold (two fresh half-years) | +8.18 [+4.34, +11.42] and +7.44 [+3.66, +11.05] points on **midpoints** | 1,534 markets / 821 events and 867 / 500 | a finding, **not an edge and not a strategy** (see the review in the next row) |
-| …adversarial review, at the NO price takers actually paid | +6.16 points [+1.11, +11.12]; at the mid with ≥ $1K traded before entry the interval includes zero (n = 148) | 233 markets / 165 events | the mispricing survives, **the trade as specified does not**: at 3% per position the 15% drawdown switch trips in 19 of 19 start months (losses resolve in a median 46 days, wins in 103); capacity ≈ $16K a month. Next: maker-side NO and small sizing (#86, #87), not adoption |
+| …adversarial review, at the NO price takers actually paid | +6.16 points [+1.11, +11.12]; at the mid with ≥ $1K traded before entry the interval includes zero (n = 148) | 233 markets / 165 events | the mispricing survives, **the trade as specified does not**: at 3% per position the 15% drawdown switch trips in 19 of 19 start months (losses resolve in a median 46 days, wins in 103); capacity ≈ $16K a month. Next: maker-side NO and small sizing (#86, #87), not adoption. Repeated out of time below |
 | A band that learns its width per horizon (2026-12-29, `research/2026-12-29-bands.md`) | pinball −3.4% [−5.0%, −1.9%] against the walk, coverage 79.8% vs 87.0%; but only 45% of prices that *moved* within 30 min, against the walk's 70% | 33,512 cases, 94 events, last 14 of 28 days | **not accepted**: it fails the moved-price rule fixed before the run |
 | Chronos-3-base against the walk / against TimesFM (CPU screen) | −5.5% [−15.4%, +0.3%] / −1.3% [−5.6%, +3.1%] | 1,166 cases, 46 events | null |
 | Per-horizon walk fitted on pinball (#97) | scales 0.42 at 30 min, 0.58 at 120 min; evaluation block 2026-12-30 to 2027-01-12 | 8,316 fitting moments | **pending**: one run, due from 2027-01-13; expected to fail the moved-price guard |
@@ -71,6 +72,8 @@ Nothing below shows an edge that could be traded today. Sources: `scripts/skepti
 | Judging every trial alone at 95% (simulated) | 50 variants without an edge: something promoted in 96% of searches; with the trial count 4.6% | 2,000 searches | replaced by the counted bar (`core/trials.ts`) |
 | Customer names in 10-K filings → tickers | 117 resolved, 0 wrong companies, 1 wrong relationship (since fixed) | 2,591 held-out filings of 2019 | usable; the trading rule on top is still untested |
 | Second model family, learned weights, market weight per bucket, search source | not run | 0 | needs a model key and resolved forecasts; pre-registered in `scripts/pooling/PREREGISTRATION.md` |
+| **Long-dated YES premium, out of time** (end dates 2024-01-01 to 2025-12-14, pre-registered, `strategy/2026-12-29-premium-out-of-time.md`) | buying NO: **+7.48 points [+4.46, +10.42]** net of fee and 1¢; at the NO price takers paid +7.41 [+4.14, +10.55] | 998 markets, 743 events; 776 / 614 | **replicated**. Entries of 2024 H1 and 2025 H2 include zero on their own; politics alone too |
+| …the 15% drawdown switch on it (simulated) | 1% a position: 25.1% of years ended early, over the 25% limit; 0.5%: 1.7% | 1,000 simulated years | 0.5% is the largest tested size that passes; size at entry is unknown, so the engine now records real NO books (#86, #87) |
 | News feeds, one live hour | 9 of 10 feeds never failed; `cnbc:top` answered 403 every time; lag measurable on 10 items (`bloomberg:markets` median 331 s, n = 6) | 118 rounds, 10 feeds | too few dated items for a lag figure |
 
 The structural, long-dated and feed rows of 2026-12-21 come from `docs/strategy/2026-12-21-where-edge-could-come-from.md`

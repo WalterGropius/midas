@@ -29,8 +29,6 @@ const DAY_MS = 86_400_000;
 const CATALOGUE_MS = 2 * 3_600_000;
 export const VIOLATION = 'violation';
 export const WINDOW_KEY = 'violations:window';
-/** a sighting older than this is not the previous scan's */
-const CONSECUTIVE_MS = 1.5 * SCAN_EVERY_MIN * 60_000;
 /** under a cent is rounding, not an opportunity */
 const MIN_PROFIT_USD = 0.01;
 /** Gamma's tag for the one-market "up or down" events: half the list, and nothing in it to compare */
@@ -189,8 +187,13 @@ export async function scanStructures(structures: Structure[], market: Market = v
 
 const structureOf = (key: string) => key.slice(VIOLATION.length + 1, key.lastIndexOf(':'));
 
-/** What a scan changes in the record: new rows, repeated sightings, and rows that are over. */
-export function recordScan(open: Pick<ShadowCandidate, 'key' | 'lastSeenAt'>[], found: Violation[], unknown: ReadonlySet<string>, nowMs: number): { rows: ShadowCandidateInput[]; sightings: ShadowSightingInput[] } {
+/**
+ * What a scan changes in the record: new rows, repeated sightings, and rows
+ * that are over. Only a scan that looked and did not find it ends a violation.
+ * Scans that never ran end nothing: one that stands through a gap is one
+ * violation, or every missed scan would count its profit again.
+ */
+export function recordScan(open: Pick<ShadowCandidate, 'key'>[], found: Violation[], unknown: ReadonlySet<string>, nowMs: number): { rows: ShadowCandidateInput[]; sightings: ShadowSightingInput[] } {
   const rows: ShadowCandidateInput[] = [];
   const sightings: ShadowSightingInput[] = [];
   const byId = new Map(found.map(v => [v.structure.id, v]));
@@ -198,11 +201,10 @@ export function recordScan(open: Pick<ShadowCandidate, 'key' | 'lastSeenAt'>[], 
   for (const row of open) {
     const id = structureOf(row.key);
     const v = byId.get(id);
-    const consecutive = nowMs - msFromTs(row.lastSeenAt) <= CONSECUTIVE_MS;
-    if (v && consecutive) {
+    if (v) {
       standing.add(id);
       sightings.push({ key: row.key, edgeUsd: v.profitUsd, ended: false });
-    } else if (v || !unknown.has(id) || !consecutive) sightings.push({ key: row.key, edgeUsd: 0, ended: true });
+    } else if (!unknown.has(id)) sightings.push({ key: row.key, edgeUsd: 0, ended: true });
   }
   for (const v of found) {
     if (standing.has(v.structure.id)) continue;
