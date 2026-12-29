@@ -38,6 +38,7 @@ export async function schedule(ctx: EngineCtx) {
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));
   tasks.push(task('evolve', `evolve:${bucket(l.evolveEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
   tasks.push(task('coach', `coach:${bucket(l.coachEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
+  tasks.push(task('confirm-weights', `confirm-weights:${bucket(l.confirmWeightsEveryMin)}`, {}, { priority: 3, maxAttempts: 1 }));
   for (const s of ctx.conn.db.session.iter()) {
     if (s.status !== 'running' && s.status !== 'paused') continue;
     tasks.push(task('wiki', `wiki:${s.id}:${bucket(l.wikiEveryMin)}`, { sessionId: s.id.toString() }, { sessionId: s.id, priority: 3, maxAttempts: 1 }));

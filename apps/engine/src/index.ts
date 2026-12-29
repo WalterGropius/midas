@@ -21,6 +21,7 @@ import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
+import { learnConfirmWeights } from './learn/confirm-weights';
 import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
@@ -67,6 +68,7 @@ const HANDLERS: Record<string, Handler> = {
   coach: coachReflexes,
   arb: scanArb,
   digest,
+  'confirm-weights': learnConfirmWeights,
 };
 
 async function main() {

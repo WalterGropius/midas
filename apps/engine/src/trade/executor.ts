@@ -21,6 +21,7 @@ import { rowToVenueMarket } from '../market/hub';
 import { leaseProblem } from './lease';
 import { readiness } from './readiness';
 import { reconcilerFor } from './reconcile';
+import { reflexBlock } from './reflex-gate';
 
 const log = logger('exec');
 
@@ -230,7 +231,7 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
     if (lost) return rejected(lost);
   }
   if (live) {
-    const block = liveBlock(ctx, req.session, req.side);
+    const block = liveBlock(ctx, req.session, req.side) ?? (req.side === 'BUY' && req.origin === 'reflex' ? reflexBlock(ctx.conn) : undefined);
     if (block) return rejected(block);
     if ((req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') && !config.live.restingOrders) {
       return rejected('live resting orders are off (only the owner may switch them on)');

@@ -19,7 +19,7 @@ export const RISK: RiskLimits = {
 
 export const CID = '0xm';
 
-export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<string, unknown>; signal?: Record<string, unknown>; positions?: any[]; orders?: any[] } = {}) {
+export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<string, unknown>; signal?: Record<string, unknown>; positions?: any[]; orders?: any[]; others?: { signal: Record<string, unknown>; news: Record<string, unknown> }[] } = {}) {
   const ts = { microsSinceUnixEpoch: BigInt(Date.now()) * 1000n };
   const session: any = {
     id: 1n, name: 's', status: 'running', mode: 'paper',
@@ -27,10 +27,10 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
     risk: { ...RISK, ...o.risk },
     ...o.session,
   };
-  // strong enough on both readings of the news to pass either playbook
+  // strong enough on both readings of the news to pass either playbook, with past reactions as the outside confirmation
   const signal: any = {
     id: 1n, ref: 'sig1', newsId: 1n, conditionId: CID, layer: 'pro', confidence: 0.8, disagreement: 0.1,
-    probMarket: 0.5, probYes: 0.85, expectedDelta: 0.12, halfLifeMin: 60, analogCount: 0, analogMeanDelta: 0, createdAt: ts,
+    probMarket: 0.5, probYes: 0.85, expectedDelta: 0.12, halfLifeMin: 60, analogCount: 3, analogMeanDelta: 0.1, primarySource: false, createdAt: ts,
     ...o.signal,
   };
   const market: any = {
@@ -38,6 +38,8 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
     tickSize: 0.01, minOrderSize: 5, feeRate: 0, active: true, resolved: false,
     endDate: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   };
+  const news: any[] = [{ id: 1n, source: 'bbc', title: 'Central bank cuts its key rate by a quarter point', publishedAt: ts }, ...(o.others ?? []).map(x => ({ publishedAt: ts, ...x.news }))];
+  const others: any[] = (o.others ?? []).map(x => ({ conditionId: CID, newsId: x.news.id, ...x.signal }));
   const positions: any[] = [...(o.positions ?? [])];
   const orders: any[] = [...(o.orders ?? [])];
   const decisions: any[] = [];
@@ -48,11 +50,12 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
     conn: {
       db: {
         session: { id: unique(() => session) },
-        signal: { ref: unique(k => (k === signal.ref ? signal : undefined)) },
+        signal: { ref: unique(k => (k === signal.ref ? signal : undefined)), conditionId: { filter: () => [signal, ...others] } },
         decision: { ref: unique(k => decisions.find(d => d.ref === k)) },
-        newsItem: { id: unique(() => ({ publishedAt: ts })), iter: () => [] },
+        newsItem: { id: unique(k => news.find(n => n.id === k)), iter: () => [] },
+        confirmWeight: { iter: () => [] },
         backtestRun: { iter: () => [] },
-        position: { sessionId: { filter: () => positions } },
+        position: { sessionId: { filter: () => positions }, iter: () => positions },
         tradeOrder: { sessionId: { filter: () => orders } },
         globalFlag: { key: unique(() => undefined) },
         pathForecast: { conditionId: none },

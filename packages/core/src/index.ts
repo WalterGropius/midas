@@ -22,3 +22,6 @@ export * from './quoting';
 export * from './carry';
 export * from './equity';
 export * from './backtest';
+export * from './confirm';
+export * from './confirmstats';
+export * from './reflexrecord';

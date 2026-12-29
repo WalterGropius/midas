@@ -270,6 +270,7 @@ export const config = {
     dreamEveryMin: num('MIDAS_DREAM_EVERY_MIN', 60),
     evolveEveryMin: num('MIDAS_EVOLVE_EVERY_MIN', 90),
     coachEveryMin: num('MIDAS_COACH_EVERY_MIN', 60),
+    confirmWeightsEveryMin: num('MIDAS_CONFIRM_WEIGHTS_EVERY_MIN', 360),
   },
 
   // the daily report sent to the alert channels

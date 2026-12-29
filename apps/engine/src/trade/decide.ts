@@ -4,26 +4,35 @@
 // The playbooks that read a signal live in strategies.ts; this module is what
 // they all share — fresh books, gates, confirmations, sizing and execution.
 import {
+  combineConfirmations,
+  CONFIRMATIONS,
   decisionStatus,
-  independentConfirmation,
+  independentOutlets,
   maxStakeUsd,
+  MIN_CONFIRMATIONS,
+  MIN_OUTSIDE_CONFIRMATIONS,
   preTradeReasons,
   reason,
   sizePosition,
   strategyRoom,
   type BookLevel,
+  type Confirmation,
+  type ConfirmationName,
+  type OutletReport,
   type Reason,
   type RiskLimits,
 } from '@midas/core';
 import type { DecisionInput, Signal } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
+import { confirmWeights } from '../learn/confirm-weights';
 import { logger } from '../log';
 import { haltAll } from '../stdb';
 import { msFromTs } from '../util/time';
 import type { Handler } from '../ledger/types';
 import { accountFor, ARB, sessionLock, strategyEnabled } from './account';
 import { execute, liveBlock, openPosition, takerFee } from './executor';
+import { reflexBlock } from './reflex-gate';
 import { STRATEGIES, type Candidate } from './strategies';
 import { input as sparse } from '../util/inputs';
 import { byUnique } from '../util/rows';
@@ -87,31 +96,43 @@ function preNewsMid(ctx: EngineCtx, conditionId: string, newsMs: number): number
   return closes.length >= 3 ? closes[Math.floor(closes.length / 2)] : undefined;
 }
 
-/** Independent lines of evidence that agree with the proposed direction. */
-function confirmations(ctx: EngineCtx, signal: Signal, dir: number, mid: number): { n: number; conf: number; which: string[] } {
-  const which: string[] = [];
-  const conf: number[] = [];
-  const add = (name: string, c: number) => {
-    which.push(name);
-    conf.push(c);
-  };
-  if (signal.layer === 'pro' && signal.confidence > 0.3) add('pro supervisor', 0.6);
-  if (signal.layer !== 'reflex' && signal.disagreement < 0.5) add('swarm agreement', 0.5);
-  if (signal.analogCount >= 2 && Math.sign(signal.analogMeanDelta) === dir) add('historical analogs', 0.5);
+/** What other news items said about this market, for `independentOutlets`. */
+function otherReports(ctx: EngineCtx, signal: Signal): OutletReport[] {
+  const out: OutletReport[] = [];
+  for (const s of ctx.conn.db.signal.conditionId.filter(signal.conditionId)) {
+    const n = s.newsId === signal.newsId ? undefined : ctx.conn.db.newsItem.id.find(s.newsId);
+    if (n) out.push({ newsId: n.id, source: n.source, title: n.title, publishedMs: msFromTs(n.publishedAt), expectedDelta: s.expectedDelta });
+  }
+  return out;
+}
+
+/** Lines of evidence that agree with the proposed direction, by where they come from. */
+function confirmations(ctx: EngineCtx, signal: Signal, dir: number, mid: number) {
+  const weights = confirmWeights(ctx.conn);
+  const found: Confirmation[] = [];
+  const add = (name: ConfirmationName) => found.push({ name, origin: CONFIRMATIONS[name].origin, conf: weights.conf(name) });
+  if (signal.layer === 'pro' && signal.confidence > 0.3) add('pro supervisor');
+  if (signal.layer !== 'reflex' && signal.disagreement < 0.5) add('swarm agreement');
+  if (signal.analogCount >= 2 && Math.sign(signal.analogMeanDelta) === dir) add('historical analogs');
   // System-1 direction reflex from triage (refId news:<id>|<cid>)
   const refId = `news:${signal.newsId}|${signal.conditionId}`;
   for (const s of ctx.conn.db.calibrationSample.component.filter('reflex:news.direction')) {
     if (s.refId !== refId) continue;
-    if ((dir > 0 && s.answer === 'up') || (dir < 0 && s.answer === 'down')) add('System-1 direction', 0.45);
+    if ((dir > 0 && s.answer === 'up') || (dir < 0 && s.answer === 'down')) add('System-1 direction');
     break;
   }
   // market already moving our way since the signal
-  if (Math.sign(mid - signal.probMarket) === dir && Math.abs(mid - signal.probMarket) > 0.005) add('price momentum', 0.35);
+  if (Math.sign(mid - signal.probMarket) === dir && Math.abs(mid - signal.probMarket) > 0.005) add('price momentum');
+  const news = ctx.conn.db.newsItem.id.find(signal.newsId);
+  if (news && independentOutlets({ source: news.source, title: news.title, publishedMs: msFromTs(news.publishedAt) }, otherReports(ctx, signal), dir, Date.now()).length > 0) {
+    add('independent outlet');
+  }
+  if (signal.primarySource === true && Math.sign(signal.expectedDelta) === dir) add('primary source');
   // The path forecast is not counted: the direction of a price path is close
   // to a coin flip, and its news overlay is this same signal read back. Its
   // band is used instead, as the noise a predicted move has to stand out from
   // (see noiseHalfWidth).
-  return { n: which.length, conf: independentConfirmation(conf), which };
+  return combineConfirmations(found, weights.correlated);
 }
 
 type DecidePayload = { signalRef: string; sessionId: string; mode: 'reflex' | 'signal' };
@@ -246,6 +267,8 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   if (s.mode === 'live') {
     const block = liveBlock(ctx, s);
     if (block) reasons.push(reason('live_gate', block));
+    const unproven = p.mode === 'reflex' ? reflexBlock(ctx.conn) : undefined;
+    if (unproven) reasons.push(reason('reflex_unproven', unproven));
   }
   // correlated cluster: markets in the same event move together
   let clusterRoom = Infinity;
@@ -268,7 +291,10 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
     }
   }
   const conf = confirmations(ctx, signal, dir, mid);
-  if (p.mode !== 'reflex' && conf.n < 2) reasons.push(reason('few_confirmations', `only ${conf.n} independent confirmation(s): ${conf.which.join(', ') || 'none'}`));
+  if (p.mode !== 'reflex') {
+    if (conf.n < MIN_CONFIRMATIONS) reasons.push(reason('few_confirmations', `only ${conf.n} confirmation(s): ${conf.which.join(', ') || 'none'}`));
+    if (conf.outside < MIN_OUTSIDE_CONFIRMATIONS) reasons.push(reason('no_outside_confirmation', `nothing from outside the headline confirms it (${conf.which.join(', ') || 'no confirmations'})`));
+  }
   if (p.mode !== 'reflex' && signal.layer === 'pro' && signal.confidence === 0) reasons.push(reason('not_tradeable', 'supervisor marked not tradeable'));
 
   const asks: BookLevel[] = (c.outcome === 'YES' ? yes : no).asks;
