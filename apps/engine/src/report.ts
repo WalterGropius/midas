@@ -6,6 +6,7 @@
 // or estimates, and an estimate is never added to a result.
 import { config } from './config';
 import type { Handler } from './ledger/types';
+import { EXTRA_SECTIONS } from './report/extra';
 import { connectStdb, haltAll, type Conn } from './stdb';
 import { readiness, type Readiness } from './trade/readiness';
 
@@ -171,6 +172,8 @@ export interface ReportData {
   reflexes?: Section<ReflexRow>;
   feeds?: Section<FeedRow>;
   equityOrders?: Section<EquityOrderRow>;
+  /** sections from report/extra.ts, by id; those without rows are left out */
+  extra: Record<string, Section<unknown>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -420,6 +423,7 @@ export function buildReportData(conn: Conn, nowMs = Date.now()): ReportData {
     reflexes: optional('result', 'fast yes/no judgements against realized outcomes; lower Brier is better', reflexRows(conn)),
     feeds: optional('result', 'measured while polling; lag is publication to arrival', feedRows(conn)),
     equityOrders: optional('result', "'paper' = fills on the broker's paper account; 'sim' = an estimate, filled from daily bars", equityOrderRows(conn)),
+    extra: Object.fromEntries(EXTRA_SECTIONS.map(x => [x.id, x.build(conn, nowMs)] as const).filter(([, s]) => s.rows.length > 0)),
   };
 }
 
@@ -496,6 +500,12 @@ export function renderReport(d: ReportData): string {
   if (d.feeds) {
     head('NEWS FEEDS', d.feeds);
     for (const f of d.feeds.rows) out.push(`  ${f.feed.slice(0, 40).padEnd(40)} ${String(f.itemsDay).padStart(4)} items/day  median lag ${f.medianLagSec === undefined ? 'n/a' : duration(f.medianLagSec)}${f.failingSince ? `  FAILING since ${f.failingSince} (${f.consecutiveFailures} polls)` : ''}`);
+  }
+  for (const x of EXTRA_SECTIONS) {
+    const s = d.extra[x.id];
+    if (!s) continue;
+    head(x.title, s);
+    out.push(...x.render(s));
   }
   out.push('', 'A strategy has shown an edge only when its record is long enough for the interval to exclude zero.');
   return out.join('\n');

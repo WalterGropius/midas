@@ -34,4 +34,8 @@ export default __t.row({
   realizedLong: __t.option(__t.f64()).name("realized_long"),
   absError: __t.option(__t.f64()).name("abs_error"),
   status: __t.string(),
+  primarySource: __t.bool().name("primary_source"),
+  sourceCount: __t.u32().name("source_count"),
+  evidenceSource: __t.string().name("evidence_source"),
+  costUsd: __t.f64().name("cost_usd"),
 });

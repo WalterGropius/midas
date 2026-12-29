@@ -2,11 +2,13 @@
 // Pure code, no model calls: hashing, near-duplicate detection, freshness and
 // regex urgency decide the queue order.
 import { newsHash, parseSeedYaml, regexUrgency, truncate } from '@midas/core';
+import type { NewsInput } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
 import { config } from '../config';
 import { sameHeadline } from '../feeds/dedupe';
 import { DEFAULT_FEED_IDS, RssPoller, type FeedItem } from '../feeds/rss';
 import { logger } from '../log';
+import { input } from '../util/inputs';
 import { msFromTs, tsFromMs } from '../util/time';
 import { byUnique } from '../util/rows';
 
@@ -103,7 +105,7 @@ export class Ingest {
 
     try {
       await this.ctx.conn.reducers.insertNews({
-        items: fresh.map(f => ({
+        items: fresh.map(f => input<NewsInput>({
           hash: f.hash,
           source: f.source,
           feed: f.feed,

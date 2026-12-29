@@ -17,21 +17,26 @@
 import {
   annualizedReturn,
   basketPayout,
+  decisionStatus,
   makeFeeFn,
   planBasket,
   preTradeReasons,
+  reason,
   strategyRoom,
   type BasketKind,
   type BasketLeg,
   type BasketPlan,
   type BookLevel,
+  type Reason,
   type RiskLimits,
 } from '@midas/core';
+import type { DecisionInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { toMarketInput } from '../market/hub';
 import { haltAll } from '../stdb';
+import { input } from '../util/inputs';
 import { ref } from '../util/time';
 import { venueFor, type OutcomeGroup, type VenueMarket } from '../venues';
 import { accountFor, ARB, arbExposureUsd, sessionLock, strategyEnabled } from './account';
@@ -102,8 +107,8 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   const byId = new Map(group.markets.map((m, i) => [m.conditionId, books[i]]));
   const terms = basketTerms(group, kind, m => byId.get(m.conditionId));
 
-  const reasons: string[] = [];
-  if (books.some(b => !b)) reasons.push('could not fetch every leg');
+  const reasons: Reason[] = [];
+  if (books.some(b => !b)) reasons.push(reason('no_book', 'could not fetch every leg'));
   const acct = accountFor(ctx, s, '');
   const committed = openByStrategy(ctx, s.id);
   reasons.push(
@@ -117,8 +122,8 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
       budget: { strategy: ARB, caps: s.strategyCaps, openByStrategy: committed },
     })
   );
-  if (s.mode !== 'paper') reasons.push('live multi-leg execution is manual: alert only');
-  if (!config.arb.execute) reasons.push('MIDAS_ARB_EXECUTE is off');
+  if (s.mode !== 'paper') reasons.push(reason('basket_live', 'live multi-leg execution is manual: alert only'));
+  if (!config.arb.execute) reasons.push(reason('execution_off', 'MIDAS_ARB_EXECUTE is off'));
 
   // Caps. The basket shares the session's cash and gross-exposure budget;
   // the per-position limit bounds what a broken structure could cost.
@@ -131,16 +136,16 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   if (kind === 'yes') budget = Math.min(budget, perPosition);
   else maxSets = perPosition;
   const plan = planBasket({ ...terms, budgetUsd: budget, maxSets, sizeStep: 0.01 });
-  if (plan.sets <= 0) reasons.push(`sizing: ${plan.reason}`);
+  if (plan.sets <= 0) reasons.push(reason('sizing', `sizing: ${plan.reason}`));
 
   const decisionRef = ref('dec');
   const payout = plan.sets > 0 ? plan.sets * plan.payoutPerSet : plan.payoutPerSet;
   const cost = plan.sets > 0 ? plan.costUsd : plan.topCostPerSet;
   // what one guaranteed dollar costs through this basket
   const pricePerDollar = payout > 0 && cost > 0 ? cost / payout : 1;
-  const record = (verdict: 'approved' | 'rejected', why: string[]) =>
+  const record = (why: Reason[], notes: string[] = []) =>
     ctx.conn.reducers.recordDecision({
-      decision: {
+      decision: input<DecisionInput>({
         ref: decisionRef,
         sessionId: s.id,
         conditionId: group.markets[0].conditionId,
@@ -154,30 +159,32 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
         sizeUsd: plan.costUsd,
         confirmations: 0,
         confidence: 1,
-        verdict,
-        reasons: why.slice(0, 20),
-      },
+        verdict: why.length === 0 ? 'approved' : 'rejected',
+        reasons: [...why.map(r => r.text), ...notes].slice(0, 24),
+        status: decisionStatus(why),
+        codes: why.map(r => r.code).slice(0, 24),
+      }),
     });
 
   if (reasons.length > 0) {
     const key = `${s.id}:${group.venue}:${group.eventId}:${kind}`;
     if (Date.now() - (lastRejection.get(key) ?? 0) > 3_600_000) {
       lastRejection.set(key, Date.now());
-      await record('rejected', reasons);
+      await record(reasons);
     }
-    return { verdict: 'rejected', reasons, plan };
+    return { verdict: 'rejected', reasons: reasons.map(r => r.text), plan };
   }
 
   // legs become ordinary markets: marked, streamed and settled like any other
   await ctx.conn.reducers.upsertMarkets({ markets: group.markets.map(toMarketInput) });
   const rows = group.markets.map(m => ctx.hub.market(m.conditionId));
   if (rows.some(r => !r)) {
-    await record('rejected', ['a leg is missing from the market table']);
+    await record([reason('market_missing', 'a leg is missing from the market table')]);
     return { verdict: 'rejected', reasons: ['a leg is missing from the market table'], plan };
   }
   const annual = annualizedReturn(plan.roi, terms.days);
   const summary = `${kind.toUpperCase()} basket × ${plan.sets} sets over ${plan.legs.length} outcomes: $${plan.costUsd.toFixed(2)} buys a guaranteed $${payout.toFixed(2)} (+$${plan.profitUsd.toFixed(2)}, ${(100 * plan.roi).toFixed(2)}% in ~${terms.days.toFixed(0)}d ≈ ${(100 * annual).toFixed(0)}%/yr)`;
-  await record('approved', [summary, `if the structure fails the loss is $${plan.breakLossUsd.toFixed(2)} (per-position limit $${perPosition.toFixed(2)})`]);
+  await record([], [summary, `if the structure fails the loss is $${plan.breakLossUsd.toFixed(2)} (per-position limit $${perPosition.toFixed(2)})`]);
 
   // A leg that fails must not stop the rest: a basket missing one leg is far
   // closer to hedged than one missing most of them. Never retried — a fill

@@ -9,9 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_INTEL, DEFAULT_RISK, type RiskLimits } from '@midas/core';
 import { DbConnection } from '@midas/stdb-bindings';
+import type { OrderInput, SignalInput } from '@midas/stdb-bindings/types';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Reconciler, type LiveVenue, type VenueTrade } from '../../src/trade/reconcile';
 import { sleep } from '../../src/util/async';
+import { input } from '../../src/util/inputs';
 
 const REPO = path.resolve(import.meta.dirname, '../../../..');
 const PORT = Number(process.env.MIDAS_TEST_STDB_PORT ?? 3177) + 1;
@@ -106,10 +108,10 @@ describe('session lease across processes', () => {
       markets: [marketRow(id)],
     });
     await conn.reducers.insertSignal({
-      signal: {
+      signal: input<SignalInput>({
         ref: `sig:${id}`, newsId: 0n, conditionId: `0x${id}`, layer: 'reflex', expectedDelta: 0.25, deltaQ10: 0.1, deltaQ90: 0.4, halfLifeMin: 60,
         probYes: 0.55, probMarket: 0.3, confidence: 0.9, disagreement: 0, nAgents: 1, rationale: '', analogCount: 0, analogMeanDelta: 0,
-      },
+      }),
       forecasts: [],
     });
     return `sig:${id}`;
@@ -149,7 +151,7 @@ describe('venue fills reported to two processes', () => {
     await conn.reducers.upsertMarkets({ markets: [marketRow('live')] });
     const N = 10;
     await conn.reducers.upsertOrders({
-      orders: Array.from({ length: N }, (_, i) => ({
+      orders: Array.from({ length: N }, (_, i) => input<OrderInput>({
         ref: `live${i}`, sessionId: id, decisionRef: 'd', conditionId: '0xlive', tokenId: 'ylive', outcome: 'YES', side: 'BUY', price: 0.5, size: 20, status: 'open', mode: 'live',
         externalId: `0xo${i}`, filledSize: 0, avgFillPrice: 0, feeUsd: 0, note: '', strategy: 'value', targetPrice: 0, stopPrice: 0, timeStopMicros: 0n, queueAhead: 0,
       })),

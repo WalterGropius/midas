@@ -29,4 +29,6 @@ export default __t.row({
   timeStopMicros: __t.i64().name("time_stop_micros"),
   openedAt: __t.timestamp().name("opened_at"),
   updatedAt: __t.timestamp().name("updated_at"),
+  eventId: __t.string().name("event_id"),
+  origin: __t.string(),
 });

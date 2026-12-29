@@ -34,6 +34,7 @@ import {
   type RewardQuote,
   type RiskLimits,
 } from '@midas/core';
+import type { DecisionInput } from '@midas/stdb-bindings/types';
 import { measuredCarryEdge } from '../backtest/carry';
 import { marketCategory } from '../backtest/history';
 import { latestRun } from '../backtest/store';
@@ -49,6 +50,7 @@ import { openByStrategy, restingBuys } from '../trade/decide';
 import { execute, openPosition, takerFee } from '../trade/executor';
 import { closePosition } from '../trade/portfolio';
 import { fetchJson } from '../util/async';
+import { input } from '../util/inputs';
 import { msFromTs } from '../util/time';
 import { fromGamma } from '../venues/polymarket';
 import { venueFor, type VenueMarket } from '../venues';
@@ -356,7 +358,7 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
     const risk = s.risk as RiskLimits;
     const budget = { strategy: CARRY, caps: s.strategyCaps, openByStrategy: openByStrategy(ctx, s.id) };
     const blocked = preTradeReasons(acct, risk, { marketActive: m.active && !m.resolved, priceAgeSec: 0, spread: Math.max(0, best - bid), haltAll: haltAll(ctx.conn), sessionRunning: true, isNewPosition: true, budget });
-    if (blocked.length) return blocked.join('; ');
+    if (blocked.length) return blocked.map(r => r.text).join('; ');
     const sizing = sizeCarry({ bankrollUsd: acct.equityUsd, openStakesUsd: held.map(p => p.costUsd), cashUsd: acct.cashUsd, maxLossPct: Math.min(0.01, risk.maxPositionPct), maxTotalPct: risk.maxGrossExposurePct });
     if (!(sizing.stakeUsd > 0)) return `sizing: ${sizing.reason}`;
     const stake = Math.min(sizing.stakeUsd, strategyRoom({ ...budget, bankrollUsd: acct.equityUsd }), maxStakeUsd(acct, risk).usd);
@@ -369,7 +371,7 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
     if (!(shares >= (book.minOrderSize ?? m.minOrderSize))) return 'size under the minimum order';
     const note = `carry ${(100 * fresh.yieldAnnual).toFixed(0)}%/yr over ${idea.days.toFixed(0)}d`;
     await ctx.conn.reducers.recordDecision({
-      decision: {
+      decision: input<DecisionInput>({
         ref: decisionRef,
         sessionId: s.id,
         conditionId: cid,
@@ -385,7 +387,10 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
         confidence: 0,
         verdict: 'approved',
         reasons: [note, `edge ${(100 * idea.edge).toFixed(2)} points in ${idea.category}: ${idea.edgeSource}`, news.note, sizing.reason],
-      },
+        status: 'approved',
+        bestBid: idea.outcome === 'YES' ? bid : 1 - best,
+        bestAsk: idea.outcome === 'YES' ? best : 1 - bid,
+      }),
     });
     const fill = await execute(ctx, {
       session: s,

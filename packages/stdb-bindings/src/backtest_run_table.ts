@@ -23,4 +23,5 @@ export default __t.row({
   pnlHighUsd: __t.option(__t.f64()).name("pnl_high_usd"),
   detail: __t.string(),
   createdAt: __t.timestamp().name("created_at"),
+  events: __t.u32(),
 });

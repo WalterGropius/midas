@@ -24,4 +24,5 @@ export default __t.row({
   latencyMs: __t.u32().name("latency_ms"),
   brier: __t.option(__t.f64()),
   reactionErr: __t.option(__t.f64()).name("reaction_err"),
+  model: __t.string(),
 });

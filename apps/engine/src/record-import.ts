@@ -13,6 +13,24 @@ import { connectStdb, ensureEngineRole, haltAll, type Conn } from './stdb';
 type RestoreArgs = Parameters<Conn['reducers']['restoreRecord']>[0];
 
 const TABLES = Object.keys(RECORD_TABLES) as RecordTable[];
+/**
+ * Columns added since the first record files were written, with the default the
+ * schema gives them, so an older file still restores into the current tables.
+ */
+const ADDED_COLUMNS: Partial<Record<RecordTable, Row>> = {
+  newsItem: { eventMs: 0, imageUrl: '' },
+  signal: { primarySource: false, sourceCount: 0, evidenceSource: '', costUsd: 0 },
+  agentForecast: { model: '' },
+  decision: {
+    status: '', codes: [], bestBid: 0, bestAsk: 0, bookAgeMs: -1, newsAgeMin: 0, attempt: 0, confirmedBy: [], origin: '',
+    targetPrice: 0, stopPrice: 0, timeStopMicros: { $int: '0' },
+  },
+  tradeOrder: { refPrice: 0, exitReason: '', origin: '' },
+  position: { eventId: '', origin: '' },
+  calibrationSample: { eventId: '' },
+  shadowQuote: { eventId: '' },
+  backtestRun: { events: 0 },
+};
 const BATCH_ROWS = 500;
 const BATCH_CHARS = 1_000_000;
 
@@ -82,7 +100,7 @@ export async function importRecord(conn: Conn, file: RecordFile): Promise<TableC
   if (file.haltAll && !haltAll(conn)) await conn.reducers.setFlag({ key: 'halt_all', value: 'true' });
   const checks: TableCheck[] = [];
   for (const table of TABLES) {
-    const rows = [...(file.tables[table] ?? [])];
+    const rows = (file.tables[table] ?? []).map(r => ({ ...ADDED_COLUMNS[table], ...(r as Row) }));
     const before = rowsOf(conn, table).length;
     if (RECORD_TABLES[table] === 'id' && table !== 'backtestRun') {
       const id = (r: unknown) => BigInt((r as { id: { $int: string } }).id.$int);

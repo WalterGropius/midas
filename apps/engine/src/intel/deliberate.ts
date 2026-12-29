@@ -3,6 +3,7 @@
 // (not a vote to average), faces an adversarial critic first, may search the
 // web to settle factual cruxes, and must pass a System-1 groundedness check.
 // Its number is combined with the swarm's by formula.
+import type { AgentForecastInput, SignalInput } from '@midas/stdb-bindings/types';
 import { clampProb, deltaFromShift, logit, sigmoid } from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { generateJson } from '../llm/gemini';
@@ -17,6 +18,7 @@ import {
 import { logger } from '../log';
 import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
+import { input } from '../util/inputs';
 import { msFromTs, ref } from '../util/time';
 import { newsBlock, operatorNotes, sessionsForMarket } from './common';
 import { priceAtNews, sharedPrefix } from './swarm';
@@ -111,7 +113,7 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
   const signalRef = ref('sig');
   const proAgent = [...ctx.conn.db.agent.iter()].find(a => a.tier === 'pro' && a.status === 'active');
   await ctx.conn.reducers.insertSignal({
-    signal: {
+    signal: input<SignalInput>({
       ref: signalRef,
       newsId: news.id,
       conditionId: market.conditionId,
@@ -128,10 +130,10 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
       rationale: `${pro.tradeable ? '' : '[not tradeable] '}${isGrounded ? '' : '[ungrounded] '}${pro.rationale} ${pro.citations?.length ? `(cites ${pro.citations.join(', ')})` : ''}`.slice(0, 3900),
       analogCount: mem.prior.n,
       analogMeanDelta: mem.prior.mean,
-    },
+    }),
     forecasts: proAgent
       ? [
-          {
+          input<AgentForecastInput>({
             agentId: proAgent.id,
             probYes: proProb,
             expectedDelta: deltaFromShift(p0, pro.shift),
@@ -139,7 +141,7 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
             confidence: pro.confidence,
             rationale: pro.rationale,
             latencyMs: r.latencyMs,
-          },
+          }),
         ]
       : [],
   });

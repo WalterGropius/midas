@@ -44,6 +44,12 @@ export const RECORD_TABLES = {
   shadowQuoteDay: 'key',
   backtestRun: 'id',
   pathBand: 'key',
+  bandScale: 'key',
+  decisionScore: 'decisionRef',
+  shadowCandidate: 'key',
+  strategyTrial: 'id',
+  fittedParam: 'key',
+  reconcileDay: 'key',
 } as const;
 
 export type RecordTable = keyof typeof RECORD_TABLES;

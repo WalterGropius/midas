@@ -1,0 +1,18 @@
+// Report sections that live in their own files. Each one computes its rows with
+// a pure function from @midas/core, so the web page can run the same function
+// on its subscribed rows instead of repeating the definition.
+import type { Section } from '../report';
+import type { Conn } from '../stdb';
+
+export interface ExtraSection<R> {
+  /** key in ReportData.extra */
+  id: string;
+  /** heading, saying in words when the numbers are hypothetical */
+  title: string;
+  build(conn: Conn, nowMs: number): Section<R>;
+  /** text lines under the heading */
+  render(section: Section<R>): string[];
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- each section has its own row type
+export const EXTRA_SECTIONS: ExtraSection<any>[] = [];

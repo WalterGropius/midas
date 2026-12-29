@@ -7,10 +7,12 @@
 //   control    → session, session_lease, session_market, seed_file, global_flag, operator
 //   access     → session_access, operator_invite (who may read what: access.ts)
 //   execution  → agent_task (the synaptic ledger / task DAG), engine_heartbeat, feed_health
-//   artifact   → signal, agent_forecast, path_forecast, decision, trade_order, venue_fill
+//   artifact   → signal, agent_forecast, path_forecast, decision, trade_order, venue_fill, catalyst
 //   graph      → mem_node, mem_edge (canonical vs draft, bi-temporal edges)
 //   evaluation → decision.verdict/reasons, evolution_trial, agent fitness,
-//                backtest_run, path_band, shadow_quote, shadow_quote_day
+//                backtest_run, path_band, band_scale, shadow_quote, shadow_quote_day,
+//                shadow_candidate, decision_score, confirm_weight, fitted_param,
+//                strategy_trial, reconcile_day
 //
 // Changing it without losing the paper record (measured on 2.10.1, 2026-12-21):
 // a new table, a new column at the END of a table with `.default(…)`, new
@@ -126,6 +128,8 @@ export const NewsInput = t.object('NewsInput', {
   url: t.string(),
   publishedAt: t.timestamp(),
   urgency: t.f64(),
+  // picture attached to the item, '' or absent = none
+  imageUrl: t.option(t.string()),
 });
 
 export const NewsTriageInput = t.object('NewsTriageInput', {
@@ -138,6 +142,8 @@ export const NewsTriageInput = t.object('NewsTriageInput', {
   entities: t.array(t.string()),
   marketIds: t.array(t.string()),
   triageNote: t.string(),
+  // when the reported thing happened (ms since the epoch); absent keeps what is stored
+  eventMs: t.option(t.f64()),
 });
 
 export const SignalInput = t.object('SignalInput', {
@@ -157,6 +163,11 @@ export const SignalInput = t.object('SignalInput', {
   rationale: t.string(),
   analogCount: t.u32(),
   analogMeanDelta: t.f64(),
+  // absent = not checked: false / 0 / '' / 0
+  primarySource: t.option(t.bool()),
+  sourceCount: t.option(t.u32()),
+  evidenceSource: t.option(t.string()),
+  costUsd: t.option(t.f64()),
 });
 
 export const AgentForecastInput = t.object('AgentForecastInput', {
@@ -167,6 +178,8 @@ export const AgentForecastInput = t.object('AgentForecastInput', {
   confidence: t.f64(),
   rationale: t.string(),
   latencyMs: t.u32(),
+  // model id that answered; absent = not recorded
+  model: t.option(t.string()),
 });
 
 export const SignalScoreInput = t.object('SignalScoreInput', {
@@ -212,6 +225,19 @@ export const DecisionInput = t.object('DecisionInput', {
   confidence: t.f64(),
   verdict: t.string(),
   reasons: t.array(t.string()),
+  // absent = not recorded; see the columns of `decision`
+  status: t.option(t.string()),
+  codes: t.option(t.array(t.string())),
+  bestBid: t.option(t.f64()),
+  bestAsk: t.option(t.f64()),
+  bookAgeMs: t.option(t.f64()),
+  newsAgeMin: t.option(t.f64()),
+  attempt: t.option(t.u32()),
+  confirmedBy: t.option(t.array(t.string())),
+  origin: t.option(t.string()),
+  targetPrice: t.option(t.f64()),
+  stopPrice: t.option(t.f64()),
+  timeStopMicros: t.option(t.i64()),
 });
 
 export const OrderInput = t.object('OrderInput', {
@@ -238,6 +264,10 @@ export const OrderInput = t.object('OrderInput', {
   timeStopMicros: t.i64(),
   // paper only: shares resting ahead of this order at its price
   queueAhead: t.f64(),
+  // absent keeps what an existing row has
+  refPrice: t.option(t.f64()),
+  exitReason: t.option(t.string()),
+  origin: t.option(t.string()),
 });
 
 // One fill, booked atomically against position + session cash (bookFill).
@@ -256,6 +286,8 @@ export const FillInput = t.object('FillInput', {
   stopPrice: t.f64(),
   // 0 = no time stop
   timeStopMicros: t.i64(),
+  // 'reflex' | 'signal' for a BUY; absent = not recorded
+  origin: t.option(t.string()),
 });
 
 export const PositionMarkInput = t.object('PositionMarkInput', {
@@ -468,6 +500,7 @@ export const ShadowQuoteInput = t.object('ShadowQuoteInput', {
   price: t.f64(),
   size: t.f64(),
   queueAhead: t.f64(),
+  eventId: t.option(t.string()),
 });
 
 // Cumulative progress of one quote, so a repeated call changes nothing.
@@ -517,6 +550,8 @@ export const BacktestRunInput = t.object('BacktestRunInput', {
   pnlLowUsd: t.option(t.f64()),
   pnlHighUsd: t.option(t.f64()),
   detail: t.string(),
+  // distinct events behind the trades: what the interval is resampled over
+  events: t.option(t.u32()),
 });
 
 export const PathBandInput = t.object('PathBandInput', {
@@ -560,6 +595,102 @@ export const FeedPollInput = t.object('FeedPollInput', {
   error: t.string(),
   itemsDay: t.u32(),
   medianLagSec: t.option(t.f64()),
+});
+
+export const DecisionScoreInput = t.object('DecisionScoreInput', {
+  decisionRef: t.string(),
+  horizon: t.string(),
+  entryPrice: t.f64(),
+  exitPrice: t.f64(),
+  feeUsdPerShare: t.f64(),
+  returnPerUsd: t.f64(),
+  resolved: t.bool(),
+});
+
+export const ConfirmWeightInput = t.object('ConfirmWeightInput', {
+  name: t.string(),
+  observations: t.u32(),
+  markets: t.u32(),
+  hitRate: t.f64(),
+  low: t.f64(),
+  high: t.f64(),
+  inUse: t.bool(),
+  pairs: t.string(),
+});
+
+export const CatalystInput = t.object('CatalystInput', {
+  key: t.string(),
+  title: t.string(),
+  kind: t.string(),
+  startsAt: t.timestamp(),
+  eventId: t.string(),
+  conditionIds: t.array(t.string()),
+  source: t.string(),
+  sourceUrl: t.string(),
+});
+
+// Something a strategy would have bought, recorded at the price it would have paid.
+export const ShadowCandidateInput = t.object('ShadowCandidateInput', {
+  key: t.string(),
+  kind: t.string(),
+  conditionId: t.string(),
+  eventId: t.string(),
+  grp: t.string(),
+  outcome: t.string(),
+  title: t.string(),
+  entryPrice: t.f64(),
+  midPrice: t.f64(),
+  feePerShare: t.f64(),
+  edgeUsd: t.f64(),
+  detail: t.string(),
+});
+
+export const ShadowSightingInput = t.object('ShadowSightingInput', {
+  key: t.string(),
+  edgeUsd: t.f64(),
+  // the candidate is gone: no later sighting may extend it
+  ended: t.bool(),
+});
+
+export const ShadowOutcomeInput = t.object('ShadowOutcomeInput', {
+  key: t.string(),
+  // what one share of the recorded side paid, 0..1
+  payout: t.f64(),
+  disputed: t.option(t.bool()),
+});
+
+export const ShadowSettlementInput = t.object('ShadowSettlementInput', {
+  ref: t.string(),
+  // what one share of the quoted outcome paid, 0..1
+  payout: t.f64(),
+});
+
+export const StrategyTrialInput = t.object('StrategyTrialInput', {
+  id: t.string(),
+  family: t.string(),
+  variant: t.string(),
+  source: t.string(),
+  n: t.u32(),
+  clusters: t.u32(),
+  effect: t.f64(),
+  low: t.option(t.f64()),
+  high: t.option(t.f64()),
+  pValue: t.option(t.f64()),
+  passedRaw: t.bool(),
+  passedDeflated: t.bool(),
+  detail: t.string(),
+});
+
+export const FittedParamInput = t.object('FittedParamInput', {
+  key: t.string(),
+  kind: t.string(),
+  value: t.string(),
+  n: t.u32(),
+  clusters: t.u32(),
+  low: t.option(t.f64()),
+  high: t.option(t.f64()),
+  inUse: t.bool(),
+  detail: t.string(),
 });
 
 export const TrialInput = t.object('TrialInput', {
@@ -774,6 +905,9 @@ const newsItem = table(
     entities: t.array(t.string()),
     marketIds: t.array(t.string()),
     triageNote: t.string(),
+    // when the reported thing happened, which can be long before it was published; 0 = unknown
+    eventMs: t.f64().default(0),
+    imageUrl: t.string().default(''),
   }
 );
 
@@ -804,6 +938,13 @@ const signal = table(
     realizedLong: t.option(t.f64()),
     absError: t.option(t.f64()),
     status: t.string(), // 'open' | 'scored'
+    // a primary source the search really returned supports the claim
+    primarySource: t.bool().default(false),
+    sourceCount: t.u32().default(0),
+    // which search answered: 'gemini-grounding' | 'perplexity' | 'none' | '' (not recorded)
+    evidenceSource: t.string().default(''),
+    // what the forecast cost in model and search calls
+    costUsd: t.f64().default(0),
   }
 );
 
@@ -823,6 +964,7 @@ const agentForecast = table(
     latencyMs: t.u32(),
     brier: t.option(t.f64()),
     reactionErr: t.option(t.f64()),
+    model: t.string().default(''),
   }
 );
 
@@ -864,6 +1006,24 @@ const decision = table(
     confidence: t.f64(),
     verdict: t.string(), // 'approved' | 'rejected'
     reasons: t.array(t.string()),
+    // 'approved' | 'skip' | 'wait' | 'blocked'; '' on rows from before the codes existed
+    status: t.string().default(''),
+    // machine codes of `reasons`, same order (packages/core/src/reasons.ts)
+    codes: t.array(t.string()).default([]),
+    // what was known when it was made: the YES book (0 = none), ages, who agreed
+    bestBid: t.f64().default(0),
+    bestAsk: t.f64().default(0),
+    bookAgeMs: t.f64().default(-1),
+    newsAgeMin: t.f64().default(0),
+    // 0 = the first decision on this signal; rechecks count up
+    attempt: t.u32().default(0),
+    confirmedBy: t.array(t.string()).default([]),
+    // 'reflex' | 'signal'
+    origin: t.string().default(''),
+    // the plan of the candidate, kept for rejections too so they can be scored; 0 = none
+    targetPrice: t.f64().default(0),
+    stopPrice: t.f64().default(0),
+    timeStopMicros: t.i64().default(0n),
   }
 );
 
@@ -896,6 +1056,11 @@ const tradeOrder = table(
     queueAhead: t.f64(),
     createdAt: t.timestamp(),
     updatedAt: t.timestamp(),
+    // the price it was decided against: the ask for an entry, the triggering mark for an exit; 0 = unknown
+    refPrice: t.f64().default(0),
+    // '' | 'target' | 'stop' | 'time' | 'reflex' | 'invalidated' | 'resolution' | 'manual'
+    exitReason: t.string().default(''),
+    origin: t.string().default(''),
   }
 );
 
@@ -921,6 +1086,10 @@ const position = table(
     timeStopMicros: t.i64(),
     openedAt: t.timestamp(),
     updatedAt: t.timestamp(),
+    // venue event of the market: positions of one event resolve together and count as one bet
+    eventId: t.string().default(''),
+    // 'reflex' | 'signal' | 'mixed' (added to by the other path) | '' (not recorded)
+    origin: t.string().default(''),
   }
 );
 
@@ -1143,6 +1312,8 @@ const calibrationSample = table(
     outcome: t.option(t.f64()),
     createdAt: t.timestamp(),
     resolvedAt: t.option(t.timestamp()),
+    // venue event of the market in refId, stamped by the reducer; '' = no market or not known
+    eventId: t.string().default(''),
   }
 );
 
@@ -1323,6 +1494,9 @@ const shadowQuote = table(
     markoutFiveMin: t.option(t.f64()),
     markoutThirtyMin: t.option(t.f64()),
     updatedAt: t.timestamp(),
+    eventId: t.string().default(''),
+    // filled shares × (payout − price), written once when the market resolves
+    settledPnlUsd: t.option(t.f64()).default(undefined),
   }
 );
 
@@ -1366,6 +1540,8 @@ const backtestRun = table(
     pnlHighUsd: t.option(t.f64()),
     detail: t.string(), // JSON
     createdAt: t.timestamp(),
+    // 0 = not counted (runs from before events were the cluster)
+    events: t.u32().default(0),
   }
 );
 
@@ -1389,6 +1565,164 @@ const pathBand = table(
     createdAt: t.timestamp(),
     realized: t.option(t.f64()),
     scoredAt: t.option(t.timestamp()),
+  }
+);
+
+// The running width of the recalibrated random-walk band, one row per horizon.
+// It moves only when a band drawn with it is scored (scorePathBands): up after a
+// miss, down after a hit, so that misses settle at the nominal rate.
+const bandScale = table(
+  { name: 'band_scale', public: true },
+  {
+    // '<model>:<horizonMin>'
+    key: t.string().primaryKey(),
+    model: t.string(),
+    horizonMin: t.u32(),
+    // multiplies the log-odds half-width
+    scale: t.f64(),
+    n: t.u32(),
+    misses: t.u32(),
+    updatedAt: t.timestamp(),
+  }
+);
+
+// What a decision would have returned, approved or not. Hypothetical by
+// construction: it says what a gate saved or cost and is never a result.
+const decisionScore = table(
+  { name: 'decision_score', public: true },
+  {
+    decisionRef: t.string().primaryKey(),
+    sessionId: t.u64().index('btree'),
+    horizon: t.string(), // 'time' | 'resolution'
+    entryPrice: t.f64(),
+    exitPrice: t.f64(),
+    feeUsdPerShare: t.f64(),
+    returnPerUsd: t.f64(),
+    resolved: t.bool(),
+    scoredAt: t.timestamp(),
+  }
+);
+
+// How often each confirmation was right about the direction, one observation
+// per market, from realized prices only.
+const confirmWeight = table(
+  { name: 'confirm_weight', public: true },
+  {
+    name: t.string().primaryKey(),
+    observations: t.u32(),
+    markets: t.u32(),
+    hitRate: t.f64(),
+    low: t.f64(),
+    high: t.f64(),
+    // false = too little evidence, the constant in the code applies
+    inUse: t.bool(),
+    pairs: t.string(), // JSON: correlation of being right with each other confirmation
+    updatedAt: t.timestamp(),
+  }
+);
+
+// Scheduled events that can decide a market: a reaction trade must be over before one starts.
+const catalyst = table(
+  { name: 'catalyst', public: true },
+  {
+    // '<source>:<id>'
+    key: t.string().primaryKey(),
+    title: t.string(),
+    kind: t.string(), // 'macro' | 'sports' | 'legal' | 'election' | 'earnings' | 'other'
+    startsAt: t.timestamp(),
+    eventId: t.string(),
+    conditionIds: t.array(t.string()),
+    source: t.string(),
+    sourceUrl: t.string(),
+    retrievedAt: t.timestamp(),
+  }
+);
+
+// Trades that were never made, written down when they were found and scored once
+// from the venue's payout. `opportunity` is replaced on every scan; these rows
+// stay, because the evidence is what was known at the time.
+const shadowCandidate = table(
+  { name: 'shadow_candidate', public: true },
+  {
+    // premium and carry: '<kind>:<conditionId>'; violation: '<kind>:<structure>:<first seen minute>'
+    key: t.string().primaryKey(),
+    kind: t.string().index('btree'), // 'premium' | 'carry' | 'violation'
+    conditionId: t.string(),
+    eventId: t.string(),
+    // what the rows are compared by, e.g. the reflex's verdict on a carry candidate
+    grp: t.string(),
+    outcome: t.string(), // side that would have been bought
+    title: t.string(),
+    entryPrice: t.f64(), // real ask of that side when found
+    midPrice: t.f64(), // its midpoint at the same moment
+    feePerShare: t.f64(),
+    edgeUsd: t.f64(), // violation: largest profit at depth seen so far
+    detail: t.string(), // JSON
+    status: t.string().index('btree'), // 'open' | 'ended' | 'scored'
+    foundAt: t.timestamp(),
+    lastSeenAt: t.timestamp(),
+    seenCount: t.u32(),
+    payout: t.option(t.f64()),
+    netPerShare: t.option(t.f64()), // payout − entryPrice − feePerShare
+    disputed: t.option(t.bool()),
+    scoredAt: t.option(t.timestamp()),
+  }
+);
+
+// Every variant that was ever tried, kept or not. The bar a winner has to clear
+// rises with the number of rows in its family.
+const strategyTrial = table(
+  { name: 'strategy_trial', public: true },
+  {
+    id: t.string().primaryKey(),
+    family: t.string().index('btree'),
+    variant: t.string(),
+    source: t.string(), // 'backtest' | 'evolution' | 'shadow' | 'fit'
+    n: t.u32(),
+    clusters: t.u32(),
+    effect: t.f64(),
+    low: t.option(t.f64()),
+    high: t.option(t.f64()),
+    pValue: t.option(t.f64()),
+    // judged alone at 95%, and against the count of its family
+    passedRaw: t.bool(),
+    passedDeflated: t.bool(),
+    detail: t.string(), // JSON
+    createdAt: t.timestamp(),
+  }
+);
+
+// Parameters fitted from resolved questions (pool weights, market weight per
+// bucket). `inUse` is false until the fit has beaten the default out of sample.
+const fittedParam = table(
+  { name: 'fitted_param', public: true },
+  {
+    key: t.string().primaryKey(),
+    kind: t.string().index('btree'), // 'pool' | 'blend' | 'extremize' | 'evidence'
+    value: t.string(), // JSON
+    n: t.u32(),
+    clusters: t.u32(),
+    low: t.option(t.f64()),
+    high: t.option(t.f64()),
+    inUse: t.bool(),
+    detail: t.string(), // JSON
+    updatedAt: t.timestamp(),
+  }
+);
+
+// Ledger against venue, per live session and day: the evidence that resting
+// live orders would be booked correctly.
+const reconcileDay = table(
+  { name: 'reconcile_day', public: true },
+  {
+    // '<utcDay>:<sessionId>'
+    key: t.string().primaryKey(),
+    sessionId: t.u64().index('btree'),
+    utcDay: t.u32(),
+    checks: t.u32(),
+    mismatches: t.u32(),
+    venueFills: t.u32(),
+    updatedAt: t.timestamp(),
   }
 );
 
@@ -1458,6 +1792,14 @@ const spacetimedb = schema({
   shadowQuoteDay,
   backtestRun,
   pathBand,
+  bandScale,
+  decisionScore,
+  confirmWeight,
+  catalyst,
+  shadowCandidate,
+  strategyTrial,
+  fittedParam,
+  reconcileDay,
   feedHealth,
   housekeepingTimer,
 });
@@ -1495,4 +1837,10 @@ export const recordRows = {
   shadowQuoteDay: shadowQuoteDay.rowType,
   backtestRun: backtestRun.rowType,
   pathBand: pathBand.rowType,
+  bandScale: bandScale.rowType,
+  decisionScore: decisionScore.rowType,
+  shadowCandidate: shadowCandidate.rowType,
+  strategyTrial: strategyTrial.rowType,
+  fittedParam: fittedParam.rowType,
+  reconcileDay: reconcileDay.rowType,
 };

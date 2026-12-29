@@ -11,7 +11,7 @@ import {
   DEFAULT_INTEL,
   priceAt,
 } from '@midas/core';
-import type { Agent, Market, NewsItem } from '@midas/stdb-bindings/types';
+import type { Agent, AgentForecastInput, Market, NewsItem, SignalInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { generateJson, geminiAvailable } from '../llm/gemini';
@@ -21,6 +21,7 @@ import { usage } from '../llm/usage';
 import { logger } from '../log';
 import { keys, type MemoryContext } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
+import { input } from '../util/inputs';
 import { msFromTs, ref } from '../util/time';
 import { hoursToResolution, marketBlock, newsBlock, operatorNotes, sessionsForMarket } from './common';
 import { READINESS_MARKET, READINESS_MODEL } from '../trade/readiness';
@@ -197,7 +198,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   }
   const signalRef = ref('sig');
   await ctx.conn.reducers.insertSignal({
-    signal: {
+    signal: input<SignalInput>({
       ref: signalRef,
       newsId: news.id,
       conditionId: market.conditionId,
@@ -218,8 +219,8 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
         .slice(0, 3800),
       analogCount: mem.prior.n,
       analogMeanDelta: mem.prior.mean,
-    },
-    forecasts: ok.map(x => ({
+    }),
+    forecasts: ok.map(x => input<AgentForecastInput>({
       agentId: x.agent.id,
       probYes: clampProb(x.out.probYes, 0.03),
       expectedDelta: deltaFromShift(p0, x.out.shift),

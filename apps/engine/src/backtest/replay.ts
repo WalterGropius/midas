@@ -12,6 +12,7 @@ import {
   DEFAULT_RISK,
   preNewsMedian,
   PriceTape,
+  reason,
   replayExit,
   type Interval,
   type ReplayExit,
@@ -79,7 +80,7 @@ export function decideAsOf(strategy: string, c: ReplayCase, halfSpread: number, 
   });
   if (cand && strategy === 'value' && c.forecasts.length >= 3) {
     const same = c.forecasts.filter(p => (cand.outcome === 'YES' ? p > mid : p < mid)).length / c.forecasts.length;
-    if (same < 0.7) cand.reasons.push(`only ${Math.round(100 * same)}% of forecasters agree on the side`);
+    if (same < 0.7) cand.reasons.push(reason('forecaster_split', `only ${Math.round(100 * same)}% of forecasters agree on the side`));
   }
   return cand;
 }
@@ -88,7 +89,7 @@ export function replayCase(strategy: string, c: ReplayCase, halfSpread: number, 
   const cand = decideAsOf(strategy, c, halfSpread, risk);
   if (cand === 'no-price') return { kind: 'no-price' };
   if (!cand) return { kind: 'no-candidate' };
-  if (cand.reasons.length > 0) return { kind: 'blocked', reasons: cand.reasons };
+  if (cand.reasons.length > 0) return { kind: 'blocked', reasons: cand.reasons.map(r => r.text) };
   const entryMs = msFromTs(c.signal.createdAt);
   // Always charged as a taker: whether a resting order would have filled
   // cannot be told from prices, and assuming it did flatters the result.

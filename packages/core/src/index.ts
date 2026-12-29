@@ -3,6 +3,7 @@ export * from './aggregate';
 export * from './calibration';
 export * from './kelly';
 export * from './arb';
+export * from './reasons';
 export * from './risk';
 export * from './graph';
 export * from './reaction';

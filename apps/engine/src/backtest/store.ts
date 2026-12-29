@@ -1,8 +1,9 @@
 // The one place the backtests touch the `backtest_run` table. A stored run is
 // never revised: running again writes another row, and readers take the newest.
-import type { BacktestRun as Row } from '@midas/stdb-bindings/types';
+import type { BacktestRunInput, BacktestRun as Row } from '@midas/stdb-bindings/types';
 import type { Conn } from '../stdb';
 import { jsonStringify } from '../util/async';
+import { input } from '../util/inputs';
 
 export interface BacktestRun {
   strategy: string;
@@ -23,7 +24,7 @@ const finite = (x: number | undefined) => (x !== undefined && Number.isFinite(x)
 export async function saveRun(conn: Conn, r: BacktestRun, now = new Date()): Promise<string> {
   const id = `${r.strategy}:${now.toISOString()}`;
   await conn.reducers.recordBacktestRun({
-    run: {
+    run: input<BacktestRunInput>({
       id,
       strategy: r.strategy,
       params: jsonStringify(r.params),
@@ -35,7 +36,7 @@ export async function saveRun(conn: Conn, r: BacktestRun, now = new Date()): Pro
       pnlLowUsd: finite(r.pnlLowUsd),
       pnlHighUsd: finite(r.pnlHighUsd),
       detail: jsonStringify(r.detail),
-    },
+    }),
   });
   return id;
 }

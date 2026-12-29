@@ -44,7 +44,7 @@ describe('pre-trade budget gate', () => {
 
   it('refuses the strategy at its cap and no other', () => {
     const openByStrategy = { arb: 100 };
-    expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'arb', caps, openByStrategy } })).toEqual([expect.stringContaining('strategy budget: arb')]);
+    expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'arb', caps, openByStrategy } })).toEqual([{ code: 'strategy_budget', text: expect.stringContaining('strategy budget: arb') }]);
     expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'value', caps, openByStrategy } })).toEqual([]);
     expect(preTradeReasons(acct, DEFAULT_RISK, { ...chk, budget: { strategy: 'arb', caps: [], openByStrategy } })).toEqual([]);
   });

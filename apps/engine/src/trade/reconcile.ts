@@ -7,12 +7,13 @@
 //
 // Whatever cannot be explained is never guessed: the session is paused with
 // the reason, which stops new risk and leaves its exits working.
-import type { TradeOrder } from '@midas/stdb-bindings/types';
+import type { FillInput, TradeOrder } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { haltAll } from '../stdb';
 import { every, keyedMutex, sleep } from '../util/async';
+import { input } from '../util/inputs';
 import { msFromTs } from '../util/time';
 import { venueFor } from '../venues';
 import { takerFee } from './executor';
@@ -199,7 +200,7 @@ export class Reconciler {
         key,
         orderRef: o.ref,
         tradeId: t.id,
-        fill: {
+        fill: input<FillInput>({
           sessionId: o.sessionId,
           conditionId: o.conditionId,
           outcome: o.outcome,
@@ -211,7 +212,7 @@ export class Reconciler {
           targetPrice: o.targetPrice,
           stopPrice: o.stopPrice,
           timeStopMicros: o.timeStopMicros,
-        },
+        }),
       });
       log.info('fill booked', { order: o.ref, trade: t.id, side: o.side, shares, price: (notional / shares).toFixed(4) });
     } catch (err) {

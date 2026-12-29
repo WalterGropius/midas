@@ -9,10 +9,11 @@
 // Positions, cash and PnL are kept in SpacetimeDB either way.
 import { printForOutcome } from '../market/tape';
 import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
-import type { Market, Position, Session } from '@midas/stdb-bindings/types';
+import type { FillInput, Market, OrderInput, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
+import { input } from '../util/inputs';
 import { ref } from '../util/time';
 import { polymarket, venueFor, type OrderType } from '../venues';
 import { polymarketLive, type LiveAck } from '../venues/polymarket';
@@ -50,6 +51,8 @@ export interface OrderRequest {
   /** the outcome's own bids, so a resting BUY knows the queue it joins */
   bids?: BookLevel[];
   plan?: ExitPlan;
+  /** which path decided on an entry: 'reflex' (one headline) or 'signal' */
+  origin?: 'reflex' | 'signal';
   note: string;
 }
 
@@ -145,7 +148,7 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
   // the venue takes two decimals; rounding up would sell shares we do not have
   const size = Math.floor(wanted * 100 + 1e-6) / 100;
   if (!(size > 0)) return { ...nothing, status: 'rejected', error: req.side === 'SELL' ? 'nothing left to sell: earlier sells are still settling' : 'order too small' };
-  const row = {
+  const row = input<OrderInput>({
     ref: ref('ord'),
     sessionId: req.session.id,
     decisionRef: req.decisionRef,
@@ -167,7 +170,8 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     stopPrice: req.plan?.stopPrice ?? 0,
     timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
     queueAhead: 0,
-  };
+    origin: req.origin,
+  });
   await ctx.conn.reducers.upsertOrders({ orders: [row] });
   const ack: LiveAck = await polymarket.placeOrder({ market: vm, outcome: req.outcome, tokenId, side: req.side, price: req.limitPrice, size, orderType: req.orderType, postOnly: req.postOnly });
   const note = (ack.error ? `${req.note} | ${ack.error}` : req.note).slice(0, 500);
@@ -238,7 +242,7 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
   const orderRef = ref('ord');
   await ctx.conn.reducers.upsertOrders({
     orders: [
-      {
+      input<OrderInput>({
         ref: orderRef,
         sessionId: req.session.id,
         decisionRef: req.decisionRef,
@@ -260,7 +264,8 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
         stopPrice: resting ? (req.plan?.stopPrice ?? 0) : 0,
         timeStopMicros: resting ? BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n : 0n,
         queueAhead: resting && req.side === 'BUY' ? initialQueueAhead(req.bids ?? [], req.limitPrice) : 0,
-      },
+        origin: req.origin,
+      }),
     ],
   });
   if (fill.filled > 0) await book(ctx, req, fill);
@@ -272,9 +277,9 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
  * The arithmetic runs inside the `bookFill` reducer so concurrent workers
  * cannot overwrite each other's cash or share counts.
  */
-export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | 'market' | 'outcome' | 'side' | 'plan'>, fill: { filled: number; avgPrice: number; fee: number }) {
+export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | 'market' | 'outcome' | 'side' | 'plan' | 'origin'>, fill: { filled: number; avgPrice: number; fee: number }) {
   await ctx.conn.reducers.bookFill({
-    fill: {
+    fill: input<FillInput>({
       sessionId: req.session.id,
       conditionId: req.market.conditionId,
       outcome: req.outcome,
@@ -286,7 +291,8 @@ export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | '
       targetPrice: req.plan?.targetPrice ?? 0,
       stopPrice: req.plan?.stopPrice ?? 0,
       timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
-    },
+      origin: req.origin,
+    }),
   });
 }
 
@@ -342,7 +348,7 @@ export async function simulateRestingOrders(ctx: EngineCtx) {
     const plan = o.strategy ? { strategy: o.strategy, targetPrice: o.targetPrice, stopPrice: o.stopPrice, timeStopMs: Number(o.timeStopMicros / 1000n) } : undefined;
     try {
       // the reducer checks cash: an order the session can no longer pay for is pulled, not filled
-      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL', plan }, { filled: fill, avgPrice: o.price, fee: 0 });
+      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL', plan, origin: (o.origin || undefined) as 'reflex' | 'signal' | undefined }, { filled: fill, avgPrice: o.price, fee: 0 });
     } catch (err) {
       await cancel(`fill refused: ${String(err).slice(0, 120)}`);
       continue;
