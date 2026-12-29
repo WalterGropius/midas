@@ -15,6 +15,8 @@ import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
+import { scanOptionsImplied } from './intel/options-implied';
+import { scanViolations } from './intel/violations';
 import { ShadowBook } from './intel/shadowbook';
 import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
@@ -57,6 +59,8 @@ const HANDLERS: Record<string, Handler> = {
   calibrate: calibrateAll,
   forecast: forecastPaths,
   structural: scanStructural,
+  violations: scanViolations,
+  'options-implied': scanOptionsImplied,
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,

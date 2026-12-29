@@ -1,8 +1,11 @@
 // The heartbeat of the slow loops: enqueue periodic tasks with time-bucketed
 // dedupe keys, so any number of leaders can run without double-scheduling.
+import { SCAN_EVERY_MIN } from '@midas/core';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { equitiesEnabled, equityOrdersDue } from '../equities/run';
+import { optionsImpliedDue } from '../intel/options-implied';
+import { violationsDue } from '../intel/violations';
 import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
 
@@ -24,6 +27,13 @@ export async function schedule(ctx: EngineCtx) {
   }
   if (config.structural.pages > 0) {
     tasks.push(task('structural', `structural:${bucket(Math.max(5, config.structural.everyMin))}`, {}, { priority: 4, maxAttempts: 1 }));
+  }
+  // two measurements that stop by themselves once they have an answer
+  if (violationsDue(ctx.conn)) {
+    tasks.push(task('violations', `violations:${bucket(SCAN_EVERY_MIN)}`, {}, { priority: 4, maxAttempts: 1 }));
+  }
+  if (optionsImpliedDue(ctx.conn)) {
+    tasks.push(task('options-implied', `options-implied:${bucket(60)}`, {}, { priority: 4, maxAttempts: 1 }));
   }
   // equities move once a day: read filings daily, scan and score a few times so a late close is caught
   if (equitiesEnabled()) {

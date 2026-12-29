@@ -173,6 +173,20 @@ export const config = {
     carryEdge: num('MIDAS_CARRY_EDGE', 0.005),
   },
 
+  // One week of counting structural violations (intel/violations.ts). Read-only;
+  // it stops by itself and a longer window reopens it.
+  violations: {
+    // length of the window in days, from the first scan (0 = off)
+    days: num('MIDAS_VIOLATION_SCAN_DAYS', 7),
+  },
+
+  // Crypto threshold markets against listed options (intel/options-implied.ts).
+  // Read-only; it stops by itself once its verdict is in the trial ledger.
+  optionsImplied: {
+    enabled: bool('MIDAS_OPTIONS_IMPLIED', true),
+    deribitUrl: str('MIDAS_DERIBIT_URL', 'https://www.deribit.com/api/v2'),
+  },
+
   // Equities research plane (equities/run.ts): supplier → customer links from
   // SEC filings, a rules-based IPO playbook, every signal recorded before the
   // fact and scored against realized prices. Orders go to the broker's PAPER

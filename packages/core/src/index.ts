@@ -22,3 +22,8 @@ export * from './quoting';
 export * from './carry';
 export * from './equity';
 export * from './backtest';
+export * from './carryverify';
+export * from './consistency';
+export * from './violations';
+export * from './implied';
+export * from './optionsedge';

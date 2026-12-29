@@ -15,6 +15,12 @@
 // from wording, and a pair is only reported, never traded: CLAUDE.md requires
 // an adapter to vouch for structure before money is staked on it.
 //
+// This is the one-off of 2026-12-21, kept as run. The engine repeats the
+// question every five minutes for a week (apps/engine/src/intel/violations.ts)
+// and corrects this script: the `<n>` it puts in place of a number matches its
+// own tests for `<` and `>`, so every threshold ladder read as pointing both
+// ways and was dropped. Its result covers deadline ladders only.
+//
 // Usage: NODE_USE_ENV_PROXY=1 node scripts/strategy/scan-consistency.mjs [out.json] [--pages 60]
 import { writeFileSync } from 'node:fs';
 const GAMMA = 'https://gamma-api.polymarket.com', CLOB = 'https://clob.polymarket.com';
