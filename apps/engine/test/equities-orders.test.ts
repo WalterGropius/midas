@@ -8,7 +8,7 @@ import type { EquityOrder, EquityOrderInput } from '@midas/stdb-bindings/types';
 import { config } from '../src/config';
 import { AlpacaClient, OrderRefused, orderStatus } from '../src/equities/alpaca';
 import type { FetchLike } from '../src/equities/http';
-import { advanceEquityOrders, equityOrders, equityOrdersDue, equityScan, parseAlpacaBars } from '../src/equities/run';
+import { advanceEquityOrders, equityOrders, equityLinks, equityOrdersDue, equityScan } from '../src/equities/run';
 import { msFromTs, tsFromMs } from '../src/util/time';
 
 const prices = vi.hoisted(() => ({ load: (_t: string): unknown[] => [] }));
@@ -143,26 +143,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Alpaca answers', () => {
-  it('parses daily bars, dropping rows without prices', () => {
-    const bars = parseAlpacaBars({
-      bars: [
-        { t: '2026-12-02T05:00:00Z', o: 101, h: 103, l: 100, c: 102, v: 5000 },
-        { t: '2026-12-01T05:00:00Z', o: 100, h: 102, l: 99, c: 101, v: 4000 },
-        { t: '2026-12-03T05:00:00Z', o: 100, h: 102, l: 99, c: 0, v: 1 },
-        { t: '2026-12-04T05:00:00Z', o: 100, h: undefined as unknown as number, l: 99, c: 101, v: 1 },
-        { t: 'soon', o: 100, h: 102, l: 99, c: 101, v: 1 },
-      ],
-      next_page_token: null,
-    });
-    expect(bars).toEqual([
-      { tMs: Date.UTC(2026, 11, 1), open: 100, high: 102, low: 99, close: 101, volume: 4000 },
-      { tMs: Date.UTC(2026, 11, 2), open: 101, high: 103, low: 100, close: 102, volume: 5000 },
+describe('reading filings', () => {
+  it('keeps the names that wait for a person, those of the newer 10-Q too', async () => {
+    const day = Date.UTC(2026, 9, 1);
+    const recent = { form: ['10-Q', '10-K'], accessionNumber: ['0000000001-26-000002', '0000000001-26-000001'], filingDate: ['2026-10-01', '2026-03-01'], reportDate: ['', ''], primaryDocument: ['q.htm', 'k.htm'] };
+    const pages: Record<string, string> = {
+      'company_tickers.json': JSON.stringify({ 0: { cik_str: 1, ticker: 'SWKS', title: 'Skyworks' }, 1: { cik_str: 2, ticker: 'AAPL', title: 'Apple Inc.' } }),
+      'CIK0000000001.json': JSON.stringify({ cik: 1, filings: { recent } }),
+      'k.htm': '<p>Sales to Apple accounted for 60% of our revenue. Sales to Oldco Systems accounted for 12% of our revenue.</p>',
+      'q.htm': '<p>Sales to Oldco Systems accounted for 14% of our revenue. Sales to Newco Systems accounted for 20% of our revenue.</p>',
+      'cik-lookup-data.txt': '',
+    };
+    vi.stubGlobal('fetch', async (url: string) => new Response(pages[Object.keys(pages).find(k => url.endsWith(k))!]));
+    Object.assign(config.equities, { suppliers: ['SWKS'], secUserAgent: 'test' });
+    const rows: any[] = [];
+    const ctx: any = { conn: { reducers: { upsertEquityLinks: async ({ links }: any) => void rows.push(...links) } } };
+    expect(await equityLinks(ctx, {} as never, {})).toMatchObject({ result: { links: 1, unresolved: 2 } });
+    expect(rows.map(r => [r.customer, r.customerName, r.revenueShare, r.source])).toEqual([
+      ['AAPL', 'Apple', 0.6, '0000000001-26-000001'],
+      ['', 'Oldco Systems', 0.12, '0000000001-26-000001'],
+      ['', 'Newco Systems', 0.2, '0000000001-26-000002'],
     ]);
-    expect(parseAlpacaBars({ bars: null })).toEqual([]);
-    expect(parseAlpacaBars({})).toEqual([]);
+    // dated by its own filing, so a replay cannot see it before that
+    expect(msFromTs(rows[2].asOf)).toBe(day + DAY_MS);
   });
+});
 
+describe('Alpaca answers', () => {
   it('maps every documented order state', () => {
     const of = (status: string, filled_qty = '0') => orderStatus({ status, filled_qty });
     for (const s of ['new', 'accepted', 'pending_new', 'accepted_for_bidding', 'stopped', 'suspended', 'calculated', 'pending_cancel', 'pending_replace', 'done_for_day']) {
@@ -561,6 +568,30 @@ describe('without a broker', () => {
     expect(w.row('ipo:NEWCO:2026-01-05:entry')).toMatchObject({ mode: 'sim', side: 'BUY', status: 'submitted' });
     // 180 days of lock-up less a week, 31 days in: 141 days, or 101 sessions
     expect((await scan(200)).signals[0].horizonDays).toBe(101);
+  });
+
+  it('sizes a breakout in the first weeks from what there is, and keeps the verdict when that is nothing', async () => {
+    const calendar = { data: { priced: { rows: [{ dealID: '1', proposedTickerSymbol: 'NEWCO', companyName: 'Newco', proposedSharePrice: '19.00', pricedDate: '1/05/2026' }] } } };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(calendar))));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    Object.assign(config.equities, { suppliers: [], ipo: true, horizonDays: 21, alpacaKeyId: '', alpacaSecretKey: '' });
+    const scan = async (volume: number) => {
+      const w = world();
+      // the base is sessions 0–4; session 6 closes above it, long before 20 returns exist
+      const listed = [...Array.from({ length: 6 }, (_, n) => bar(n, n % 2 ? 20.1 : 20, { volume })), bar(6, 21, { volume: 3 * volume })];
+      prices.load = t => (t === 'NEWCO' ? listed : []);
+      vi.setSystemTime((w.clock.now = after(6)));
+      await equityScan(w.ctx, {} as never, {});
+      await equityOrders(w.ctx, {} as never, {});
+      return w;
+    };
+    const w = await scan(1_000_000);
+    expect(w.signals).toMatchObject([{ ref: 'ipo:NEWCO:2026-01-05', direction: 1, reasons: [expect.stringMatching(/^sized as a new listing/)] }]);
+    const bought = w.row('ipo:NEWCO:2026-01-05:entry');
+    expect(bought.qty).toBeGreaterThan(0);
+    expect(bought.qty * 21).toBeLessThanOrEqual(0.05 * config.equities.equityUsd);
+    // no volume at all: nothing is known about what could be bought
+    expect((await scan(0)).signals).toEqual([]);
   });
 
   it('keeps following open orders after the plane is switched off', async () => {

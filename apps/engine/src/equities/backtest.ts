@@ -13,16 +13,15 @@
 // Nothing is cached on disk and no order is placed. Without a price source or
 // an SEC contact it refuses to run: no data is not a result of zero.
 import {
-  avgDailyDollarVolume,
   clusterBootstrap,
   customerMomentum,
-  dailyVolatility,
   equityFee,
   evaluateEquityExit,
   evaluateIpo,
   selectCustomerMomentum,
   simulateFill,
   sizeEquityPosition,
+  sizingRisk,
   trailingReturn,
   CUSTOMER_MOMENTUM_DEFAULTS,
   DAY_MS,
@@ -79,8 +78,8 @@ const isOutage = (err: unknown) => (err instanceof HttpError ? ![400, 404, 422].
  * The live price sources, asked for history. Two differences from the live
  * chain. A series that ends early is kept, because dropping it would drop every
  * company that was later delisted. And Alpaca is asked for the consolidated
- * tape instead of IEX alone, which its free plan allows for anything older than
- * 15 minutes and which goes back to 2016 (docs.alpaca.markets, 2026-12-21).
+ * tape only, never IEX alone: its free plan has it since 2016 for anything
+ * older than 15 minutes (docs.alpaca.markets, 2026-12-21).
  */
 export function historyLoader(o: { fetch?: FetchLike; sources?: readonly PriceSource[]; nowMs?: number; paceMs?: number } = {}): HistoryLoader {
   const base = o.fetch ?? defaultFetch;
@@ -295,12 +294,13 @@ export function replayAccount(o: {
         }
         const bars = tape.live(idea.ticker, now);
         const last = bars[bars.length - 1];
+        const risk = sizingRisk(bars, now);
         const s = sizeEquityPosition({
           equity: o.equityUsd,
           // whole shares are bought at the price on the screen that day, not at one adjusted since
           price: last ? last.close / tape.factor(idea.ticker, last) : NaN,
-          dailyVol: dailyVolatility(bars, now) ?? NaN,
-          avgDailyDollarVolume: avgDailyDollarVolume(bars, now) ?? NaN,
+          dailyVol: risk?.dailyVol ?? NaN,
+          avgDailyDollarVolume: risk?.avgDailyDollarVolume ?? NaN,
           grossExposure: held.reduce((sum, h) => sum + h.stakeUsd, 0),
         });
         if (s.shares === 0) {
@@ -599,7 +599,7 @@ const LIMITS: Record<EquityBacktest, string[]> = {
 
 export interface EquityDetail {
   measured: Measured;
-  /** IPOs: every breakout at an equal stake, which the account cannot do */
+  /** IPOs: every breakout at an equal stake, whatever its size would have been */
   screenAlone?: Measured;
   /** what was asked for and what arrived */
   coverage: Record<string, unknown>;
@@ -701,9 +701,8 @@ export async function runEquityBacktest(kind: EquityBacktest, o: EquityBacktestO
       ipos.push({ ...ipo, ticker: key });
     }
     ideasAt = ipoIdeas(ipos, tape, horizonDays, passed);
-    // The live sizer needs 20 daily returns, so a breakout before the 21st session is
-    // never bought and its one verdict is spent. Measured apart, or a rule that hardly
-    // trades would hide what its screen is worth.
+    // The live sizer buys very little of a young listing (core sizingRisk) and skips
+    // what is too thin. Measured apart, so sizing cannot hide what the screen is worth.
     screen = ipoIdeas(ipos, tape, horizonDays);
     universe = ipos.length;
     coverage = { listed: listed.length, replayed: ipos.length, withoutPrices, startsLate, offerUnchecked };
@@ -768,7 +767,7 @@ export function equityTable(kind: EquityBacktest, d: EquityDetail): string {
     '  intervals are 95%, resampled by entry month',
     ...(d.screenAlone
       ? [
-          `The screen alone, every breakout at an equal stake (the engine does NOT trade this: it cannot size a listing before its 21st session):`,
+          `The screen alone, every breakout at an equal stake (the engine does NOT trade this: it sizes each listing by its volatility and volume):`,
           `  ${d.screenAlone.trades} trades in ${d.screenAlone.months} months, excess per trade ${iv(d.screenAlone.excess, d.screenAlone)}, beat the benchmark ${(100 * d.screenAlone.hitRate).toFixed(1)}%: ${d.screenAlone.verdict}`,
         ]
       : []),

@@ -60,6 +60,8 @@ export interface VenueOrder {
   size: number;
   orderType: OrderType;
   postOnly?: boolean;
+  /** GTD only: when the venue should take the order down */
+  expiresAtMs?: number;
 }
 
 export interface OrderAck {

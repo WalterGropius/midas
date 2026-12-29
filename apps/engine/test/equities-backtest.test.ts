@@ -271,10 +271,11 @@ describe('IPO replay', () => {
     expect(text).toContain('SHORT HISTORY');
   });
 
-  it('shows that the live sizer never buys a breakout before the 21st session, and measures the screen apart', async () => {
+  it('buys a breakout before the 21st session, smaller than an old name, and measures the screen apart', async () => {
     const { run, detail } = await calendar(ipoBars());
-    expect(run.trades).toBe(0);
-    expect(detail.passed).toMatchObject({ breakout: 1, 'dailyVol is not a positive number': 1 });
+    expect(run.trades).toBe(1);
+    const old = (await calendar(ipoBars(1, 22))).detail.trades[0];
+    expect(detail.trades[0][4]).toBeLessThan(Number(old[4]));
     expect(detail.screenAlone).toMatchObject({ trades: 1, verdict: 'too little data' });
     expect(equityTable('equity-ipo', detail)).toContain('the engine does NOT trade this');
   });

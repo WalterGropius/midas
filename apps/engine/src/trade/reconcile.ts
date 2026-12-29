@@ -7,16 +7,22 @@
 //
 // Whatever cannot be explained is never guessed: the session is paused with
 // the reason, which stops new risk and leaves its exits working.
+//
+// Every comparison is counted (reconcile_day): days without a mismatch are one
+// of the conditions for live orders that rest on the book (trade/resting.ts).
+// Such an order is also looked after here. It is pulled when it is too old or
+// when anything that allowed it no longer holds.
 import type { FillInput, TradeOrder } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { haltAll } from '../stdb';
-import { every, keyedMutex, sleep } from '../util/async';
+import { every, keyedMutex, sleep, withTimeout } from '../util/async';
 import { input } from '../util/inputs';
 import { msFromTs } from '../util/time';
 import { venueFor } from '../venues';
-import { takerFee } from './executor';
+import { liveBlock, RESTING_MAX_AGE_MIN, takerFee } from './executor';
+import { restingBlock } from './resting';
 
 const log = logger('reconcile');
 
@@ -32,6 +38,11 @@ export interface VenueFill {
   orderId: string;
   /** makers pay no fee */
   maker: boolean;
+  /** a maker's own token and side, which need not be the taker's */
+  tokenId?: string;
+  side?: 'BUY' | 'SELL';
+  /** a maker fill of our wallet; undefined when the source does not say */
+  own?: boolean;
   legs: { shares: number; price: number }[];
 }
 
@@ -87,6 +98,8 @@ const FORGOTTEN_MS = 10 * MIN;
 const POSITIONS_EVERY_MS = MIN;
 /** The positions service hides dust below 0.1 shares and lags the matching engine. */
 const DUST_SHARES = 0.15;
+/** An exit waits this long at most for our own bids to be taken down. */
+const PULL_WAIT_MS = 2000;
 
 interface Booked {
   shares: number;
@@ -100,6 +113,14 @@ export class Reconciler {
   /** shares of fills that failed to settle, by fill key: matched, but never to be booked */
   private failed = new Map<string, { orderRef: string; shares: number }>();
   private suspects = new Map<string, { diff: number; sinceMs: number }>();
+  /** when the venue first reported more matched shares than its trades cover, by order */
+  private shortSince = new Map<string, number>();
+  /** open orders at the venue that no open row explains */
+  private strays = new Set<string>();
+  /** why we asked the venue to take an order down */
+  private pulled = new Map<string, string>();
+  /** comparisons not written down yet, by session */
+  private tally = new Map<bigint, { checks: number; mismatches: number; venueFills: number }>();
   private positionsMs = 0;
   private firstPass = true;
 
@@ -141,8 +162,30 @@ export class Reconciler {
     return sum;
   }
 
+  private count(sessionId: bigint, n: { checks?: number; mismatches?: number; venueFills?: number }) {
+    const t = this.tally.get(sessionId) ?? { checks: 0, mismatches: 0, venueFills: 0 };
+    this.tally.set(sessionId, { checks: t.checks + (n.checks ?? 0), mismatches: t.mismatches + (n.mismatches ?? 0), venueFills: t.venueFills + (n.venueFills ?? 0) });
+  }
+
+  /** Write the counts down. What cannot be written now is kept for the next time. */
+  private async record() {
+    const counts = [...this.tally];
+    this.tally.clear();
+    for (const [sessionId, n] of counts) {
+      // only live sessions have a record; shares left behind by one that is not show up in the wallet comparison
+      if (this.db.session.id.find(sessionId)?.mode !== 'live') continue;
+      try {
+        await this.ctx.conn.reducers.recordReconcileChecks({ sessionId, ...n });
+      } catch (err) {
+        log.warn('reconciliation counts not written; will retry', { session: sessionId.toString(), err: String(err) });
+        this.count(sessionId, n);
+      }
+    }
+  }
+
   /** Stop new risk in a session and say why. Only 'running' is changed: a stopped or killed session is already stricter. */
   private async pause(sessionId: bigint, key: string, reason: string) {
+    this.count(sessionId, { checks: 1, mismatches: 1 });
     const s = this.db.session.id.find(sessionId);
     const running = s?.status === 'running';
     if (this.warned.has(key) && !running) return;
@@ -162,7 +205,7 @@ export class Reconciler {
         const o = mine.get(f.orderId);
         if (o) await this.bookOne(o, t, f);
       }
-    });
+    }).finally(() => this.record());
   }
 
   private async bookOne(o: TradeOrder, t: VenueTrade, f: VenueFill) {
@@ -184,7 +227,8 @@ export class Reconciler {
     }
     const m = this.ctx.hub.market(o.conditionId);
     if (!m) return this.pause(o.sessionId, `market:${key}`, `a fill arrived for a market that is not in the ledger (trade ${t.id})`);
-    if (!f.maker && (t.tokenId !== o.tokenId || t.side !== o.side)) {
+    const [tokenId, side] = f.maker ? [f.tokenId ?? o.tokenId, f.side ?? o.side] : [t.tokenId, t.side];
+    if (tokenId !== o.tokenId || side !== o.side) {
       return this.pause(o.sessionId, `token:${key}`, `venue trade ${t.id} is for another token or side than its order ${o.ref}`);
     }
     // A fill cannot exceed its order. A market BUY is an amount of money, so a
@@ -214,6 +258,7 @@ export class Reconciler {
           timeStopMicros: o.timeStopMicros,
         }),
       });
+      this.count(o.sessionId, { venueFills: 1 });
       log.info('fill booked', { order: o.ref, trade: t.id, side: o.side, shares, price: (notional / shares).toFixed(4) });
     } catch (err) {
       await this.pause(o.sessionId, `refused:${key}`, `the ledger refused venue trade ${t.id}: ${String((err as Error)?.message ?? err).slice(0, 160)}`);
@@ -226,22 +271,65 @@ export class Reconciler {
     if (!o || o.status !== 'open' || !o.externalId) return;
     const age = this.nowMs() - msFromTs(o.createdAt);
     const state = await this.venue.order(o.externalId);
+    if (state?.state === 'live') await this.pullIfDue(o, age);
     const sum = this.booked(o);
-    if (!state && age < FORGOTTEN_MS) return this.write(o, 'open', sum);
+    // one missing answer must not release the cash of an order that still works
+    if (!state && (age < FORGOTTEN_MS || (await this.venue.openOrders()).some(x => x.id === o.externalId))) return this.write(o, 'open', sum);
     const failed = [...this.failed.values()].filter(f => f.orderRef === o.ref).reduce((x, f) => x + f.shares, 0);
     const missing = state && Number.isFinite(state.matched) ? state.matched - sum.shares - failed : 0;
-    if (missing > Math.max(0.01, 0.001 * state!.matched)) {
-      if (age > GRACE_MS) await this.pause(o.sessionId, `short:${o.ref}`, `the venue matched ${state!.matched} shares of order ${o.ref} but its trades cover ${sum.shares}`);
+    if (state && missing > Math.max(0.01, 0.001 * state.matched)) {
+      const since = this.shortSince.get(o.ref) ?? this.nowMs();
+      this.shortSince.set(o.ref, since);
+      if (this.nowMs() - since > GRACE_MS) await this.pause(o.sessionId, `short:${o.ref}`, `the venue matched ${state.matched} shares of order ${o.ref} but its trades cover ${sum.shares}`);
       return this.write(o, 'open', sum);
     }
-    if (state?.state === 'live') {
-      const s = this.db.session.id.find(o.sessionId);
-      // nothing keeps working at the venue for a session that may not trade
-      if (age > MIN && (haltAll(this.ctx.conn) || s?.status !== 'running')) await this.venue.cancel(o.externalId);
-      return this.write(o, 'open', sum);
-    }
+    this.shortSince.delete(o.ref);
+    if (state?.state === 'live') return this.write(o, 'open', sum);
+    // finished, and its trades add up
+    if (state && Number.isFinite(state.matched)) this.count(o.sessionId, { checks: 1 });
     const all = o.side === 'BUY' ? sum.notional >= 0.98 * o.size * o.price || sum.shares >= o.size - 0.01 : sum.shares >= o.size - 0.01;
     await this.write(o, sum.shares <= 0 ? 'cancelled' : all ? 'filled' : 'partial', sum);
+  }
+
+  /**
+   * Take a working order down once it may not work any longer. An entry goes at
+   * once. An immediate order can be reported as working for some seconds while
+   * the venue delays its match, so only one that is still there after a minute
+   * is resting, and only then does the rule for resting orders apply; an exit
+   * is given that minute in any case.
+   */
+  private async pullIfDue(o: TradeOrder, ageMs: number) {
+    const s = this.db.session.id.find(o.sessionId);
+    const m = this.ctx.hub.market(o.conditionId);
+    const why = () => {
+      // asked for once already, and it still works
+      if (this.pulled.has(o.ref)) return this.pulled.get(o.ref);
+      if (haltAll(this.ctx.conn)) return 'global halt';
+      if (s?.status !== 'running') return `session ${s?.status ?? 'missing'}`;
+      if (!m || !m.active || m.closed || m.resolved) return 'market not active';
+      if (ageMs > RESTING_MAX_AGE_MIN * MIN) return 'expired';
+      return (o.side === 'BUY' ? liveBlock(this.ctx, s) : undefined) ?? (ageMs > MIN ? restingBlock(this.ctx, o.conditionId, this.nowMs()) : undefined);
+    };
+    if (o.side === 'SELL' && ageMs <= MIN) return;
+    const reason = why();
+    if (reason) await this.pull(o, reason);
+  }
+
+  private async pull(o: TradeOrder, why: string) {
+    if (!this.pulled.has(o.ref)) log.info('taking an order down', { order: o.ref, why });
+    this.pulled.set(o.ref, why);
+    await this.venue.cancel(o.externalId);
+  }
+
+  /** Take down our own bids on what is about to be sold. Never holds up the sale for long, nor stops it. */
+  async pullBuys(exit: Pick<TradeOrder, 'sessionId' | 'tokenId'>) {
+    const bids = [...this.db.tradeOrder.sessionId.filter(exit.sessionId)].filter(o => o.status === 'open' && o.mode === 'live' && o.side === 'BUY' && o.tokenId === exit.tokenId && o.externalId);
+    if (bids.length === 0) return;
+    try {
+      await withTimeout(Promise.all(bids.map(o => this.pull(o, 'position is being sold'))), PULL_WAIT_MS, 'cancel');
+    } catch (err) {
+      log.warn('could not take our own bid down before an exit; it may still fill', { err: String((err as Error)?.message ?? err) });
+    }
   }
 
   private async write(o: TradeOrder, status: string, sum: Booked) {
@@ -249,7 +337,10 @@ export class Reconciler {
     if (this.row(o.ref)?.status !== 'open') return;
     const avg = sum.shares > 0 ? sum.notional / sum.shares : 0;
     if (o.status === status && Math.abs(o.filledSize - sum.shares) < 1e-9 && Math.abs(o.avgFillPrice - avg) < 1e-9) return;
-    await this.ctx.conn.reducers.upsertOrders({ orders: [{ ...o, status, filledSize: sum.shares, avgFillPrice: avg, feeUsd: sum.fee }] });
+    const why = status === 'open' || status === 'filled' ? undefined : this.pulled.get(o.ref);
+    if (status !== 'open') this.pulled.delete(o.ref);
+    const note = why ? `${o.note} | pulled: ${why}`.slice(0, 500) : o.note;
+    await this.ctx.conn.reducers.upsertOrders({ orders: [{ ...o, status, note, filledSize: sum.shares, avgFillPrice: avg, feeUsd: sum.fee }] });
   }
 
   /**
@@ -265,8 +356,12 @@ export class Reconciler {
     const known = new Set(orders.map(x => x.externalId));
     const found = new Set<string>();
     for (const t of trades) {
-      if (t.tokenId !== o.tokenId || t.side !== o.side || t.tMs < sent - 5000) continue;
-      for (const f of t.fills) if (!f.maker && !known.has(f.orderId)) found.add(f.orderId);
+      if (t.tMs < sent - 5000) continue;
+      for (const f of t.fills) {
+        const [tokenId, side] = f.maker ? [f.tokenId, f.side] : [t.tokenId, t.side];
+        // a trade also lists the makers who are not us
+        if (tokenId === o.tokenId && side === o.side && (!f.maker || f.own) && !known.has(f.orderId)) found.add(f.orderId);
+      }
     }
     for (const x of open) if (x.tokenId === o.tokenId && x.side === o.side && !known.has(x.id)) found.add(x.id);
     const rivals = orders.filter(x => x.status === 'open' && !x.externalId && x.tokenId === o.tokenId && x.side === o.side).length;
@@ -278,6 +373,8 @@ export class Reconciler {
       await this.ctx.conn.reducers.upsertOrders({ orders: [{ ...o, externalId, note: `${o.note} | recovered`.slice(0, 500) }] });
     } else {
       await this.pause(o.sessionId, `lost:${o.ref}`, `the outcome of order ${o.ref} is unknown and ${found.size} unexplained orders at the venue could be it`);
+      // nobody watches an order without a row, so none of them may go on working
+      for (const x of open) if (found.has(x.id)) await this.venue.cancel(x.id);
     }
   }
 
@@ -315,20 +412,71 @@ export class Reconciler {
       const open = this.orders().filter(o => o.status === 'open');
       // after a start look back a day; an open order always sets the window
       const since = Math.min(this.nowMs() - (this.firstPass ? 24 * 60 : 60) * MIN, ...open.map(o => msFromTs(o.createdAt) - MIN));
-      const trades = await this.venue.trades(since);
       const lost = open.filter(o => !o.externalId);
-      if (lost.length > 0) {
-        const atVenue = await this.venue.openOrders();
-        for (const o of lost) await this.identify(o, trades, atVenue);
+      // one order that cannot be read or cancelled must not keep the others at work
+      let failed: unknown;
+      const attempt = async (fn: () => Promise<unknown>) => {
+        try {
+          await fn();
+        } catch (err) {
+          failed ??= err;
+        }
+      };
+      let trades: VenueTrade[];
+      try {
+        trades = await this.venue.trades(since);
+      } catch (err) {
+        // without trades nothing can be booked, but a halt must still reach the venue
+        for (const o of open) if (o.externalId) await attempt(() => this.pullIfDue(o, this.nowMs() - msFromTs(o.createdAt)));
+        throw err;
       }
-      await this.ingest(trades);
-      for (const o of open) await this.settle(o.ref);
-      this.firstPass = false;
-      if (this.nowMs() - this.positionsMs >= POSITIONS_EVERY_MS) {
-        await this.checkPositions();
-        this.positionsMs = this.nowMs();
+      try {
+        const due = this.nowMs() - this.positionsMs >= POSITIONS_EVERY_MS;
+        if (lost.length > 0 || due || haltAll(this.ctx.conn)) {
+          const atVenue = await this.venue.openOrders();
+          for (const o of lost) await attempt(() => this.identify(o, trades, atVenue));
+          await attempt(() => this.checkOpenOrders(atVenue, due));
+        }
+        await this.ingest(trades);
+        for (const o of open) await attempt(() => this.settle(o.ref));
+        this.firstPass = false;
+        if (due) {
+          await this.checkPositions();
+          this.positionsMs = this.nowMs();
+        }
+      } finally {
+        await this.record();
       }
+      if (failed) throw failed;
     });
+  }
+
+  /**
+   * Orders working at the venue that the ledger does not count as open: their
+   * cash is not reserved and nothing would take them down. On a halt they go at
+   * once, otherwise when two looks a minute apart both show them.
+   */
+  private async checkOpenOrders(atVenue: VenueOrderState[], due: boolean) {
+    const halted = haltAll(this.ctx.conn);
+    const rows = this.orders();
+    const seen = new Set<string>();
+    for (const x of atVenue) {
+      const row = rows.find(o => o.externalId === x.id);
+      if (row?.status === 'open') continue;
+      if (halted) await this.venue.cancel(x.id);
+      // perhaps the answer to an order just sent is still on its way
+      if (!row && rows.some(o => o.status === 'open' && !o.externalId && o.tokenId === x.tokenId && o.side === x.side)) continue;
+      if (!this.strays.has(x.id)) {
+        seen.add(x.id);
+        continue;
+      }
+      if (!due) continue;
+      seen.add(x.id);
+      const what = `a ${x.side} order works at the venue (${x.id.slice(0, 12)}…) that the ledger ${row ? `has as ${row.status}` : 'does not know'}`;
+      for (const id of row ? [row.sessionId] : this.sessions().map(s => s.id)) await this.pause(id, `stray:${id}:${x.id}`, what);
+      await this.venue.cancel(x.id);
+    }
+    if (due) this.strays = seen;
   }
 
   /**
@@ -343,7 +491,8 @@ export class Reconciler {
     const ledger = new Map<string, { shares: number; sessions: Set<bigint>; name: string }>();
     // moving or finished: compared once it is quiet, or never
     const skip = new Set(held.filter(p => !p.open).map(p => p.tokenId));
-    for (const o of this.orders()) if (o.status === 'open') skip.add(o.tokenId);
+    // a resting order moves nothing until it fills, and its fills are skipped below while they are fresh
+    for (const o of this.orders()) if (o.status === 'open' && (!o.externalId || this.nowMs() - msFromTs(o.createdAt) < GRACE_MS)) skip.add(o.tokenId);
     for (const s of live) {
       for (const f of this.db.venueFill.sessionId.filter(s.id)) {
         if (this.nowMs() - msFromTs(f.bookedAt) < GRACE_MS) skip.add(this.row(f.orderRef)?.tokenId ?? '');
@@ -369,7 +518,10 @@ export class Reconciler {
       const have = wallet.get(token) ?? 0;
       const want = mine?.shares ?? 0;
       const diff = have - want;
-      if (Math.abs(diff) <= Math.max(DUST_SHARES, 0.002 * want)) continue;
+      if (Math.abs(diff) <= Math.max(DUST_SHARES, 0.002 * want)) {
+        for (const id of mine?.sessions ?? []) this.count(id, { checks: 1 });
+        continue;
+      }
       const before = this.suspects.get(token);
       still.set(token, before && Math.sign(before.diff) === Math.sign(diff) ? before : { diff, sinceMs: this.nowMs() });
       if (!before || Math.sign(before.diff) !== Math.sign(diff)) continue;
@@ -386,12 +538,16 @@ export class Reconciler {
     let stopStream: (() => void) | undefined;
     let wake: NodeJS.Timeout | undefined;
     let failures = 0;
+    let stopped = false;
+    // one pass for a burst of messages
+    const soon = () => {
+      if (!stopped) wake ??= setTimeout(() => ((wake = undefined), void run()), 500);
+    };
     const run = async () => {
       if (this.active()) {
         stopStream ??= this.venue.stream({
           trade: t => void this.ingest([t]).catch(err => log.warn('fill not booked; the next pass will', { err: String(err) })),
-          // one pass for a burst of messages
-          wake: () => (wake ??= setTimeout(() => ((wake = undefined), void run()), 500)),
+          wake: soon,
         });
       } else {
         stopStream?.();
@@ -406,8 +562,13 @@ export class Reconciler {
         if (failures === 10) await this.ctx.alerts.send('error', `live fills cannot be read back from ${this.venue.id}: ${why}`);
       }
     };
+    // a halt or a stopped session takes resting orders down now, not at the next round
+    this.db.globalFlag.onInsert(soon);
+    this.db.globalFlag.onUpdate(soon);
+    this.db.session.onUpdate((_c, before, after) => before.status !== after.status && soon());
     const stopLoop = every('reconcile', Math.max(5, everySec) * 1000, run);
     return () => {
+      stopped = true;
       stopLoop();
       clearTimeout(wake);
       stopStream?.();

@@ -22,6 +22,8 @@ import { recentHeadlines, sessionsForMarket, untrusted } from './common';
 import { priceAtNews } from './swarm';
 import { strategyEnabled } from '../trade/account';
 import { byUnique } from '../util/rows';
+import { fetchImage } from '../s1/image';
+import { acceptsImages } from '../s1/systemone';
 
 const log = logger('triage');
 
@@ -50,9 +52,11 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
   const usage = new UsageSum();
 
   // ── 1. reflexes over every pair (the for-each loop System 1 is built for)
+  const image = news.imageUrl && acceptsImages() ? await fetchImage(news.imageUrl) : undefined;
+  const images = image ? [image] : undefined;
   const firings = await ctx.reflexes.fireMany(
     ['news.relevance', 'news.direction', 'news.urgency'],
-    markets.map(m => ({ state: pairState(news, m), refId: `news:${news.id}|${m.conditionId}` }))
+    markets.map(m => ({ state: { ...pairState(news, m), images }, refId: `news:${news.id}|${m.conditionId}` }))
   );
   const novelty = await ctx.reflexes
     .fire(

@@ -4,8 +4,8 @@
 // taker fee (shares × rate × p × (1 − p)) and fills resting maker orders from
 // the public trade tape, behind the size that was queued ahead of them. Live
 // mode records the order, sends it to the venue and books the venue's own trade
-// records (trade/reconcile.ts), now or whenever they arrive; it places no
-// resting orders unless the owner has switched them on.
+// records (trade/reconcile.ts), now or whenever they arrive; it places resting
+// orders only while trade/resting.ts finds nothing against them.
 // Positions, cash and PnL are kept in SpacetimeDB either way.
 import { printForOutcome } from '../market/tape';
 import { fillRestingBuy, initialQueueAhead, type BookLevel, type ExitReason } from '@midas/core';
@@ -22,6 +22,7 @@ import { leaseProblem } from './lease';
 import { readiness } from './readiness';
 import { reconcilerFor } from './reconcile';
 import { reflexBlock } from './reflex-gate';
+import { restingBlock } from './resting';
 
 const log = logger('exec');
 
@@ -133,6 +134,9 @@ function paperFill(req: OrderRequest): FillResult {
   return { filled, avgPrice: filled > 0 ? proceeds / filled : 0, fee, status: filled >= req.size - 1e-6 ? 'filled' : filled > 0 ? 'partial' : 'cancelled', externalId: '' };
 }
 
+/** Would this order stay on the book if nothing matches it now? */
+const rests = (req: Pick<OrderRequest, 'postOnly' | 'orderType'>) => req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD';
+
 /** Shares of a position that live SELL orders may already have sold, but whose fills are not booked yet. */
 function sellsInFlight(ctx: EngineCtx, req: OrderRequest): number {
   let n = 0;
@@ -146,6 +150,9 @@ function sellsInFlight(ctx: EngineCtx, req: OrderRequest): number {
  * One order on Polymarket. The row is written before the order is sent, so a
  * crash or a lost answer leaves a trace that reconciliation can follow, and its
  * 'open' status keeps the cash reserved until the outcome is known.
+ *
+ * A resting order is always post-only, and carries its own end: should the
+ * engine die, the venue takes it down when it would have been pulled anyway.
  */
 async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> {
   const vm = rowToVenueMarket(req.market);
@@ -181,8 +188,20 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     refPrice: decidedAt(req),
     exitReason: req.exitReason,
   });
+  const reconciler = reconcilerFor(ctx, polymarketLive);
+  // our own bid must not catch our own exit, nor buy the position back after it
+  if (req.side === 'SELL') await reconciler.pullBuys(row);
   await ctx.conn.reducers.upsertOrders({ orders: [row] });
-  const ack: LiveAck = await polymarket.placeOrder({ market: vm, outcome: req.outcome, tokenId, side: req.side, price: req.limitPrice, size, orderType: req.orderType, postOnly: req.postOnly });
+  const resting = rests(req);
+  const ack: LiveAck = await polymarket.placeOrder({
+    market: vm,
+    outcome: req.outcome,
+    tokenId,
+    side: req.side,
+    price: req.limitPrice,
+    size,
+    ...(resting ? { orderType: 'GTD', postOnly: true, expiresAtMs: Date.now() + RESTING_MAX_AGE_MIN * 60_000 } : { orderType: req.orderType, postOnly: false }),
+  });
   const note = (ack.error ? `${req.note} | ${ack.error}` : req.note).slice(0, 500);
   if (!ack.ok) {
     const status = ack.unknown ? 'open' : 'rejected';
@@ -191,7 +210,8 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     return { ...nothing, status, error: ack.error };
   }
   await ctx.conn.reducers.upsertOrders({ orders: [{ ...row, externalId: ack.externalId, note }] });
-  const { order, booked } = await reconcilerFor(ctx, polymarketLive).follow(row.ref);
+  // a resting order has nothing to wait for: its fills come with later passes
+  const { order, booked } = await reconciler.follow(row.ref, resting ? [0] : undefined);
   return { filled: booked.shares, avgPrice: booked.shares > 0 ? booked.notional / booked.shares : 0, fee: booked.fee, status: order?.status ?? 'open', externalId: ack.externalId };
 }
 
@@ -241,8 +261,9 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
   if (live) {
     const block = liveBlock(ctx, req.session, req.side) ?? (req.side === 'BUY' && req.origin === 'reflex' ? reflexBlock(ctx.conn) : undefined);
     if (block) return rejected(block);
-    if ((req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') && !config.live.restingOrders) {
-      return rejected('live resting orders are off (only the owner may switch them on)');
+    if (rests(req)) {
+      const why = restingBlock(ctx, req.market.conditionId);
+      if (why) return rejected(why);
     }
     if (venueFor(req.market.conditionId).id === polymarket.id) return executeLive(ctx, req);
   }
@@ -307,8 +328,8 @@ export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | '
   });
 }
 
-/** How long a paper resting order works before it is pulled. */
-const RESTING_MAX_AGE_MIN = 360;
+/** How long a resting order works before it is pulled, on paper and live. */
+export const RESTING_MAX_AGE_MIN = 360;
 
 /**
  * Paper resting orders. A bid fills from the trade tape — a taker selling at

@@ -283,7 +283,7 @@ export function filingText(html: string): string {
 }
 
 export interface CustomerMention {
-  /** as written in the filing, commas dropped; undefined = the filing does not name the customer */
+  /** as written in the filing, commas dropped, or the full name the filing defines for it; undefined = the filing does not name the customer */
   name?: string;
   /** share of revenue, 0..1; undefined when the sentence gives no single figure for this customer */
   revenueShare?: number;
@@ -305,7 +305,11 @@ const CLAIM = new RegExp(
     String.raw`,?\s*(?:respectively,?\s*)?of\s+(?:(?:the Company['’]s|the|our|its|total|consolidated|net|gross)\s+){0,4}(?:revenues?|sales)\b`,
   'gi'
 );
-const NOT_A_CUSTOMER = /\b(outside|located|international|foreign|domestic|export|geograph\w*|ship-to|purchases?|suppliers?|vendors?)\b/i;
+const NOT_A_CUSTOMER = /\b(outside|located|international|foreign|domestic|export|geograph\w*|ship-to)\b/i;
+/** The share of sales made with somebody's goods. Whoever is named here sells to the filer, wherever else the filing names them. */
+const SUPPLIER = /\b(purchases?|suppliers?|vendors?|(?:provided|supplied|manufactured|made|owned|licensed) (?:by|from)(?! us\b| the Company\b))\b/i;
+/** what follows a name that is a part, a product or a kind of customer of the filer, not a customer */
+const NOT_A_NAME = /^['’]?s?[®™]?\s+(?:(?!(?:our|its|their|for|in|to|from|and|or|who|which)\b)\w+\s+){0,3}(?:customers|segments?|divisions?|brands?|brand names?|products?|product (?:lines?|names?)|platforms?|series|region|subsidiar(?:y|ies))\b/i;
 const COUNT_WORDS: Record<string, number> = { a: 1, one: 1, single: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 // up to three plain words may sit between the count and the noun: "one semiconductor solutions customer"
 const UNNAMED = /\b(?:(a single|a|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:(?:of\s+)?[a-z’'-]+\s+){0,3})?customers?\b/gi;
@@ -317,12 +321,39 @@ const STOP = new Set(
     'respectively collectively together combined no none q1 q2 q3 q4').split(' ')
 );
 
+/** The filer's own products, brands or segments are the subject, not somebody who buys. */
+function aboutItself(subject: string): boolean {
+  if (/\bsales? of\b(?!.*\b(?:to|through|by)\b)/i.test(subject)) return true;
+  if (/\bsegments, [A-Z]/.test(subject)) return true;
+  return /\bsegments?\b/i.test(subject) && !/\b(?:customers?|clients?|distributors?|partners?|sales to|revenues? from)\b/i.test(subject);
+}
+
+const NAME_RUN = /^[A-Z][\w&.'’-]*(?:,?\s+(?:of\s+)?[A-Z&][\w&.'’-]*)*/;
+
+/**
+ * Short names a filing defines for itself: 'Compass Group USA, Inc. ("Compass")'.
+ * Without them "Compass" would match whichever listed company has that name.
+ */
+function definedNames(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of text.matchAll(/\([^()“”"]{0,60}[“"]([^“”"]{2,40}?),?[”"]/g)) {
+    const before = text.slice(Math.max(0, m.index - 160), m.index);
+    const at = before.lastIndexOf(m[1]);
+    const full = at < 0 ? undefined : NAME_RUN.exec(before.slice(at))?.[0].replace(/,/g, '').replace(/[.]+$/, '');
+    const short = normalizeCompanyName(m[1]);
+    if (full && short && normalizeCompanyName(full).startsWith(`${short} `) && !out.has(short)) out.set(short, full);
+  }
+  return out;
+}
+
 function namesIn(subject: string): string[] {
-  const joined = subject.replace(/,\s+(Inc|Incorporated|Corp|Corporation|Co|Ltd|Limited|LLC|L\.P|PLC|plc|N\.V|S\.A)\b\.?/g, ' $1.');
+  // an alias in brackets is the same company again, and hides what follows the name
+  const joined = subject.replace(/\s*\([^()]{0,60}[“"][^“”"]{1,40}[”"]\)/g, '').replace(/,\s+(Inc|Incorporated|Corp|Corporation|Co|Ltd|Limited|LLC|L\.P|PLC|plc|N\.V|S\.A)\b\.?/g, ' $1.');
   const out: string[] = [];
   for (const piece of joined.split(/[,;:()]|\s+and\s+/)) {
-    for (const run of piece.match(/[A-Z][\w&.'’-]*(?:\s+[A-Z&][\w&.'’-]*)*/g) ?? []) {
-      const words = run.split(/\s+/);
+    for (const m of piece.matchAll(/(?<!\w)[a-z]?[A-Z][\w&.'’-]*(?:\s+[A-Z&][\w&.'’-]*)*/g)) {
+      if (NOT_A_NAME.test(piece.slice(m.index + m[0].length))) continue;
+      const words = m[0].split(/\s+/);
       while (words.length && STOP.has(words[0].toLowerCase().replace(/[^a-z0-9]/g, ''))) words.shift();
       const name = words.join(' ').replace(/[.,]+$/, '');
       // a lone letter is a placeholder label ("Customer A")
@@ -341,6 +372,9 @@ function namesIn(subject: string): string[] {
  */
 export function extractCustomerMentions(text: string): CustomerMention[] {
   const found: CustomerMention[] = [];
+  const defined = definedNames(text);
+  const suppliers = new Set<string>();
+  const named = (subject: string) => [...new Set(namesIn(subject).map(n => defined.get(normalizeCompanyName(n)) ?? n))];
   for (const raw of text.split(/(?<=[.;])\s+(?=[A-Z])/)) {
     const sentence = raw.replace(/(\d)\s+percent\b/gi, '$1%');
     if (sentence.length > 700 || !sentence.includes('%')) continue;
@@ -349,14 +383,18 @@ export function extractCustomerMentions(text: string): CustomerMention[] {
     for (const m of sentence.matchAll(CLAIM)) {
       const subject = sentence.slice(from, m.index);
       from = m.index + m[0].length;
-      if (NOT_A_CUSTOMER.test(subject)) continue;
+      if (SUPPLIER.test(subject)) {
+        for (const n of named(subject)) suppliers.add(normalizeCompanyName(n));
+        continue;
+      }
+      if (NOT_A_CUSTOMER.test(subject) || aboutItself(subject)) continue;
       const shares = [...m[1].matchAll(/\d{1,3}(?:\.\d+)?(?=%)/g)].map(x => Math.round(Number(x[0]) * 1e4) / 1e6);
       if (shares.some(s => !(s > 0 && s <= 1))) continue;
       // several figures for one subject are one per fiscal year, in the order the years are named
       const latest = years.length === shares.length ? years.indexOf(Math.max(...years)) : 0;
       const year = years.length === shares.length ? years[latest] : years.length === 1 ? years[0] : undefined;
       const evidence = raw.trim();
-      const names = namesIn(subject);
+      const names = named(subject);
       if (names.length) {
         const each = names.length === shares.length && names.length > 1;
         names.forEach((name, i) =>
@@ -392,6 +430,7 @@ export function extractCustomerMentions(text: string): CustomerMention[] {
   for (const f of found) if (f.name) newest.set(keyOf(f), Math.max(newest.get(keyOf(f)) ?? -Infinity, yr(f)));
   const seen = new Set<string>();
   return found.filter(f => {
+    if (f.name && suppliers.has(normalizeCompanyName(f.name))) return false;
     const key = keyOf(f);
     if (yr(f) !== (f.name ? newest.get(key) : current) || seen.has(key)) return false;
     seen.add(key);

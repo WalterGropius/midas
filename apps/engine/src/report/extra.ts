@@ -9,6 +9,7 @@ import { funnel, gates } from './gates';
 import { poolingSection, swarmCostSection } from './pooling';
 import { evidenceSection } from './evidence';
 import { trialsSection } from './trials';
+import { restingSection } from './resting';
 
 export interface ExtraSection<R> {
   /** key in ReportData.extra */
@@ -32,4 +33,5 @@ export const EXTRA_SECTIONS: ExtraSection<any>[] = [
   swarmCostSection,
   evidenceSection,
   trialsSection,
+  restingSection,
 ];

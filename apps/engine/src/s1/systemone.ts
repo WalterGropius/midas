@@ -105,6 +105,8 @@ export function wireRequest(req: S1Request, model: string, questions: Record<str
 export interface S1Provider {
   name: string;
   available(): boolean;
+  /** the model in use may be sent images */
+  sees?(): boolean;
   decide(req: S1Request): Promise<Record<string, S1Answer>>;
 }
 
@@ -113,6 +115,7 @@ function systemOneProvider(name: string, baseUrl: () => string, apiKey: () => st
   return {
     name,
     available: () => Boolean(baseUrl() && apiKey()),
+    sees: () => config.s1Vision.maxImages > 0 && config.s1Vision.models.includes(model()),
     async decide(req) {
       const questions: Record<string, WireQuestion> = {};
       for (const [id, q] of Object.entries(req.questions)) questions[id] = toWireQuestion(q.def, q.instructions, q.criteriaText);
@@ -256,6 +259,13 @@ export async function decide(req: S1Request, preferred?: string): Promise<{ answ
   throw lastErr ?? new Error('no System-1 provider available');
 }
 
+const activeProvider = () => providerChain().find(p => (benchedUntil.get(p.name) ?? 0) <= Date.now());
+
 export function activeProviderName(): string {
-  return providerChain().find(p => (benchedUntil.get(p.name) ?? 0) <= Date.now())?.name ?? 'none';
+  return activeProvider()?.name ?? 'none';
+}
+
+/** Would the next request be answered by a model that may see images? Asked before one is fetched. */
+export function acceptsImages(): boolean {
+  return activeProvider()?.sees?.() ?? false;
 }

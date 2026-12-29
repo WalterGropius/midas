@@ -12,9 +12,7 @@
 // exit: on the broker's paper account when asked for, otherwise filled from
 // daily bars by the same rules. There is no live equities path.
 import {
-  avgDailyDollarVolume,
   customerMomentum,
-  dailyVolatility,
   equityExposure,
   equityFee,
   equityOrderDone,
@@ -25,6 +23,7 @@ import {
   selectCustomerMomentum,
   simulateFill,
   sizeEquityPosition,
+  sizingRisk,
   trailingReturn,
   visibleBars,
   DAY_MS,
@@ -43,7 +42,6 @@ import { keyedMutex } from '../util/async';
 import { msFromTs, tsFromMs, utcDay } from '../util/time';
 import { AlpacaClient, num, OrderRefused, orderStatus, type AlpacaOrder } from './alpaca';
 import { fetchCustomerLinks, loadTickerIndex } from './edgar';
-import { defaultFetch, fetchText, type FetchLike } from './http';
 import { fetchIpoCalendar, toIpoRecord } from './ipo-calendar';
 import { fetchDailyBars } from './prices';
 
@@ -55,34 +53,6 @@ export function equitiesEnabled(): boolean {
   return e.suppliers.length > 0 || (e.ipo && Boolean(e.alpacaKeyId && e.alpacaSecretKey));
 }
 
-interface AlpacaBars {
-  bars?: { t: string; o: number; h: number; l: number; c: number; v: number }[] | null;
-  next_page_token?: string | null;
-}
-
-export function parseAlpacaBars(json: AlpacaBars): DailyBar[] {
-  return (json.bars ?? [])
-    .map(b => ({ tMs: Date.parse(String(b.t).slice(0, 10) + 'T00:00:00Z'), open: Number(b.o), high: Number(b.h), low: Number(b.l), close: Number(b.c), volume: Number(b.v) }))
-    .filter(b => [b.tMs, b.open, b.high, b.low, b.close].every(Number.isFinite) && b.close > 0)
-    .sort((a, b) => a.tMs - b.tMs);
-}
-
-/** Daily bars: the broker's data API when keys are set, the free CSV source otherwise. */
-export async function dailyBars(ticker: string, fromMs: number, fetchFn: FetchLike = defaultFetch): Promise<DailyBar[]> {
-  const e = config.equities;
-  if (e.alpacaKeyId && e.alpacaSecretKey) {
-    try {
-      const url = `${e.alpacaDataUrl}/v2/stocks/${encodeURIComponent(ticker)}/bars?timeframe=1Day&start=${new Date(fromMs).toISOString().slice(0, 10)}&limit=1000&adjustment=all&feed=iex`;
-      const { text } = await fetchText(fetchFn, url, { headers: { 'APCA-API-KEY-ID': e.alpacaKeyId, 'APCA-API-SECRET-KEY': e.alpacaSecretKey } });
-      return parseAlpacaBars(JSON.parse(text) as AlpacaBars);
-    } catch (err) {
-      log.warn('broker bars failed', { ticker, err: String(err).slice(0, 200) });
-      return [];
-    }
-  }
-  return fetchDailyBars(ticker, { fromMs, fetch: fetchFn });
-}
-
 function linksFromDb(ctx: EngineCtx): SupplyLink[] {
   const out: SupplyLink[] = [];
   for (const l of ctx.conn.db.equityLink.iter()) {
@@ -92,7 +62,7 @@ function linksFromDb(ctx: EngineCtx): SupplyLink[] {
   return out;
 }
 
-/** Read the latest annual report of each configured supplier for named customers. */
+/** Read the latest annual report of each configured supplier, and a newer quarterly one, for named customers. */
 export const equityLinks: Handler = async ctx => {
   const e = config.equities;
   if (e.suppliers.length === 0) return { result: { skipped: 'MIDAS_EQUITY_SUPPLIERS is empty' } };
@@ -105,11 +75,16 @@ export const equityLinks: Handler = async ctx => {
     try {
       const ex = await fetchCustomerLinks(ticker.toUpperCase(), { ...opts, index });
       if (!ex) continue;
-      unresolved += ex.unresolved.length;
+      const annual = new Set(ex.unresolved.map(m => m.name));
+      const waiting = [
+        ...ex.unresolved.map(m => ({ ...m, filing: ex.filing })),
+        ...(ex.quarterly?.unresolved ?? []).filter(m => !annual.has(m.name)).map(m => ({ ...m, filing: ex.quarterly!.filing })),
+      ].filter(m => m.name);
+      unresolved += waiting.length;
       const rows = [
         ...ex.links.map(l => ({ supplier: l.supplier, customer: l.customer, customerName: l.customerName, revenueShare: l.revenueShare, evidence: l.evidence, source: l.accession, asOf: tsFromMs(l.asOfMs) })),
         // kept for a human to resolve; a name is never guessed into a ticker
-        ...ex.unresolved.filter(m => m.name).map(m => ({ supplier: ex.supplier, customer: '', customerName: m.name!, revenueShare: m.revenueShare, evidence: m.evidence, source: ex.filing.accession, asOf: tsFromMs(ex.filing.asOfMs) })),
+        ...waiting.map(m => ({ supplier: ex.supplier, customer: '', customerName: m.name!, revenueShare: m.revenueShare, evidence: m.evidence, source: m.filing.accession, asOf: tsFromMs(m.filing.asOfMs) })),
       ];
       if (rows.length) await ctx.conn.reducers.upsertEquityLinks({ links: rows });
       found += ex.links.length;
@@ -140,13 +115,14 @@ export const equityScan: Handler = async ctx => {
   const from = now - 120 * DAY_MS;
   const cache = new Map<string, DailyBar[]>();
   const bars = async (t: string) => {
-    if (!cache.has(t)) cache.set(t, await dailyBars(t, from));
+    if (!cache.has(t)) cache.set(t, await fetchDailyBars(t, { fromMs: from }));
     return cache.get(t)!;
   };
   const drafts: Draft[] = [];
   const size = (b: DailyBar[]) => {
     const price = b[b.length - 1]?.close ?? NaN;
-    return { price, ...sizeEquityPosition({ equity: e.equityUsd, price, dailyVol: dailyVolatility(b, now) ?? NaN, avgDailyDollarVolume: avgDailyDollarVolume(b, now) ?? NaN, grossExposure: drafts.reduce((s, d) => s + d.sizeUsd, 0) }) };
+    const risk = sizingRisk(b, now);
+    return { risk, ...sizeEquityPosition({ equity: e.equityUsd, price, dailyVol: risk?.dailyVol ?? NaN, avgDailyDollarVolume: risk?.avgDailyDollarVolume ?? NaN, grossExposure: drafts.reduce((s, d) => s + d.sizeUsd, 0) }) };
   };
 
   // ── supply chain: customers moved, the supplier has not
@@ -187,7 +163,13 @@ export const equityScan: Handler = async ctx => {
           if (b.length === 0) continue;
           const d = evaluateIpo(ipo, b, now);
           if (d.action !== 'enter' && d.action !== 'skip') continue;
-          const s = d.action === 'enter' ? size(b) : undefined;
+          // a ticker can have belonged to another company before
+          const s = d.action === 'enter' ? size(b.filter(x => x.tMs >= Math.floor(ipo.listDateMs / DAY_MS) * DAY_MS)) : undefined;
+          if (s && !s.risk) {
+            // missing data is not a verdict, and a listing gets only one
+            log.warn('breakout cannot be sized', { ticker: ipo.ticker, bars: b.length });
+            continue;
+          }
           const ok = d.action === 'enter' && (s?.shares ?? 0) > 0;
           drafts.push({
             // one verdict per listing: the playbook enters once or not at all
@@ -200,7 +182,7 @@ export const equityScan: Handler = async ctx => {
             score: d.refPrice && d.baseHigh ? d.refPrice / d.baseHigh - 1 : 0,
             sizeUsd: ok ? (s?.notional ?? 0) : 0,
             stopPrice: d.stopPrice ?? 0,
-            reasons: [...d.reasons, ...(s && s.shares === 0 ? s.reasons : [])],
+            reasons: [...d.reasons, ...(s && s.shares === 0 ? s.reasons : []), ...(ok && s?.risk?.newListing ? [`sized as a new listing: ${(100 * s.risk.dailyVol).toFixed(1)}% a day is the upper bound of its volatility so far`] : [])],
           });
         }
       } catch (err) {
@@ -391,7 +373,8 @@ export async function advanceEquityOrders(ctx: EngineCtx, d: OrderDeps) {
     }
     const bars = await d.bars(s.ticker);
     const price = (await lastClose(s.ticker)) ?? NaN;
-    const size = sizeEquityPosition({ equity: e.equityUsd, price, dailyVol: dailyVolatility(bars, d.now) ?? NaN, avgDailyDollarVolume: avgDailyDollarVolume(bars, d.now) ?? NaN, grossExposure: await exposure(live) });
+    const risk = sizingRisk(bars, d.now);
+    const size = sizeEquityPosition({ equity: e.equityUsd, price, dailyVol: risk?.dailyVol ?? NaN, avgDailyDollarVolume: risk?.avgDailyDollarVolume ?? NaN, grossExposure: await exposure(live) });
     if (size.shares === 0) {
       skipped.push(`${s.ticker}: ${size.reasons.join(', ')}`);
       continue;
@@ -425,7 +408,7 @@ export const equityOrders: Handler = ctx =>
     const now = Date.now();
     const from = Math.min(now - 120 * DAY_MS, ...equityPositions(orderRows(ctx)).filter(p => p.live).map(p => p.entry.submittedMs - 10 * DAY_MS));
     const cache = new Map<string, Promise<DailyBar[]>>();
-    const bars = (t: string) => cache.get(t) ?? cache.set(t, dailyBars(t, from)).get(t)!;
+    const bars = (t: string) => cache.get(t) ?? cache.set(t, fetchDailyBars(t, { fromMs: from })).get(t)!;
     const broker = e.alpacaKeyId && e.alpacaSecretKey ? new AlpacaClient({ keyId: e.alpacaKeyId, secretKey: e.alpacaSecretKey }) : undefined;
     return { result: await advanceEquityOrders(ctx, { broker, send: e.paperOrders, bars, now }) };
   });
@@ -436,12 +419,12 @@ export const equityScore: Handler = async ctx => {
   const due = [...ctx.conn.db.equitySignal.iter()].filter(s => s.direction !== 0 && s.scoredAt === undefined && now - msFromTs(s.createdAt) > s.horizonDays * DAY_MS);
   if (due.length === 0) return { result: { scored: 0 } };
   const from = Math.min(...due.map(s => msFromTs(s.createdAt))) - 10 * DAY_MS;
-  const benchmark = await dailyBars(config.equities.benchmark, from);
+  const benchmark = await fetchDailyBars(config.equities.benchmark, { fromMs: from });
   // A signal is scored once. Scored without the benchmark it would never get an excess return, so wait for one.
   if (benchmark.length === 0) return { result: { due: due.length, scored: 0, waiting: 'benchmark bars' } };
   const scores = [];
   for (const s of due) {
-    const b = await dailyBars(s.ticker, from);
+    const b = await fetchDailyBars(s.ticker, { fromMs: from });
     const r = scoreShadow({ ticker: s.ticker, signalMs: msFromTs(s.createdAt), direction: 'long', horizonDays: s.horizonDays, stopPrice: s.stopPrice > 0 ? s.stopPrice : undefined }, b, now, { benchmarkBars: benchmark });
     // no bars for the window means no score: the record is never filled from missing data
     if (r) scores.push({ ref: s.ref, entryPrice: r.entryPrice, realizedReturn: r.netReturn, excessReturn: r.excessReturn });

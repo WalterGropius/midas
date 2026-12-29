@@ -40,6 +40,7 @@ import { accountFor, ARB, sessionLock, strategyEnabled } from './account';
 import { execute, liveBlock, openPosition, takerFee } from './executor';
 import { reflexBlock } from './reflex-gate';
 import { STRATEGIES, staleAfterMin, type Candidate } from './strategies';
+import { restingBlock } from './resting';
 import { input as sparse } from '../util/inputs';
 import { byUnique } from '../util/rows';
 import { venueFor } from '../venues';
@@ -313,8 +314,8 @@ const decideLocked: Handler = async (ctx, t, p: DecidePayload) => {
   // best candidate: fewest blockers, then largest edge
   cands.sort((a, b) => blockers(a) - blockers(b) || b.edge - a.edge);
   const c = cands[0];
-  // live places no resting orders (see executor.ts): the candidate is sized and gated as a taker
-  if (s.mode === 'live') c.postOnly = false;
+  // while live orders may not rest (trade/resting.ts) the candidate is sized and gated as a taker
+  if (s.mode === 'live' && c.postOnly) c.postOnly = restingBlock(ctx, m.conditionId) === undefined;
   const dir = c.outcome === 'YES' ? 1 : -1;
   const reasons = [...c.reasons];
   // recorded with the verdict, but no reason to reject
