@@ -1,6 +1,7 @@
 // CLI: what history already says about a strategy.
 //   npm run backtest -- carry  [--markets 12000] [--from 2025-12-01] [--to 2026-12-14]
 //                              [--min-volume 500] [--half-spread 0.005] [--dry]
+//   npm run backtest -- premium [--from 2024-01-01] [--to 2025-12-14] [--min-volume 500] [--cache DIR] [--json FILE] [--dry]
 //   npm run backtest -- reaction | value  [--from …] [--to …] [--half-spread 0.01] [--dry]
 //   npm run backtest -- equity-supply [--suppliers FN,SWKS] | equity-ipo  [--from …] [--to …] [--dry]
 // Prints the result and stores it as one `backtest_run` row; --dry stores no
@@ -8,9 +9,11 @@
 // the data makes the next lucky result likelier, and judged against that count.
 // It reads public market data and places no order.
 import type { TrialVerdict } from '@midas/core';
+import { writeFileSync } from 'node:fs';
 import { equityTable, missingInputs, runEquityBacktest } from '../equities/backtest';
 import { connectStdb, ensureEngineRole } from '../stdb';
 import { carryTable, runCarry } from './carry';
+import { premiumTable, runPremium } from './premium';
 import { replayTable, runReplay } from './replay';
 import { backtestFamily, countRun, saveRun, type BacktestRun } from './store';
 
@@ -66,6 +69,13 @@ async function main() {
     const r = await runCarry({ fromMs, toMs, markets: numFlag(flags, 'markets') ?? 12_000, minVolume: numFlag(flags, 'min-volume') ?? DEFAULT_MIN_VOLUME, halfSpread: numFlag(flags, 'half-spread') });
     console.log(carryTable(r.detail));
     run = r.run;
+  } else if (strategy === 'premium') {
+    const r = await runPremium({ fromMs, toMs, minVolume: numFlag(flags, 'min-volume') ?? DEFAULT_MIN_VOLUME, cacheDir: flags.get('cache') });
+    console.log(premiumTable(r.detail));
+    run = r.run;
+    const json = flags.get('json');
+    // the entries are what a price check at traded quotes starts from
+    if (json) writeFileSync(json, JSON.stringify({ run, entries: r.entries.map(({ tape: _, ...e }) => e) }));
   } else if (strategy === 'reaction' || strategy === 'value') {
     const { conn } = await connectStdb();
     const r = await runReplay(conn, strategy, { fromMs, toMs, halfSpread: numFlag(flags, 'half-spread') ?? 0.01 });
@@ -83,7 +93,7 @@ async function main() {
     console.log(equityTable(strategy, r.detail));
     run = r.run;
   } else {
-    console.error('usage: npm run backtest -- carry|reaction|value|equity-supply|equity-ipo [--from DATE] [--to DATE] [--half-spread X] [--dry]');
+    console.error('usage: npm run backtest -- carry|premium|reaction|value|equity-supply|equity-ipo [--from DATE] [--to DATE] [--half-spread X] [--dry]');
     process.exit(1);
   }
   try {

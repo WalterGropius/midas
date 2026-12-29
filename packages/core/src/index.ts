@@ -43,3 +43,5 @@ export * from './consistency';
 export * from './violations';
 export * from './implied';
 export * from './optionsedge';
+export * from './premium';
+export * from './premium-forward';

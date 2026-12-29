@@ -259,6 +259,8 @@ export class ShadowBook {
     const quotes = new Map<string, ShadowQuote[]>();
     for (const q of conn.db.shadowQuote.iter()) {
       if (q.status !== 'open' && q.filledShares === 0) continue;
+      // held bids (intel/premium.ts) are not this book's to cancel or requote
+      if (!QUOTE_POLICIES.some(p => p.id === q.policy)) continue;
       const k = `${q.policy}:${q.conditionId}`;
       quotes.set(k, [...(quotes.get(k) ?? []), q]);
     }
