@@ -1,16 +1,10 @@
 // Cheap text machinery: stable hashing, near-duplicate detection, and regex
 // "vibe" triage. None of this needs a model; it runs on every headline.
+import { fnv, hamming, simhashWords } from './text-hash';
 
 /** FNV-1a 64-bit as hex. Stable across processes (used for news dedupe). */
 export function fnv1a64(text: string): string {
-  let h = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
-  for (let i = 0; i < text.length; i++) {
-    h ^= BigInt(text.charCodeAt(i));
-    h = (h * prime) & mask;
-  }
-  return h.toString(16).padStart(16, '0');
+  return fnv(text).toString(16).padStart(16, '0');
 }
 
 export function normalizeTitle(title: string): string {
@@ -41,26 +35,11 @@ export function tokens(text: string): string[] {
 
 /** 64-bit SimHash over word bigrams + unigrams. */
 export function simhash64(text: string): bigint {
-  const toks = tokens(text);
-  const feats = [...toks, ...toks.slice(1).map((t, i) => `${toks[i]}_${t}`)];
-  const v = new Array<number>(64).fill(0);
-  for (const f of feats) {
-    const h = BigInt(`0x${fnv1a64(f)}`);
-    for (let i = 0; i < 64; i++) v[i] += (h >> BigInt(i)) & 1n ? 1 : -1;
-  }
-  let out = 0n;
-  for (let i = 0; i < 64; i++) if (v[i] > 0) out |= 1n << BigInt(i);
-  return out;
+  return simhashWords(tokens(text));
 }
 
 export function hamming64(a: bigint, b: bigint): number {
-  let x = a ^ b;
-  let c = 0;
-  while (x) {
-    x &= x - 1n;
-    c++;
-  }
-  return c;
+  return hamming(a, b);
 }
 
 export function jaccard(a: string, b: string): number {
