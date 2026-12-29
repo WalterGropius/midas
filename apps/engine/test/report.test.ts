@@ -107,6 +107,18 @@ describe('results', () => {
     expect(d.bands!.rows[0].coverage).toBeCloseTo(2 / 3, 9);
   });
 
+  it('says why the recalibrated band does not set the gate yet', () => {
+    const band = (o: Record<string, unknown>) => ({ model: 'logit-random-walk', horizonMin: 30, conditionId: '0xa', madeAtMin: 1000, q10: 0.4, q50: 0.5, q90: 0.6, priceAtMade: 0.5, realized: 0.58, ...o });
+    const both = (o: Record<string, unknown>) => [band(o), band({ ...o, model: 'walk-adaptive', q10: 0.45, q90: 0.55 })];
+    const d = buildReportData(fakeConn({
+      market: [{ conditionId: '0xa', eventId: 'e' }, { conditionId: '0xb', eventId: 'e' }],
+      bandScale: [{ model: 'walk-adaptive', horizonMin: 30, scale: 0.5, n: 2 }],
+      pathBand: [...both({}), ...both({ conditionId: '0xb', realized: 0.5 })],
+    }), NOW);
+    expect(d.extra.adaptiveBand).toMatchObject({ kind: 'result', rows: [{ verdict: 'collecting', n: 2, markets: 2, events: 1, coverage: 0.5, naiveCoverage: 1, horizons: [{ horizonMin: 30, moved: 1, movedCoverage: 0, naiveMovedCoverage: 1 }] }] });
+    expect(renderReport(d)).toMatch(/Recalibrated random-walk band[^]*collecting[^]*30 min {2}inside 50\.0% \(raw 100\.0%\)[^]*width now × 0\.50/);
+  });
+
   it('does not show an untested reflex as a perfect one', () => {
     const reflex = (key: string, nResolved: number, brier: number) => ({ key, provider: 'jev', version: 1, nResolved, brier, hitRate: nResolved ? 0.7 : 0 });
     const d = buildReportData(fakeConn({

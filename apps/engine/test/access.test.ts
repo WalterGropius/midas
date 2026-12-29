@@ -289,7 +289,7 @@ describe('the adaptive band width', () => {
     for (let i = 0; i < 50; i++) score('walk-adaptive', false);
     expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(Math.exp(-0.02 * 0.2 * 50), 9);
     // the offline replay and its measured numbers use the copy of this rule in core
-    let scale = w.rowsOf('bandScale')[0].scale;
+    let scale = w.rowsOf('bandScale')[0].scale as number;
     for (const missed of [true, false, ...Array(200).fill(true)]) {
       score('walk-adaptive', missed);
       scale = adaptScale(scale, missed);
