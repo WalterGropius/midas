@@ -35,6 +35,7 @@ export async function schedule(ctx: EngineCtx) {
     tasks.push(task('equity-orders', `equity-orders:${bucket(60)}`, {}, { priority: 6, maxAttempts: 1 }));
   }
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
+  tasks.push(task('pool-fit', `pool-fit:${bucket(12 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));
   tasks.push(task('evolve', `evolve:${bucket(l.evolveEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
   tasks.push(task('coach', `coach:${bucket(l.coachEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));

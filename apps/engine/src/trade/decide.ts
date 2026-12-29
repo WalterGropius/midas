@@ -22,6 +22,7 @@ import { logger } from '../log';
 import { haltAll } from '../stdb';
 import { msFromTs } from '../util/time';
 import type { Handler } from '../ledger/types';
+import { marketTrust } from '../learn/pooling';
 import { accountFor, ARB, sessionLock, strategyEnabled } from './account';
 import { execute, liveBlock, openPosition, takerFee } from './executor';
 import { STRATEGIES, type Candidate } from './strategies';
@@ -194,7 +195,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   acct.cashUsd -= resting.usd;
   acct.exposureUsd += resting.usd;
   acct.exposureInMarketUsd += resting.byMarket.get(m.conditionId) ?? 0;
-  const input = { market: m, signal, risk, mode: p.mode, mid, spread, newsMs, preNewsMid: preNewsMid(ctx, m.conditionId, newsMs), nowMs: Date.now() };
+  const input = { market: m, signal, risk, fittedTrust: marketTrust(ctx, m, signal.layer, risk.modelTrust), mode: p.mode, mid, spread, newsMs, preNewsMid: preNewsMid(ctx, m.conditionId, newsMs), nowMs: Date.now() };
   const cands = playbooks
     .map(st => st.propose(input))
     .filter((c): c is Candidate => c !== undefined);

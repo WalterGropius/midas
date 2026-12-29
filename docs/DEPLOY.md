@@ -81,7 +81,7 @@ the Vercel dashboard) the engine reaches everything through
 | Swarm, triage, critic, wiki | `google/gemini-3.8-flash` · `google/gemini-3.5-flash-lite` (exact `thinkingLevel` passed through) |
 | Pro supervisor, evolution, coach | `google/gemini-3.1-pro-preview`; the supervisor gets a server-side web search tool (`MIDAS_GATEWAY_SEARCH`, default Perplexity) in place of Google Search grounding |
 | Embeddings | `google/gemini-embedding-2` at 768 dimensions |
-| Second model family | any gateway id in `MIDAS_ALT_MODELS`, e.g. `anthropic/claude-sonnet-5` |
+| Second model family | one swarm member on `openai/gpt-6.1-terra`; name other gateway ids in `MIDAS_ALT_MODELS` to give them every other seat, or `none` for Gemini only |
 
 Spend and traces show up in the Vercel dashboard, and the engine records the
 gateway's billed cost per call in `llm_usage`. When `GEMINI_API_KEY` is also

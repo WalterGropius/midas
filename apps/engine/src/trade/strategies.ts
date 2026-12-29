@@ -36,6 +36,8 @@ export interface StrategyInput {
   signal: Signal;
   risk: RiskLimits;
   mode: 'reflex' | 'signal';
+  /** weight of the model against the price fitted for this kind of market; it can only lower risk.modelTrust */
+  fittedTrust?: number;
   /** fresh YES mid and spread */
   mid: number;
   spread: number;
@@ -105,11 +107,11 @@ const reaction: Strategy = {
 
 const value: Strategy = {
   id: 'value',
-  propose({ market: m, signal, risk: r, mode, mid, spread }) {
+  propose({ market: m, signal, risk: r, mode, mid, spread, fittedTrust }) {
     // never on a bare reflex
     if (mode === 'reflex' || !(signal.confidence > 0)) return undefined;
     const reasons: Reason[] = [];
-    const fair = blendWithMarket(signal.probYes, mid, r.modelTrust);
+    const fair = blendWithMarket(signal.probYes, mid, Math.min(r.modelTrust, fittedTrust ?? r.modelTrust));
     const outcome: 'YES' | 'NO' = fair > mid ? 'YES' : 'NO';
     const pOut = outcome === 'YES' ? fair : 1 - fair;
     const price = outcome === 'YES' ? mid : 1 - mid;
