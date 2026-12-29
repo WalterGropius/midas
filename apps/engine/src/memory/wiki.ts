@@ -6,6 +6,7 @@
 import { slugify } from '@midas/core';
 import type { Market, SeedFile, Session } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
+import { untrusted } from '../intel/common';
 import { geminiAvailable, generateJson } from '../llm/gemini';
 import { WIKI_SCHEMA, WIKI_SYSTEM, type WikiOut } from '../llm/prompts';
 import { logger } from '../log';
@@ -91,8 +92,8 @@ export const compileWiki: Handler = async (ctx, _task, p: { sessionId: string })
         route: 'wiki',
         tier: 'flash',
         system: WIKI_SYSTEM,
-        prefix: `PAGE PATH: ${x.path}\nMARKET: ${x.m.question}\nRESOLUTION: ${x.m.description.slice(0, 1500)}\nENDS: ${x.m.endDate}\n\nCURRENT PAGE:\n${x.page?.content ?? '(empty — create it: question, resolution criteria, current fair value and reasoning, drivers, what would change our mind, recent signals)'}`,
-        suffix: `NEW FACTS:\n${x.facts.join('\n') || '(none)'}\n\nSESSION THESIS: ${s.thesis.slice(0, 800)}`,
+        prefix: `PAGE PATH: ${x.path}\nMARKET: ${x.m.question}\nRESOLUTION: ${x.m.description.slice(0, 1500)}\nENDS: ${x.m.endDate}\n\nCURRENT PAGE:\n${x.page ? untrusted('wiki page', x.page.content) : '(empty — create it: question, resolution criteria, current fair value and reasoning, drivers, what would change our mind, recent signals)'}`,
+        suffix: `NEW FACTS:\n${x.facts.length ? untrusted('facts', x.facts.join('\n')) : '(none)'}\n\nSESSION THESIS: ${s.thesis.slice(0, 800)}`,
         schema: WIKI_SCHEMA,
         thinking: 'low',
         sessionId: s.id,

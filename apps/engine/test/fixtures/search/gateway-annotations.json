@@ -1,0 +1,59 @@
+{
+  "id": "chatcmpl-example",
+  "object": "chat.completion",
+  "model": "google/gemini-3.1-pro-preview",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"probYes\": 0.9, \"shift\": 1.2, \"shiftLow\": 0.6, \"shiftHigh\": 1.8, \"halfLifeMin\": 5, \"confidence\": 0.8, \"rationale\": \"The statement on the Board's site settles the size of the cut.\", \"injectionSuspected\": false, \"tradeable\": true, \"citations\": [\"[m1]\"], \"primarySource\": {\"url\": \"https://www.federalreserve.gov/newsevents/pressreleases/monetary20261216a.htm\", \"publisher\": \"Federal Reserve Board\", \"publishedAt\": \"2026-12-16\", \"verdict\": \"supported\"}, \"independentSources\": 2, \"note\": \"2026-12-16: the Board published its statement; the vote was not unanimous.\"}",
+        "provider_metadata": {
+          "gateway": {
+            "cost": "0.0432",
+            "gatewayToolCalls": {
+              "perplexity_search": 1
+            }
+          }
+        },
+        "annotations": [
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "start_index": 0,
+              "end_index": 1,
+              "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261216a.htm?utm_source=x",
+              "title": "Federal Reserve issues FOMC statement"
+            }
+          },
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "start_index": 0,
+              "end_index": 1,
+              "url": "https://m.reuters.com/markets/fed",
+              "title": "Fed cuts rates by a quarter point as officials split"
+            }
+          },
+          {
+            "type": "url_citation",
+            "url_citation": {
+              "start_index": 0,
+              "end_index": 1,
+              "url": "https://www.example-times.com/fed",
+              "title": "Fed cuts rates by a quarter point as officials split"
+            }
+          }
+        ]
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 9000,
+    "completion_tokens": 1500,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1200
+    }
+  }
+}

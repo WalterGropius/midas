@@ -25,6 +25,7 @@ import {
   thresholdUtility,
   tuneThreshold,
   type Candidate,
+  type EvidenceRule,
   type Utility,
 } from '@midas/core';
 import type { Agent, CalibrationSample, Signal } from '@midas/stdb-bindings/types';
@@ -44,6 +45,7 @@ import {
 } from '../llm/prompts';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
+import { untrusted } from '../intel/common';
 import { agentSuffix, sharedPrefix } from '../intel/swarm';
 import { decide as s1decide } from '../s1/systemone';
 import { resolveCarrySamples } from '../s1/carry-reflex';
@@ -55,7 +57,7 @@ import { agentFitness, groundTruth, pricesAtForecast } from './score';
 
 const log = logger('evolve');
 
-interface Case {
+export interface Case {
   signal: Signal;
   /** the market's price when the forecast was made */
   benchmark: number;
@@ -65,11 +67,11 @@ interface Case {
 
 /** Markets a trial learns from and is judged on; both sides together. */
 const MAX_CASES = 90;
-const MAX_HELD_OUT = 30;
+export const MAX_HELD_OUT = 30;
 /** the reflex coach's ratchet: 95% confidence on at least 20 held-out cases */
-const MIN_HELD_OUT = 20;
+export const MIN_HELD_OUT = 20;
 /** nats per market: what knowing 55% is worth when the market says 50% */
-const MIN_GAIN = 0.005;
+export const MIN_GAIN = 0.005;
 
 /** One case per market — its latest scorable signal — oldest first. */
 export function skillCases(ctx: EngineCtx, n = MAX_CASES): Case[] {
@@ -114,7 +116,7 @@ function lossFor(ctx: EngineCtx, agentId: bigint, c: Case): number | undefined {
  * as of then and the time left is counted from then. Operator notes carry no
  * date, so a replay leaves them out rather than show today's.
  */
-export function replayPrefix(ctx: EngineCtx, c: Case): string | undefined {
+export function replayPrefix(ctx: EngineCtx, c: Case, rules?: readonly EvidenceRule[]): string | undefined {
   const news = ctx.conn.db.newsItem.id.find(c.signal.newsId);
   const market = ctx.hub.market(c.signal.conditionId);
   if (!news || !market) return undefined;
@@ -127,6 +129,7 @@ export function replayPrefix(ctx: EngineCtx, c: Case): string | undefined {
     embedding: ev && ev.embedding.length ? ev.embedding : undefined,
     asOfMs: newsMs,
     excludeKeys: [eventKey],
+    rules,
   });
   const days = (Date.parse(market.endDate) - newsMs) / 86_400_000;
   const left = !Number.isFinite(days) ? 'unknown' : days < 0 ? 'past end date' : days < 2 ? `${(days * 24).toFixed(1)} hours` : `${days.toFixed(1)} days`;
@@ -135,8 +138,7 @@ export function replayPrefix(ctx: EngineCtx, c: Case): string | undefined {
 }
 
 /** Re-run one forecaster on a past case, with memory as it was at the time. */
-async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum): Promise<number | undefined> {
-  const prefix = replayPrefix(ctx, c);
+export async function replay(ctx: EngineCtx, persona: string, instructions: string, c: Case, usage: UsageSum, prefix = replayPrefix(ctx, c)): Promise<number | undefined> {
   if (prefix === undefined) return undefined;
   const r = await generateJson<ForecastOut>({
     route: 'evolve-replay',
@@ -188,7 +190,7 @@ export const evolveAgents: Handler = async ctx => {
     tier: 'pro',
     system: MUTATE_SYSTEM,
     prefix: `CURRENT STYLE — ${parent.persona}:\n${parent.instructions}\n\nTRACK RECORD: log score ${(-meanOf(scored.map(x => x.loss))).toFixed(4)} nats per market better than the market's own price (negative = worse), over ${scored.length} markets.`,
-    suffix: `WORST CASES:\n${scored.slice(0, 5).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}\n\nBEST CASES:\n${scored.slice(-3).map(x => describeCase(ctx, x.c, parent.id)).join('\n')}`,
+    suffix: `WORST CASES:\n${untrusted('cases', scored.slice(0, 5).map(x => describeCase(ctx, x.c, parent.id)).join('\n'))}\n\nBEST CASES:\n${untrusted('cases', scored.slice(-3).map(x => describeCase(ctx, x.c, parent.id)).join('\n'))}`,
     schema: MUTATE_SCHEMA,
     thinking: 'medium',
   });
@@ -447,12 +449,13 @@ export const coachReflexes: Handler = async ctx => {
   if (geminiAvailable()) {
     const fp = train.filter(s => s.prob >= r.threshold && s.outcome < 0.5).slice(-6);
     const fn = train.filter(s => s.prob < r.threshold && s.outcome >= 0.5).slice(-6);
+    const misfires = (xs: typeof train) => (xs.length ? untrusted('states', xs.map(s => `- p=${s.prob.toFixed(2)} :: ${s.state.slice(0, 500)}`).join('\n')) : '- none');
     const res = await generateJson<CoachOut>({
       route: 'coach',
       tier: 'pro',
       system: COACH_SYSTEM,
       prefix: `REFLEX ${r.key} (type ${r.qtype}, version ${r.version}, threshold ${r.threshold})\nQUESTION: ${r.instructions}\n${r.criteriaKeys.length ? `OPTIONS:\n${r.criteriaKeys.map((k, i) => `- ${k}: ${r.criteriaText[i]}`).join('\n')}` : ''}\nRECORD: Brier ${r.brier.toFixed(3)}, hit rate ${(100 * r.hitRate).toFixed(0)}%, n=${r.nResolved}`,
-      suffix: `FIRED BUT WRONG (false positives):\n${fp.map(s => `- p=${s.prob.toFixed(2)} :: ${s.state.slice(0, 500)}`).join('\n') || '- none'}\n\nDID NOT FIRE BUT SHOULD HAVE (false negatives):\n${fn.map(s => `- p=${s.prob.toFixed(2)} :: ${s.state.slice(0, 500)}`).join('\n') || '- none'}`,
+      suffix: `FIRED BUT WRONG (false positives):\n${misfires(fp)}\n\nDID NOT FIRE BUT SHOULD HAVE (false negatives):\n${misfires(fn)}`,
       schema: COACH_SCHEMA,
       thinking: 'medium',
     });

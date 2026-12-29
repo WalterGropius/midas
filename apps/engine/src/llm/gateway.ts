@@ -14,6 +14,7 @@ import { logger } from '../log';
 import { HttpError, limiter, retry, withTimeout } from '../util/async';
 import type { JsonResult, Thinking, Tier } from './gemini';
 import { extractJson } from './json';
+import { gatewayOutcome, NO_SEARCH } from './search';
 import { costOf, usage } from './usage';
 
 const log = logger('gateway');
@@ -58,7 +59,7 @@ export interface CompatCall {
   search?: { query: string };
 }
 
-type Meta = { gateway?: { cost?: string | number } };
+type Meta = { gateway?: { cost?: string | number; gatewayToolCalls?: unknown } };
 
 interface Billed {
   usage?: { cost?: number; [field: string]: unknown };
@@ -191,7 +192,9 @@ export async function compatJson<T>(target: CompatTarget, call: CompatCall): Pro
     log.warn('bad JSON from model', { route: call.route, model: call.model, err: String(err) });
     throw err;
   }
-  return { data, model: call.model, tokensIn, tokensOut: tokensOut + thoughtTokens, cachedTokens, costUsd, latencyMs: Date.now() - t0 };
+  const searched = call.search && target.name === 'gateway' && searchTool(call.search.query) !== undefined;
+  const search = searched ? gatewayOutcome(config.gateway.search, res) : NO_SEARCH;
+  return { data, model: call.model, tokensIn, tokensOut: tokensOut + thoughtTokens, cachedTokens, costUsd, latencyMs: Date.now() - t0, ...(call.search ? { search } : {}) };
 }
 
 export function gatewayJson<T>(call: CompatCall): Promise<JsonResult<T>> {

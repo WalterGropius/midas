@@ -13,6 +13,7 @@ import { logger } from '../log';
 import { limiter, retry, withTimeout } from '../util/async';
 import { gatewayAvailable, gatewayEmbed, gatewayJson, gatewayModel } from './gateway';
 import { extractJson } from './json';
+import { googleOutcome, type SearchOutcome } from './search';
 import { usage } from './usage';
 
 const log = logger('gemini');
@@ -69,6 +70,8 @@ export interface JsonCall {
    * gateway's search tool (run with `query`) when via AI Gateway.
    */
   search?: { query: string };
+  /** force one backend for this call (the search-source experiment); default: llmBackend() */
+  via?: 'direct' | 'gateway';
 }
 
 export interface JsonResult<T> {
@@ -79,6 +82,8 @@ export interface JsonResult<T> {
   cachedTokens: number;
   costUsd: number;
   latencyMs: number;
+  /** present on grounded calls */
+  search?: SearchOutcome;
 }
 
 const THINKING: Record<string, ThinkingLevel> = {
@@ -94,7 +99,7 @@ export async function generateJson<T>(call: JsonCall): Promise<JsonResult<T>> {
   if (usage.overGlobalBudget()) throw new BudgetExceeded(`global daily LLM budget $${config.gemini.globalDailyBudgetUsd} reached`);
   const model = modelFor(call.tier);
   const timeoutMs = call.timeoutMs ?? (call.tier === 'pro' ? 120_000 : 45_000);
-  if (llmBackend() === 'gateway') return gatewayJson<T>({ ...call, model: gatewayModel(model), timeoutMs });
+  if ((call.via ?? llmBackend()) === 'gateway') return gatewayJson<T>({ ...call, model: gatewayModel(model), timeoutMs });
   const text = call.suffix ? `${call.prefix}\n\n${call.suffix}` : call.prefix;
   const t0 = Date.now();
   const res = await gate(() =>
@@ -127,10 +132,16 @@ export async function generateJson<T>(call: JsonCall): Promise<JsonResult<T>> {
   const tokensOut = u.candidatesTokenCount ?? 0;
   const cachedTokens = u.cachedContentTokenCount ?? 0;
   const thoughtTokens = u.thoughtsTokenCount ?? 0;
-  const costUsd = usage.record(
+  let costUsd = usage.record(
     { route: call.route, model, tier: call.tier, tokensIn, tokensOut, cachedTokens, thoughtTokens },
     call.sessionId
   );
+  const search = call.search ? googleOutcome(res) : undefined;
+  if (search?.queries) {
+    // priced per search on top of the tokens; the monthly free allowance is ignored
+    const searchUsd = search.queries * config.gemini.groundingQueryUsd;
+    costUsd += usage.recordCost({ route: 'grounding', model, tokensIn: 0, tokensOut: 0, cachedTokens: 0, costUsd: searchUsd }, call.sessionId);
+  }
   const raw = res.text ?? '';
   let data: T;
   try {
@@ -139,7 +150,7 @@ export async function generateJson<T>(call: JsonCall): Promise<JsonResult<T>> {
     log.warn('bad JSON from model', { route: call.route, model, err: String(err) });
     throw err;
   }
-  return { data, model, tokensIn, tokensOut: tokensOut + thoughtTokens, cachedTokens, costUsd, latencyMs: Date.now() - t0 };
+  return { data, model, tokensIn, tokensOut: tokensOut + thoughtTokens, cachedTokens, costUsd, latencyMs: Date.now() - t0, ...(search ? { search } : {}) };
 }
 
 /**

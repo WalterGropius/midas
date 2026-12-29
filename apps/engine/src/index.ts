@@ -22,6 +22,7 @@ import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
 import { feedMonitor } from './feeds/health';
+import { evidenceTrial } from './learn/evidence-trial';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
 import { scoreReactions, scoreResolutions } from './learn/score';
@@ -64,6 +65,7 @@ const HANDLERS: Record<string, Handler> = {
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,
+  'evidence-trial': evidenceTrial,
   coach: coachReflexes,
   arb: scanArb,
   digest,

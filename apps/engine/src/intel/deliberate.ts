@@ -2,9 +2,22 @@
 // are high. It is an independent forecaster that sees the swarm's ARGUMENTS
 // (not a vote to average), faces an adversarial critic first, may search the
 // web to settle factual cruxes, and must pass a System-1 groundedness check.
-// Its number is combined with the swarm's by formula.
+// Its number is combined with the swarm's by formula. What it says about the
+// primary source is checked against what the search tool returned: a source it
+// only wrote down confirms nothing.
 import type { AgentForecastInput, SignalInput } from '@midas/stdb-bindings/types';
-import { clampProb, deltaFromShift, logit, sigmoid } from '@midas/core';
+import {
+  clampProb,
+  contradictedMark,
+  deltaFromShift,
+  distinctSourceCount,
+  INJECTION_MARK,
+  logit,
+  sanitizeExternal,
+  sigmoid,
+  verifyPrimary,
+  type SearchResult,
+} from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { generateJson } from '../llm/gemini';
 import {
@@ -15,12 +28,14 @@ import {
   type CriticOut,
   type DeliberateOut,
 } from '../llm/prompts';
+import { NO_SEARCH } from '../llm/search';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { input } from '../util/inputs';
 import { msFromTs, ref } from '../util/time';
-import { newsBlock, operatorNotes, sessionsForMarket } from './common';
+import { newsBlock, operatorNotes, sessionsForMarket, untrusted } from './common';
+import { searchVia } from './evidence';
 import { priceAtNews, sharedPrefix } from './swarm';
 import { byUnique } from '../util/rows';
 
@@ -28,6 +43,23 @@ const log = logger('deliberate');
 
 /** Weight of the Pro supervisor vs the pooled swarm in log-odds. */
 const PRO_WEIGHT = Number(process.env.MIDAS_PRO_WEIGHT ?? 0.6);
+
+/**
+ * The supervisor's answer against the search tool's own list. A confirmation
+ * needs the very page to have been returned. A contradiction already stops the
+ * trade when the publisher's site was returned, because a tool that hides page
+ * addresses must not turn "the source says no" into a trade.
+ */
+export function judgeSources(pro: Pick<DeliberateOut, 'primarySource'>, results: readonly SearchResult[], headlineUrl: string) {
+  const claimed = pro.primarySource;
+  const check = verifyPrimary({ claimed: claimed?.url ?? '', citations: results, headlineUrl });
+  return {
+    primarySource: check.ok && claimed.verdict === 'supported',
+    contradictedBy: check.siteSeen && claimed.verdict === 'contradicted' ? check.site : undefined,
+    sourceCount: distinctSourceCount(results, headlineUrl),
+    reason: check.reason,
+  };
+}
 
 export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; entityKeys: string[]; reasons: string[] }) => {
   const swarmSignal = byUnique(ctx.conn.db.signal.ref, p.signalRef);
@@ -47,9 +79,10 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
   });
   const prefix = sharedPrefix(market, news, mem, operatorNotes(ctx, market.conditionId));
   const forecasts = [...ctx.conn.db.agentForecast.signalId.filter(swarmSignal.id)];
-  const argumentsRaised = forecasts
-    .map(f => `- (${ctx.conn.db.agent.id.find(f.agentId)?.persona ?? 'forecaster'}) ${f.rationale}`)
-    .join('\n');
+  const argumentsRaised = untrusted(
+    'forecasters',
+    forecasts.map(f => `- (${ctx.conn.db.agent.id.find(f.agentId)?.persona ?? 'forecaster'}) ${f.rationale}`).join('\n')
+  );
   const usage = new UsageSum();
   const sessions = sessionsForMarket(ctx, market.conditionId);
 
@@ -78,15 +111,20 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
     tier: 'pro',
     system: DELIBERATE_SYSTEM,
     prefix,
-    suffix: `WHY YOU WERE CALLED: ${p.reasons.join(', ')}\n\nARGUMENTS RAISED BY THE FAST FORECASTERS:\n${argumentsRaised}\n\nREVIEWER OBJECTIONS (severity ${critic.severity.toFixed(2)}):\n${critic.flaws.map(f => `- ${f}`).join('\n') || '- none'}`,
+    suffix: `WHY YOU WERE CALLED: ${p.reasons.join(', ')}\n\nARGUMENTS RAISED BY THE FAST FORECASTERS:\n${argumentsRaised}\n\nREVIEWER OBJECTIONS (severity ${critic.severity.toFixed(2)}):\n${critic.flaws.length ? untrusted('reviewer', critic.flaws.map(f => `- ${f}`).join('\n')) : '- none'}`,
     schema: DELIBERATE_SCHEMA,
     thinking: 'high',
-    search: { query: news.title },
+    // the results go straight to the model on both backends, so they cannot be wrapped here; the system prompt covers them
+    search: { query: sanitizeExternal(news.title) },
+    via: await searchVia(ctx.conn, market.conditionId),
     sessionId: sessions[0]?.id,
     maxOutputTokens: 8192,
   });
   usage.add(r);
   const pro = r.data;
+  const search = r.search ?? NO_SEARCH;
+  const sources = judgeSources(pro, search.results, news.url);
+  const injected = pro.injectionSuspected === true;
 
   // 3. groundedness reflex: are the rationale's claims in the evidence?
   const grounded = await ctx.reflexes
@@ -108,7 +146,9 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
   const swarmShift = logit(clampProb(p0 + swarmSignal.expectedDelta)) - logit(p0);
   const shift = PRO_WEIGHT * pro.shift + (1 - PRO_WEIGHT) * swarmShift;
   let confidence = pro.confidence * (1 - Math.min(0.9, critic.severity)) * (isGrounded ? 1 : 0.3);
-  if (!pro.tradeable) confidence = 0;
+  if (!pro.tradeable || sources.contradictedBy || injected) confidence = 0;
+  // first in the rationale: the decision reads why from there (supervisorRefusal)
+  const mark = sources.contradictedBy ? `${contradictedMark(sources.contradictedBy)} ` : injected ? `${INJECTION_MARK} ` : '';
 
   const signalRef = ref('sig');
   const proAgent = [...ctx.conn.db.agent.iter()].find(a => a.tier === 'pro' && a.status === 'active');
@@ -127,9 +167,13 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
       confidence,
       disagreement: swarmSignal.disagreement,
       nAgents: swarmSignal.nAgents + 1,
-      rationale: `${pro.tradeable ? '' : '[not tradeable] '}${isGrounded ? '' : '[ungrounded] '}${pro.rationale} ${pro.citations?.length ? `(cites ${pro.citations.join(', ')})` : ''}`.slice(0, 3900),
+      rationale: `${mark}${pro.tradeable ? '' : '[not tradeable] '}${isGrounded ? '' : '[ungrounded] '}${pro.rationale} ${pro.citations?.length ? `(cites ${pro.citations.join(', ')})` : ''}`.slice(0, 3900),
       analogCount: mem.prior.n,
       analogMeanDelta: mem.prior.mean,
+      primarySource: sources.primarySource,
+      sourceCount: sources.sourceCount,
+      evidenceSource: search.source,
+      costUsd: usage.get().costUsd,
     }),
     forecasts: proAgent
       ? [
@@ -159,6 +203,11 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
       },
     ],
   });
+  // Google's terms forbid storing grounded answers for reuse, so only other tools' findings are kept
+  const note = sanitizeExternal(pro.note ?? '');
+  if (note && isGrounded && !injected && search.source !== 'gemini-grounding') {
+    await ctx.graph.addNote(keys.market(market.conditionId), signalRef, note, `signal:${signalRef} search:${search.source}`);
+  }
   const followups: TaskInput[] = sessions.map(s =>
     task('decide', `decide:${signalRef}:${s.id}`, { signalRef, sessionId: s.id.toString(), mode: 'signal' }, { sessionId: s.id, priority: 90 })
   );
@@ -170,9 +219,19 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
     tradeable: pro.tradeable,
     grounded: isGrounded,
     critic: critic.severity.toFixed(2),
+    primary: `${pro.primarySource?.verdict ?? 'none'}: ${sources.reason}`,
   });
   return {
-    result: { signalRef, fair, tradeable: pro.tradeable, grounded: isGrounded, criticSeverity: critic.severity, citations: pro.citations, lessonKeys: mem.lessonKeys },
+    result: {
+      signalRef,
+      fair,
+      tradeable: pro.tradeable,
+      grounded: isGrounded,
+      criticSeverity: critic.severity,
+      citations: pro.citations,
+      lessonKeys: mem.lessonKeys,
+      evidence: { source: search.source, queries: search.queries, results: search.results.length, verdict: pro.primarySource?.verdict, claimedIndependent: pro.independentSources, ...sources },
+    },
     followups,
     usage: usage.get(),
   };

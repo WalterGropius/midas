@@ -74,6 +74,8 @@ export const config = {
       pro: [num('MIDAS_PRICE_PRO_IN', 2), num('MIDAS_PRICE_PRO_CACHED', 0.2), num('MIDAS_PRICE_PRO_OUT', 12)],
       embed: [num('MIDAS_PRICE_EMBED_IN', 0.2), 0, 0],
     } as Record<string, [number, number, number]>,
+    // USD per Google search a grounded call runs
+    groundingQueryUsd: num('MIDAS_PRICE_GROUNDING_QUERY', 0.014),
     maxConcurrent: num('MIDAS_GEMINI_CONCURRENCY', 16),
     // other model families mixed into the swarm for independent errors
     // (AI Gateway ids like anthropic/claude-sonnet-5 when AI_GATEWAY_API_KEY
@@ -298,6 +300,14 @@ export const config = {
     reflexStakeFrac: num('MIDAS_REFLEX_STAKE_FRAC', 0.25),
     // one swarm call first so the others hit Gemini's implicit prefix cache
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
+  },
+
+  // Search-source experiment (intel/evidence.ts): while it runs, a coin per market
+  // decides between Google grounding and the gateway's search tool.
+  evidence: {
+    // a name starts a new experiment; empty = off. A finished one never restarts under its old name.
+    experiment: str('MIDAS_EVIDENCE_EXPERIMENT'),
+    days: num('MIDAS_EVIDENCE_DAYS', 60),
   },
 
   // Path-forecast bands as the trade gate reads them (intel/forecast.ts writes

@@ -37,6 +37,7 @@ export async function schedule(ctx: EngineCtx) {
   tasks.push(task('calibrate', `calibrate:${bucket(l.calibrateEveryMin)}`, {}, { priority: 10, maxAttempts: 1 }));
   tasks.push(task('dream', `dream:${bucket(l.dreamEveryMin)}`, {}, { priority: 1, maxAttempts: 1 }));
   tasks.push(task('evolve', `evolve:${bucket(l.evolveEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
+  tasks.push(task('evidence-trial', `evidence-trial:${bucket(24 * 60)}`, {}, { priority: 3, maxAttempts: 1 }));
   tasks.push(task('coach', `coach:${bucket(l.coachEveryMin)}`, {}, { priority: 5, maxAttempts: 1 }));
   for (const s of ctx.conn.db.session.iter()) {
     if (s.status !== 'running' && s.status !== 'paused') continue;

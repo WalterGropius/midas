@@ -23,7 +23,7 @@ import { keys, type MemoryContext } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { input } from '../util/inputs';
 import { msFromTs, ref } from '../util/time';
-import { hoursToResolution, marketBlock, newsBlock, operatorNotes, sessionsForMarket } from './common';
+import { hoursToResolution, marketBlock, newsBlock, operatorNotes, sessionsForMarket, untrusted } from './common';
 import { READINESS_MARKET, READINESS_MODEL } from '../trade/readiness';
 
 const log = logger('swarm');
@@ -47,8 +47,9 @@ export function sharedPrefix(market: Market, news: NewsItem, mem: MemoryContext,
     newsBlock(news),
     '',
     'MEMORY (retrieved; hints to verify, not facts):',
-    mem.text || '(nothing relevant in memory yet)',
-    lessons.length ? `\nLESSONS FROM PAST MISTAKES:\n${lessons.join('\n')}` : '',
+    // written by models that read outside text, so it is as untrusted as the news itself
+    mem.text ? untrusted('memory', mem.text) : '(nothing relevant in memory yet)',
+    lessons.length ? `\nLESSONS FROM PAST MISTAKES:\n${untrusted('lessons', lessons.join('\n'))}` : '',
     notes ? `\nOPERATOR CONTEXT:\n${notes}` : '',
   ]
     .filter(s => s !== undefined)
@@ -106,6 +107,16 @@ export function consensusCalibrator(ctx: EngineCtx) {
   // of them the fixed extremizing slope stays; after that the fitted slope is
   // used inside sane bounds, and never an intercept.
   return c && c.n >= CALIBRATOR_MIN_MARKETS ? { a: Math.min(2.5, Math.max(0.7, c.a)), b: 0 } : { a: config.intel.extremize, b: 0 };
+}
+
+/**
+ * Forecasters who say the text tried to steer them were not answering the
+ * question, so their numbers are dropped. When at least half say so, the text
+ * itself is the problem and the rest are not trusted either: undefined.
+ */
+export function dropInjected<T extends { out: { injectionSuspected?: boolean } }>(answers: T[]): T[] | undefined {
+  const clean = answers.filter(a => a.out.injectionSuspected !== true);
+  return answers.length > 0 && 2 * clean.length <= answers.length ? undefined : clean;
 }
 
 export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
@@ -172,13 +183,19 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   const rest = await Promise.all(agents.slice(config.intel.warmCacheFirst ? 1 : 0).map((a, j) => ask(a, j + (config.intel.warmCacheFirst ? 1 : 0))));
   const answers = config.intel.warmCacheFirst ? [first, ...rest] : rest;
   // A forecast with a missing field would turn the whole signal into NaN.
-  const ok = answers.filter(
+  const answered = answers.filter(
     (x): x is NonNullable<typeof x> => Boolean(x) && [x!.out.probYes, x!.out.shift, x!.out.halfLifeMin, x!.out.confidence].every(Number.isFinite)
   );
   // One survivor is not a consensus: its "disagreement" of zero would pass
   // every agreement check. Fail the task so the ledger retries the swarm.
   const quorum = Math.min(agents.length, Math.max(2, Math.ceil(agents.length / 2)));
-  if (ok.length < quorum) throw new Error(`only ${ok.length}/${agents.length} forecasters answered (quorum ${quorum})`);
+  if (answered.length < quorum) throw new Error(`only ${answered.length}/${agents.length} forecasters answered (quorum ${quorum})`);
+  const ok = dropInjected(answered);
+  const flagged = answered.filter(x => x.out.injectionSuspected === true).length;
+  if (!ok) {
+    ctx.activity({ sessionId: 0n, level: 'warn', kind: 'swarm', message: `injection_suspected: ${flagged} of ${answered.length} forecasters say the text of news ${news.id} (${news.source}) addresses the model; no signal for ${market.question.slice(0, 90)}`, refId: `news:${news.id}|${market.conditionId}` });
+    return { result: { skipped: 'injection_suspected', flagged, answered: answered.length }, usage: usageSum.get() };
+  }
 
   // ── combine by formula
   const newsMs = msFromTs(news.publishedAt);
@@ -219,6 +236,8 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
         .slice(0, 3800),
       analogCount: mem.prior.n,
       analogMeanDelta: mem.prior.mean,
+      evidenceSource: 'none',
+      costUsd: usageSum.get().costUsd,
     }),
     forecasts: ok.map(x => input<AgentForecastInput>({
       agentId: x.agent.id,
@@ -262,7 +281,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
       .fire(
         ['route.escalate'],
         {
-          text: `${marketBlock(market)}\n${newsBlock(news)}\nFORECASTERS:\n${ok.map(x => `- ${x.agent.name}: p=${x.out.probYes.toFixed(2)} shift=${x.out.shift} — ${x.out.rationale}`).join('\n')}`,
+          text: `${marketBlock(market)}\n${newsBlock(news)}\nFORECASTERS:\n${untrusted('forecasters', ok.map(x => `- ${x.agent.name}: p=${x.out.probYes.toFixed(2)} shift=${x.out.shift} — ${x.out.rationale}`).join('\n'))}`,
           features: { disagreement: pooled.disagreement, edge: blendedEdge },
         },
         `${signalRef}`
@@ -289,7 +308,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
     escalate: escalate ? reasons.join('+') : 'no',
   });
   return {
-    result: { signalRef, fair, expectedDelta, disagreement: pooled.disagreement, lessonKeys: mem.lessonKeys, escalate, reasons },
+    result: { signalRef, fair, expectedDelta, disagreement: pooled.disagreement, lessonKeys: mem.lessonKeys, escalate, reasons, flagged },
     followups,
     usage: usageSum.get(),
   };

@@ -11,6 +11,7 @@ import {
   reason,
   sizePosition,
   strategyRoom,
+  supervisorRefusal,
   type BookLevel,
   type Reason,
   type RiskLimits,
@@ -269,7 +270,7 @@ const decideLocked: Handler = async (ctx, _task, p: DecidePayload) => {
   }
   const conf = confirmations(ctx, signal, dir, mid);
   if (p.mode !== 'reflex' && conf.n < 2) reasons.push(reason('few_confirmations', `only ${conf.n} independent confirmation(s): ${conf.which.join(', ') || 'none'}`));
-  if (p.mode !== 'reflex' && signal.layer === 'pro' && signal.confidence === 0) reasons.push(reason('not_tradeable', 'supervisor marked not tradeable'));
+  if (p.mode !== 'reflex' && signal.layer === 'pro' && signal.confidence === 0) reasons.push(supervisorRefusal(signal.rationale));
 
   const asks: BookLevel[] = (c.outcome === 'YES' ? yes : no).asks;
   const limits = maxStakeUsd(acct, risk);
