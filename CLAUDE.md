@@ -448,7 +448,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   the report in the browser (`apps/web/src/features/record/data.ts`) and a
   test compares the two — change them together. Sections whose rows come from a
   core function are called through `apps/web/src/features/record/sections.ts`,
-  never repeated; `SECTION_KIND` must match the report's kind.
+  never repeated. Every section in `EXTRA_SECTIONS` needs a card there with the
+  report's kind in `SECTION_KIND`, or an entry in `REPORT_ONLY`; the test fails
+  otherwise.
 - News lag is measured only on dated items that appear while watching, never
   on the backlog after a start. Feed requests carry no contact or repository
   address.

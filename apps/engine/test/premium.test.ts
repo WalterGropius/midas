@@ -227,7 +227,7 @@ describe('the bid that rests', () => {
     expect(msFromTs(w.bid().placedAt)).toBe(T0);
 
     const d = buildReportData(w.conn, w.now);
-    expect(d.extra.premium).toMatchObject({ kind: 'result' });
+    expect(d.extra.premium).toMatchObject({ kind: 'estimate' });
     expect(d.extra['held-bid']).toMatchObject({ kind: 'estimate' });
     const text = renderReport(d);
     expect(text).toContain('collecting: day 0 of 60');

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ADAPTIVE_RULE, adaptScale, randomWalkForecast, scaledWalk } from '../src/forecast-local';
 import { acceptBand, bandCovers, bandLoss, bandRecord, compareBands, type ScoredBand } from '../src/pathscore';
+import { OPTIONS_IMPLIED, scoredBands } from '../src';
 import { logit, sigmoid } from '../src/prob';
 import { mulberry32 } from '../src/rng';
 
@@ -169,5 +170,13 @@ describe('accepting a recalibrated band for the gate', () => {
     expect(worse.verdict).toBe('failed: pinball loss not shown to be as good as the raw band');
     expect(acceptBand(record(good, { events: 5 }), 'mine', 'raw')).toMatchObject({ verdict: 'collecting', accepted: false, events: 5 });
     expect(acceptBand([], 'mine', 'raw')).toMatchObject({ verdict: 'collecting', n: 0 });
+  });
+});
+
+describe('scoredBands', () => {
+  it('keeps the options comparison out of the record of the gate, its random walk too', () => {
+    const band = (model: string, horizonMin: number) => ({ conditionId: '0xa', madeAtMin: 100, horizonMin, model, q10: 0.4, q50: 0.5, q90: 0.6, priceAtMade: 0.5, realized: 0.5 });
+    const rows = scoredBands([band('logit-random-walk', 120), band('logit-random-walk', 240), band(OPTIONS_IMPLIED, 240)], () => 'e');
+    expect(rows).toMatchObject([{ model: 'logit-random-walk', horizonMin: 120, event: 'e' }]);
   });
 });

@@ -3,28 +3,14 @@
 // owner's switch. decide.ts asks before it sizes an order as a maker,
 // execute() asks again before it sends one, and the reconciler keeps asking
 // for as long as the order works. Anything that cannot be read is a refusal.
-import { restingConditions, restingGate, summarizeShadow, type PolicyResult, type ReconcileDayRow, type RestingCondition, type RestingInput } from '@midas/core';
+import { reconcileDays, restingConditions, restingGate, restingShadow, type PolicyResult, type RestingCondition, type RestingInput } from '@midas/core';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import type { Conn } from '../stdb';
-import { msFromTs } from '../util/time';
 import { polymarket, venueFor } from '../venues';
 import { readiness } from './readiness';
 
 const DAY_MS = 86_400_000;
-
-/**
- * Two processes can report the same venue fill (only one books it), so the
- * count is capped by the fills that are really in the ledger.
- */
-function reconcileDays(conn: Conn): ReconcileDayRow[] {
-  const booked = new Map<string, number>();
-  for (const f of conn.db.venueFill.iter()) {
-    const k = `${Math.floor(msFromTs(f.bookedAt) / DAY_MS)}:${f.sessionId}`;
-    booked.set(k, (booked.get(k) ?? 0) + 1);
-  }
-  return [...conn.db.reconcileDay.iter()].map(r => ({ utcDay: r.utcDay, checks: r.checks, mismatches: r.mismatches, venueFills: Math.min(r.venueFills, booked.get(r.key) ?? 0) }));
-}
 
 /** Shadow results change by the minute at most and cost a bootstrap; readiness is kept as long. */
 const SHADOW_CACHE_MS = 5 * 60_000;
@@ -33,17 +19,14 @@ const shadowCache = new WeakMap<Conn, { atMs: number; results: PolicyResult[] }>
 function shadowResults(conn: Conn, nowMs: number): PolicyResult[] {
   const hit = shadowCache.get(conn);
   if (hit && nowMs - hit.atMs < SHADOW_CACHE_MS) return hit.results;
-  const events = new Map<string, string>();
-  for (const m of conn.db.market.iter()) if (m.eventId) events.set(m.conditionId, m.eventId);
-  for (const q of conn.db.shadowQuote.iter()) if (q.eventId) events.set(q.conditionId, q.eventId);
-  // markets whose event nobody recorded count as one event: too few clusters is the safe mistake
-  const results = summarizeShadow([...conn.db.shadowQuoteDay.iter()], id => events.get(id) ?? 'unknown');
+  const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId]));
+  const results = restingShadow([...conn.db.shadowQuoteDay.iter()], conn.db.shadowQuote.iter(), id => events.get(id));
   shadowCache.set(conn, { atMs: nowMs, results });
   return results;
 }
 
 function inputs(conn: Conn, nowMs: number): RestingInput {
-  return { readiness: readiness(conn), reconcile: reconcileDays(conn), shadow: shadowResults(conn, nowMs), utcDay: Math.floor(nowMs / DAY_MS) };
+  return { readiness: readiness(conn), reconcile: reconcileDays(conn.db.reconcileDay.iter(), conn.db.venueFill.iter()), shadow: shadowResults(conn, nowMs), utcDay: Math.floor(nowMs / DAY_MS) };
 }
 
 export function restingState(conn: Conn, nowMs = Date.now()): RestingCondition[] {

@@ -1,10 +1,12 @@
 // The Record page repeats the report's definitions because the browser cannot
 // import the engine. These tests can: they run both on the same rows, so a
 // change to one side alone fails here.
+import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { decisionFunnel, DEFAULT_READINESS_RULES, evaluateReadiness, exitRows, mulberry32, nextCatalystMs, reflexRecord, swarmCost, type ForecastObs, type TradeObs } from '@midas/core';
 import { DEFAULT_FEED_IDS as ENGINE_DEFAULT_FEEDS, FEED_REGISTRY } from '../../engine/src/feeds/rss';
 import { buildReportData } from '../../engine/src/report';
+import { EXTRA_SECTIONS } from '../../engine/src/report/extra';
 import { openByStrategy } from '../../engine/src/trade/decide';
 import {
   bandRows,
@@ -21,7 +23,24 @@ import {
   shadowRows,
   strategyRows,
 } from '../src/features/record/data';
-import { barWindows, confirmRows, executionTable, gateRows, poolingRows, refusalReasons, searchSourceRows, SECTION_KIND } from '../src/features/record/sections';
+import {
+  adaptiveBand,
+  barWindows,
+  carryShadow,
+  confirmRows,
+  executionTable,
+  gateRows,
+  heldBidShadow,
+  optionsShadow,
+  poolingRows,
+  premiumShadow,
+  refusalReasons,
+  restingRows,
+  searchSourceRows,
+  SECTION_KIND,
+  trialRows,
+  violationShadow,
+} from '../src/features/record/sections';
 import { upcomingCatalysts } from '../src/lib/catalysts';
 import { decisionList, reasonLines } from '../src/lib/decisions';
 import { DEFAULT_FEED_IDS, FEED_GROUPS } from '../src/lib/feeds';
@@ -42,6 +61,15 @@ function fakeConn(tables: Record<string, Any[]>): Any {
     }),
   });
   return { db };
+}
+
+let day = 0;
+/** The engine keeps its readiness for five minutes whatever the rows, so every call gets a later day. */
+function freshReport(tables: Record<string, Any[]>) {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 86_400_000 * ++day });
+  const report = buildReportData(fakeConn(tables), NOW);
+  vi.useRealTimers();
+  return report;
 }
 
 const position = (o: Any = {}): Any => ({
@@ -79,10 +107,7 @@ function bigRecord() {
 describe('the live gate', () => {
   it('reaches the engine’s verdict on the same rows', () => {
     const t = bigRecord();
-    // the engine keeps its answer for five minutes, and the report below already asked for one
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 86_400_000 });
-    const engine = buildReportData(fakeConn(t), NOW).readiness;
-    vi.useRealTimers();
+    const engine = freshReport(t).readiness;
     const gate = liveGate(t.calibrationSample, t.position, eventIndex(t.market));
     expect(gate.report).toEqual(engine);
     expect(gate.report).toMatchObject({ forecastEvents: 45, tradedEvents: 45 });
@@ -285,7 +310,7 @@ describe('decisions', () => {
 /** Rows for every section whose definition the page shares with the report. */
 function sharedRecord() {
   const rng = mulberry32(5);
-  const t: Record<string, Any[]> = { decision: [], decisionScore: [], market: [], tradeOrder: [], position: [], venueFill: [], priceBar: [], calibrationSample: [], signal: [], agentForecast: [], llmUsage: [], confirmWeight: [], fittedParam: [] };
+  const t: Record<string, Any[]> = { decision: [], decisionScore: [], market: [], tradeOrder: [], position: [], venueFill: [], priceBar: [], calibrationSample: [], signal: [], agentForecast: [], llmUsage: [], confirmWeight: [], fittedParam: [], shadowCandidate: [], shadowQuote: [], shadowQuoteDay: [], pathBand: [], bandScale: [], strategyTrial: [], reconcileDay: [] };
   for (let i = 0; i < 160; i++) {
     const conditionId = `0x${i}`;
     const eventId = `e${Math.floor(i / 2)}`;
@@ -320,13 +345,45 @@ function sharedRecord() {
     { name: 'swarm agreement', observations: 9, markets: 8, hitRate: 0.6, low: 0.3, high: 0.8, inUse: false, pairs: 'broken' },
     { name: 'price momentum', observations: 0, markets: 0, hitRate: 0, low: 0, high: 0, inUse: false, pairs: '{}' }
   );
+  const DAY = 1440;
+  const day = Math.floor(NOW / 86_400_000);
+  for (let i = 0; i < 90; i++) {
+    const conditionId = `0x${i}`;
+    const found = { conditionId, eventId: i % 5 ? `e${i >> 1}` : '', midPrice: 0.6, feePerShare: 0.01, foundAt: at((130 - i) * DAY), lastSeenAt: at((130 - i) * DAY - 10 * (i % 3)), seenCount: 1 + (i % 3), edgeUsd: rng() * 9 };
+    const ruled = i % 3 ? { status: 'scored', payout: i % 4 ? 1 : 0, scoredAt: at((60 - (i % 50)) * DAY), disputed: i % 11 === 0 } : { status: 'open' };
+    t.shadowCandidate.push(
+      { ...found, ...ruled, kind: 'premium', grp: i % 2 ? 'new' : 'backlog', entryPrice: 0.61, detail: i === 7 ? 'broken' : JSON.stringify({ endMs: NOW + (i - 60) * DAY * 60_000 }) },
+      { ...found, ...ruled, kind: 'carry', grp: ['verified', 'not-verified', 'unsure'][i % 3], entryPrice: 0.97, detail: '{"prob":0.02}' },
+      { ...found, status: 'ended', kind: 'violation', grp: i % 2 ? 'ladder' : 'yes-basket', entryPrice: 0.9, detail: '{}' }
+    );
+    for (const policy of ['premium-no', 'tight']) {
+      const filledShares = i % 2 ? 40 : 0;
+      t.shadowQuote.push({ policy, conditionId, eventId: found.eventId, price: 0.6, filledShares, placedAt: at((100 - i) * DAY), markoutOneMin: filledShares ? rng() - 0.5 : undefined, markoutThirtyMin: filledShares ? rng() - 0.5 : undefined, settledPnlUsd: i % 3 ? 16 : undefined });
+      // 0x900+ has neither a market row nor a quote with an event
+      t.shadowQuoteDay.push({ policy, conditionId: i % 9 ? conditionId : `0x9${i}`, utcDay: day - (i % 30), rewardUsd: 3 * rng(), fillPnlUsd: -rng(), inventoryMarkUsd: 0, markoutUsd: 0, minutesQuoted: 6000 });
+    }
+    for (const [model, w] of [['logit-random-walk', 0.08], ['walk-adaptive', 0.05]] as const) {
+      const realized = i % 8 ? 0.5 + 0.1 * (((i * 37) % 21) / 10 - 1) : undefined;
+      t.pathBand.push({ model, horizonMin: i % 2 ? 30 : 120, conditionId, madeAtMin: 1000 * i, priceAtMade: 0.5, q10: 0.5 - w, q50: 0.5, q90: 0.5 + w, realized });
+    }
+    const passedRaw = i % 4 === 0;
+    t.strategyTrial.push({ family: i % 3 ? 'fit:pool' : 'carry', variant: `v${i}`, effect: rng(), pValue: i % 5 ? rng() : undefined, passedRaw, passedDeflated: i % 8 === 0, createdAt: at(i) });
+  }
+  t.bandScale.push({ model: 'walk-adaptive', horizonMin: 120, scale: 0.6, n: 40 }, { model: 'walk-adaptive', horizonMin: 30, scale: 0.5, n: 41 }, { model: 'other', horizonMin: 30, scale: 9, n: 1 });
+  // one booked fill on a day that claims three
+  t.venueFill.push({ orderRef: 'none', sessionId: 1n, shares: 1, price: 0.5, bookedAt: at(DAY) });
+  t.reconcileDay.push({ key: `${day - 1}:1`, sessionId: 1n, utcDay: day - 1, checks: 9, mismatches: 0, venueFills: 3 }, { key: `${day - 3}:2`, sessionId: 2n, utcDay: day - 3, checks: 9, mismatches: 1, venueFills: 0 });
+  const optionEvent = (asset: string, inDays: number) => ({ asset, expiryMs: NOW + inDays * DAY * 60_000, firstMadeMin: NOW / 60_000 - 5 * DAY, n: 9, markets: 3, lossOptions: rng(), lossMarket: rng(), coveredOptions: 7, coveredMarket: 8, nWalk: 5, lossWalk: rng(), lossOptionsOnWalk: rng(), absGap: 0.1, closed: 0.02, gapSquared: 0.05 });
+  for (const [i, value] of [optionEvent('BTC', -1), optionEvent('ETH', -2), optionEvent('BTC', 2), null].entries()) t.fittedParam.push({ key: `options-implied:${i}`, kind: 'options-implied', value: JSON.stringify(value) });
+  t.fittedParam.push({ key: 'violations:window', kind: 'scan-window', value: JSON.stringify({ startMs: NOW - 3 * DAY * 60_000, scans: 800, days: 7 }) });
   t.fittedParam.push({ key: 'pool:x', value: '{}' }, { key: 'evidence:source:one', value: JSON.stringify({ sources: ['gemini-grounding', 'perplexity'], fromMs: 0, toMs: NOW }) });
   return t;
 }
 
 describe('sections shared with the report', () => {
   const t = sharedRecord() as Record<string, Any[]>;
-  const extra = buildReportData(fakeConn(t), NOW).extra;
+  const { extra } = freshReport(t);
+  const eventOf = eventIndex(t.market);
   // the page asks for these minute prices and no others
   const windows = barWindows(t.tradeOrder);
   const ms = (x: Any) => Number(x.microsSinceUnixEpoch / 1000n);
@@ -341,12 +398,40 @@ describe('sections shared with the report', () => {
     pooling: poolingRows(t.calibrationSample, t.signal, t.agentForecast),
     swarmCost: swarmCost({ usage: t.llmUsage, signals: t.signal, forecasts: t.agentForecast }),
     evidence: searchSourceRows(t.signal, t.calibrationSample, t.fittedParam, NOW).rows,
+    trials: trialRows(t.strategyTrial),
+    resting: restingRows({ readiness: liveGate(t.calibrationSample, t.position, eventOf).report, days: t.reconcileDay, venueFills: t.venueFill, shadowDays: t.shadowQuoteDay, shadowQuotes: t.shadowQuote, eventOf, nowMs: NOW }),
+    adaptiveBand: [adaptiveBand(t.pathBand, t.bandScale, eventOf)],
+    carryVerified: [carryShadow(t.shadowCandidate, NOW)],
+    violations: [violationShadow(t.shadowCandidate, t.fittedParam)],
+    optionsImplied: [optionsShadow(t.fittedParam, NOW)],
+    premium: premiumShadow(t.shadowCandidate, NOW),
+    'held-bid': heldBidShadow(t.shadowQuote, t.shadowCandidate, NOW),
   };
+
+  /** Sections a person can read in the report only. Say why when adding one. */
+  const REPORT_ONLY: string[] = [];
+
+  it('has a card for every section of the report', () => {
+    const ids = EXTRA_SECTIONS.map(x => x.id).filter(id => !REPORT_ONLY.includes(id));
+    expect(Object.keys(SECTION_KIND).sort()).toEqual([...ids].sort());
+    const dir = new URL('../src/features/record/', import.meta.url);
+    const cards = fs.readdirSync(dir).filter(f => f.endsWith('.tsx')).map(f => fs.readFileSync(new URL(f, dir), 'utf8')).join('\n');
+    expect(ids.filter(id => !cards.includes(`kind={SECTION_KIND.${id}}`) && !cards.includes(`kind={SECTION_KIND['${id}']}`))).toEqual([]);
+  });
 
   it.each(Object.keys(page) as (keyof typeof page)[])('%s: the same rows under the same label', id => {
     expect(page[id].length).toBeGreaterThan(0);
     expect(page[id]).toEqual(extra[id].rows);
     expect(SECTION_KIND[id]).toBe(extra[id].kind);
+  });
+
+  it('counts only venue fills that were booked, from the last mismatch on', () => {
+    expect((page.resting as Any[]).find(r => r.id === 'reconcile')).toMatchObject({ met: false, state: expect.stringContaining('1/14 clean days, 1/60 venue fills') });
+  });
+
+  it('shows no shadow test before its first row', () => {
+    expect([carryShadow([], NOW), violationShadow([], []), optionsShadow([], NOW), adaptiveBand([], [], eventOf)]).toEqual([undefined, undefined, undefined, undefined]);
+    expect([premiumShadow([], NOW), heldBidShadow([], [], NOW)]).toEqual([[], []]);
   });
 
   it('judges resting fills on a fraction of the minute prices', () => {

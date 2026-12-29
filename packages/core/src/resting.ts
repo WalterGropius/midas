@@ -5,7 +5,7 @@
 //
 // The three conditions are read from the ledger and the numbers are fixed here,
 // before any live record exists. Whatever is missing counts as not met.
-import type { PolicyResult } from './quoting';
+import { summarizeShadow, type PolicyResult, type ShadowDay } from './quoting';
 import { judgeTrial } from './trials';
 
 export const RESTING_RULES = {
@@ -58,6 +58,28 @@ export function reconcileRecord(rows: readonly ReconcileDayRow[]): ReconcileReco
   };
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * Two processes can report the same venue fill (only one books it), so the
+ * count is capped by the fills that are really in the ledger.
+ */
+export function reconcileDays(days: Iterable<ReconcileDayRow & { key: string }>, fills: Iterable<{ sessionId: bigint; bookedAt: { microsSinceUnixEpoch: bigint } }>): ReconcileDayRow[] {
+  const booked = new Map<string, number>();
+  for (const f of fills) {
+    const k = `${Math.floor(Number(f.bookedAt.microsSinceUnixEpoch / 1000n) / DAY_MS)}:${f.sessionId}`;
+    booked.set(k, (booked.get(k) ?? 0) + 1);
+  }
+  return [...days].map(r => ({ utcDay: r.utcDay, checks: r.checks, mismatches: r.mismatches, venueFills: Math.min(r.venueFills, booked.get(r.key) ?? 0) }));
+}
+
+/** The shadow book as this gate reads it. Markets whose event nobody recorded count as one event: too few clusters is the safe mistake. */
+export function restingShadow(days: ShadowDay[], quotes: Iterable<{ conditionId: string; eventId: string }>, eventOf: (conditionId: string) => string | undefined): PolicyResult[] {
+  const events = new Map<string, string>();
+  for (const q of quotes) if (q.eventId) events.set(q.conditionId, q.eventId);
+  return summarizeShadow(days, id => events.get(id) || eventOf(id) || 'unknown');
+}
+
 export interface RestingInput {
   readiness?: { ready: boolean; reasons: readonly string[] };
   reconcile: readonly ReconcileDayRow[];
@@ -76,7 +98,7 @@ export interface RestingCondition {
   state: string;
 }
 
-const dayName = (utcDay: number) => new Date(utcDay * 86_400_000).toISOString().slice(0, 10);
+const dayName = (utcDay: number) => new Date(utcDay * DAY_MS).toISOString().slice(0, 10);
 
 /** Every condition with its present state, met or not. */
 export function restingConditions(x: RestingInput): RestingCondition[] {

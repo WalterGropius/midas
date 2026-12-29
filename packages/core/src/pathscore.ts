@@ -6,7 +6,8 @@
 // neural forecaster is only worth its cost if its bands beat the one anybody
 // can draw from recent volatility. Both questions are answered here from
 // bands stored before the fact and prices realized after it.
-import { pinball } from './forecast-local';
+import { OPTIONS_IMPLIED } from './optionsedge';
+import { ADAPTIVE_BAND, pinball, WALK_BAND } from './forecast-local';
 import { mulberry32 } from './rng';
 
 export interface PathQuantiles {
@@ -26,6 +27,33 @@ export interface ScoredBand extends PathQuantiles {
   event?: string;
   /** the price the band was drawn around; `acceptBand` needs it to tell which prices moved */
   last?: number;
+}
+
+/** The columns of `path_band` that are read. */
+export interface StoredBand extends PathQuantiles {
+  conditionId: string;
+  madeAtMin: number;
+  horizonMin: number;
+  model: string;
+  priceAtMade: number;
+  realized?: number;
+}
+
+/**
+ * The stored bands that have a realized price, with the event of their market.
+ * Cases of the comparison with listed options are left out, its random walk
+ * included: they are another experiment, scored in optionsedge.ts.
+ */
+export function scoredBands(bands: Iterable<StoredBand>, eventOf: (conditionId: string) => string | undefined): ScoredBand[] {
+  const out: ScoredBand[] = [];
+  const stored = [...bands];
+  const caseOf = (b: StoredBand) => `${b.conditionId}:${b.madeAtMin}:${b.horizonMin}`;
+  const others = new Set(stored.filter(b => b.model === OPTIONS_IMPLIED).map(caseOf));
+  for (const b of stored) {
+    if (b.realized === undefined || others.has(caseOf(b))) continue;
+    out.push({ market: b.conditionId, event: eventOf(b.conditionId) || undefined, last: b.priceAtMade, madeAtMin: b.madeAtMin, horizonMin: b.horizonMin, model: b.model, q10: b.q10, q50: b.q50, q90: b.q90, realized: b.realized });
+  }
+  return out;
 }
 
 /** Mean pinball loss over the three quantiles; lower is better, wide and narrow bands both pay. */
@@ -181,6 +209,19 @@ export function acceptBand(rows: ScoredBand[], model: string, naive: string, rul
   };
   const v = verdict();
   return { ...c, events, horizons, verdict: v, accepted: v === 'passed' };
+}
+
+export interface AdaptiveBandRow extends BandAcceptance {
+  /** what multiplies the raw walk's log-odds half-width now, by horizon */
+  scales: { horizonMin: number; scale: number; scored: number }[];
+}
+
+/** The comparison the gate acts on, for the report; empty until a case has been scored for both bands. */
+export function adaptiveBandRows(rows: ScoredBand[], scales: Iterable<{ model: string; horizonMin: number; scale: number; n: number }>): AdaptiveBandRow[] {
+  const adaptive = acceptBand(rows, ADAPTIVE_BAND, WALK_BAND);
+  if (adaptive.n === 0) return [];
+  const mine = [...scales].filter(s => s.model === ADAPTIVE_BAND).map(s => ({ horizonMin: s.horizonMin, scale: s.scale, scored: s.n }));
+  return [{ ...adaptive, scales: mine.sort((a, b) => a.horizonMin - b.horizonMin) }];
 }
 
 /** Coverage and loss of one forecaster on its own, per horizon. */

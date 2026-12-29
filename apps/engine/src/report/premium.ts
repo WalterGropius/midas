@@ -1,47 +1,20 @@
 // The forward record of the long-dated YES premium: what buying NO at the ask
 // returned, and what a bid resting there would have caught.
-import { FORWARD_KILL, heldBids, premiumForward, type ForwardCandidate, type ForwardResult, type Interval, type QuoteFacts, type QuotePolicyResult } from '@midas/core';
-import type { ShadowCandidate, ShadowQuote } from '@midas/stdb-bindings/types';
-import { PREMIUM, type PremiumFound } from '../intel/premium';
-import type { Conn } from '../stdb';
-import { safeJson } from '../util/async';
-import { msFromTs } from '../util/time';
+import { FORWARD_KILL, heldBidRows, premiumForwardRows, type Interval, type PremiumForwardRow, type QuotePolicyResult } from '@midas/core';
 import type { ExtraSection } from './extra';
-
-function toForward(c: ShadowCandidate): ForwardCandidate {
-  return {
-    conditionId: c.conditionId,
-    event: c.eventId || c.conditionId,
-    ask: c.entryPrice,
-    mid: c.midPrice,
-    fee: c.feePerShare,
-    foundMs: msFromTs(c.foundAt),
-    endMs: safeJson<Partial<PremiumFound>>(c.detail, {}).endMs ?? Infinity,
-    payout: c.payout,
-    scoredMs: c.scoredAt && msFromTs(c.scoredAt),
-  };
-}
-
-function toQuote(q: ShadowQuote): QuoteFacts {
-  return { ...q, event: q.eventId || q.conditionId, placedMs: msFromTs(q.placedAt) };
-}
-
-const candidates = (conn: Conn) => [...conn.db.shadowCandidate.iter()].filter(c => c.kind === PREMIUM);
 
 const cents = (x: number) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(2)}¢`;
 const interval = (r: Pick<Interval, 'mean' | 'low' | 'high' | 'n' | 'clusters'>) => (r.n ? `${cents(r.mean)} [${cents(r.low)}, ${cents(r.high)}] (n=${r.n}, ${r.clusters} events)` : 'none yet');
 
-export type PremiumForwardRow = ForwardResult & { group: string };
-
 export const premiumSection: ExtraSection<PremiumForwardRow> = {
   id: 'premium',
   title: 'LONG-DATED PREMIUM (SHADOW)',
-  build(conn, nowMs) {
-    const all = candidates(conn);
-    const rows = all.length ? [{ group: 'all', ...premiumForward(all.map(toForward), nowMs) }] : [];
-    for (const g of [...new Set(all.map(c => c.grp))].sort()) rows.push({ group: g, ...premiumForward(all.filter(c => c.grp === g).map(toForward), nowMs) });
-    return { kind: 'result', basis: 'NO at the ask quoted when each market was found, paid out by the venue; no order was placed', rows };
-  },
+  build: (conn, nowMs) => ({
+    // the ask and the payout are real, the purchase is not
+    kind: 'estimate',
+    basis: 'NO at the ask quoted when each market was found, paid out by the venue; no order was placed',
+    rows: premiumForwardRows(conn.db.shadowCandidate.iter(), nowMs),
+  }),
   render: s =>
     s.rows.flatMap(r => {
       const head = `  ${r.group}: ${r.n} markets, ${r.events} events, ${r.scored} resolved; NO cost a median ${cents(r.medianCost ?? 0)} over the midpoint (the backtest assumed 1¢ and the fee)`;
@@ -62,7 +35,7 @@ export const heldBidSection: ExtraSection<QuotePolicyResult> = {
   build: (conn, nowMs) => ({
     kind: 'estimate',
     basis: 'hypothetical bids filled from the real trade tape behind the real queue, beside the reward policies of the same days',
-    rows: heldBids([...conn.db.shadowQuote.iter()].map(toQuote), candidates(conn).map(toForward), nowMs),
+    rows: heldBidRows(conn.db.shadowQuote.iter(), conn.db.shadowCandidate.iter(), nowMs),
   }),
   render: s =>
     s.rows.flatMap(r => [

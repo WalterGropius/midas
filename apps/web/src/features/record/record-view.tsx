@@ -9,7 +9,8 @@ import { ExecutionCard, ExitsCard } from './execution';
 import { ForecastsTab } from './forecasts';
 import { OpportunitiesTab } from './opportunities';
 import { Connected, KindTag, OwnerOnly } from './parts';
-import { ReadinessCard } from './readiness';
+import { LiveCards } from './readiness';
+import { ShadowTab } from './shadow';
 import { BudgetCard, ReflexCard, StrategyCard } from './strategies';
 
 const TABS = [
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'execution', label: 'Execution' },
   { id: 'forecasts', label: 'Forecasts' },
   { id: 'opportunities', label: 'Opportunities' },
+  { id: 'shadow', label: 'Shadow tests' },
   { id: 'equities', label: 'Equities' },
   { id: 'evidence', label: 'Backtests & feeds' },
 ] as const;
@@ -42,7 +44,7 @@ export function RecordView({ tab }: { tab: RecordTab }) {
         <Connected>
           {tab === 'results' && (
             <OwnerOnly what="Sessions, trades and decisions">
-              <ReadinessCard />
+              <LiveCards />
               <StrategyCard />
               <ReflexCard />
               <BudgetCard />
@@ -65,6 +67,7 @@ export function RecordView({ tab }: { tab: RecordTab }) {
           )}
           {tab === 'forecasts' && <ForecastsTab />}
           {tab === 'opportunities' && <OpportunitiesTab />}
+          {tab === 'shadow' && <ShadowTab />}
           {tab === 'equities' && <EquitiesTab />}
           {tab === 'evidence' && <EvidenceTab />}
         </Connected>

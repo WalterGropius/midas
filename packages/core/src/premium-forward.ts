@@ -59,6 +59,50 @@ export interface ForwardCandidate {
   scoredMs?: number;
 }
 
+interface Stamp {
+  microsSinceUnixEpoch: bigint;
+}
+const ms = (t: Stamp) => Number(t.microsSinceUnixEpoch / 1000n);
+
+/** `shadow_candidate.kind` of this record. */
+export const PREMIUM = 'premium';
+
+/** The columns of `shadow_candidate` that are read. */
+export interface PremiumCandidateRow {
+  kind: string;
+  grp: string;
+  conditionId: string;
+  eventId: string;
+  entryPrice: number;
+  midPrice: number;
+  feePerShare: number;
+  detail: string;
+  foundAt: Stamp;
+  payout?: number;
+  scoredAt?: Stamp;
+}
+
+function endOfMarket(detail: string): number {
+  try {
+    const end = (JSON.parse(detail) as { endMs?: unknown } | null)?.endMs;
+    return typeof end === 'number' ? end : Infinity;
+  } catch {
+    return Infinity;
+  }
+}
+
+const toForward = (c: PremiumCandidateRow): ForwardCandidate => ({
+  conditionId: c.conditionId,
+  event: c.eventId || c.conditionId,
+  ask: c.entryPrice,
+  mid: c.midPrice,
+  fee: c.feePerShare,
+  foundMs: ms(c.foundAt),
+  endMs: endOfMarket(c.detail),
+  payout: c.payout,
+  scoredMs: c.scoredAt && ms(c.scoredAt),
+});
+
 export type Verdict = `collecting${string}` | `failed: ${string}` | `passed: ${string}`;
 
 /** Fixed 2026-12-29. */
@@ -121,6 +165,16 @@ export function premiumForward(rows: ForwardCandidate[], nowMs: number): Forward
     dueNet: clusterBootstrap(due.map(r => ({ cluster: r.event, value: net(r) }))),
   };
   return { ...out, verdict: forwardVerdict(out) };
+}
+
+export type PremiumForwardRow = ForwardResult & { group: string };
+
+/** Everything found, then each group on its own. Only the first row's verdict was fixed in advance. */
+export function premiumForwardRows(candidates: Iterable<PremiumCandidateRow>, nowMs: number): PremiumForwardRow[] {
+  const all = [...candidates].filter(c => c.kind === PREMIUM);
+  if (all.length === 0) return [];
+  const row = (group: string, cs: PremiumCandidateRow[]) => ({ group, ...premiumForward(cs.map(toForward), nowMs) });
+  return [row('all', all), ...[...new Set(all.map(c => c.grp))].sort().map(g => row(g, all.filter(c => c.grp === g)))];
 }
 
 function forwardVerdict(r: Omit<ForwardResult, 'verdict'>): Verdict {
@@ -227,6 +281,17 @@ export function heldBids(quotes: QuoteFacts[], takers: ForwardCandidate[], nowMs
     );
     return { ...out, verdict: heldBidVerdict(out) };
   });
+}
+
+/** The columns of `shadow_quote` that are read. */
+export interface HeldQuoteRow extends Omit<QuoteFacts, 'event' | 'placedMs'> {
+  eventId: string;
+  placedAt: Stamp;
+}
+
+export function heldBidRows(quotes: Iterable<HeldQuoteRow>, candidates: Iterable<PremiumCandidateRow>, nowMs: number): QuotePolicyResult[] {
+  const facts = [...quotes].map(q => ({ ...q, event: q.eventId || q.conditionId, placedMs: ms(q.placedAt) }));
+  return heldBids(facts, [...candidates].filter(c => c.kind === PREMIUM).map(toForward), nowMs);
 }
 
 interface RatioRow {
