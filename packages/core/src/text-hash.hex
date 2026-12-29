@@ -1,0 +1,75 @@
+0000: 00 61 73 6d                                                                            ; magic \0asm
+0004: 01 00 00 00                                                                            ; version 1
+0008: 01 16                                                                                  ; type section
+000a: 04                                                                                     ; 4 types
+000b: 60 01 7e 00                                                                            ; type 0: (h: i64) -> ()
+000f: 60 02 7e 7f 01 7e                                                                      ; type 1: (h: i64, len: i32) -> (i64)
+0015: 60 01 7f 01 7e                                                                         ; type 2: (len: i32) -> (i64)
+001a: 60 02 7e 7e 01 7f                                                                      ; type 3: (a: i64, b: i64) -> (i32)
+0020: 03 05                                                                                  ; function section
+0022: 04 00 01 02 03                                                                         ; 4 functions
+0027: 05 04                                                                                  ; memory section
+0029: 01 01 02 02                                                                            ; 1 memory, min 2, max 2 (131072 bytes)
+002d: 07 2c                                                                                  ; export section
+002f: 04 06 6d 65 6d 6f 72 79 02 00                                                          ; export "memory" -> mem 0
+0039: 07 66 6e 76 31 61 36 34 00 01                                                          ; export "fnv1a64" -> func 1
+0043: 09 73 69 6d 68 61 73 68 36 34 00 02                                                    ; export "simhash64" -> func 2
+004f: 09 68 61 6d 6d 69 6e 67 36 34 00 03                                                    ; export "hamming64" -> func 3
+005b: 0a 8b 04                                                                               ; code section
+005e: 04                                                                                     ; 4 bodies
+005f: 4d                                                                                     ; func 0, vote: add each bit of h to its 16-bit counter at 0..127
+0060: 02 01 7f 01 7b                                                                         ; locals 1 i32 (at), 2 v128 (bits)
+0065: fd 0c 01 00 02 00 04 00 08 00 10 00 20 00 40 00 80 00 21 02                            ; bits = (1, 2, 4, .. 128)
+0079: 03 40                                                                                  ; loop over 8 bytes of h
+007b: 20 01 20 01 fd 00 04 00                                                                ; at, counters[at]
+0083: 20 00 a7 fd 10 20 02 fd 4e 20 02 fd 2d                                                 ; (splat(h) & bits) == bits: -1 where the bit is set
+0090: fd 91 01 fd 0b 04 00                                                                   ; counters[at] -= mask
+0097: 20 00 42 08 88 21 00                                                                   ; h >>= 8
+009e: 20 01 41 10 6a 22 01 41 80 01 49 0d 00 0b                                              ; at += 16; br_if loop (at <u 128); end
+00ac: 0b                                                                                     ; end
+00ad: 4a                                                                                     ; func 1, fnv1a64: go on hashing len UTF-16 units at 128 from state h
+00ae: 01 02 7f                                                                               ; locals 2..3 i32 (p, i)
+00b1: 20 01 45 04 40 20 00 0f 0b                                                             ; if len == 0 return h
+00ba: 41 80 01 21 02                                                                         ; p = 128
+00bf: 03 40                                                                                  ; loop over units
+00c1: 20 02 41 fe ff 07 4b 04 40 20 00 0f 0b                                                 ; if p >u 131070 return h
+00ce: 20 00 20 02 2f 01 00 ad 85 42 b3 83 80 80 80 20 7e 21 00                               ; h = (h ^ u16(p)) * 0x100000001b3
+00e1: 20 02 41 02 6a 21 02                                                                   ; p += 2
+00e8: 20 03 41 01 6a 22 03 20 01 49 0d 00 0b                                                 ; i += 1; br_if loop (i <u len); end
+00f5: 20 00 0b                                                                               ; return h, end
+00f8: e5 02                                                                                  ; func 2, simhash64: words at 128, a 0 after each; votes of every word and word pair
+00fa: 03 05 7f 02 7e 01 7b                                                                   ; locals 1..5 i32 (p, i, c, votes, paired), 6..7 i64 (word, pair), 8 v128 (half)
+0101: 20 00 45 04 40 42 00 0f 0b                                                             ; if len == 0 return 0
+010a: 41 00 20 08 fd 0b 04 00                                                                ; counters[0..7] = 0
+0112: 41 00 20 08 fd 0b 04 10                                                                ; counters[8..15] = 0
+011a: 41 00 20 08 fd 0b 04 20                                                                ; counters[16..23] = 0
+0122: 41 00 20 08 fd 0b 04 30                                                                ; counters[24..31] = 0
+012a: 41 00 20 08 fd 0b 04 40                                                                ; counters[32..39] = 0
+0132: 41 00 20 08 fd 0b 04 50                                                                ; counters[40..47] = 0
+013a: 41 00 20 08 fd 0b 04 60                                                                ; counters[48..55] = 0
+0142: 41 00 20 08 fd 0b 04 70                                                                ; counters[56..63] = 0
+014a: 41 80 01 21 01                                                                         ; p = 128
+014f: 42 a5 c6 88 a1 c8 9c a7 f9 4b 21 06                                                    ; word = 0xcbf29ce484222325
+015b: 03 40                                                                                  ; loop over units
+015d: 20 01 41 fe ff 07 4b 04 40 42 00 0f 0b                                                 ; if p >u 131070 return 0
+016a: 20 01 2f 01 00 22 03 45 04 40                                                          ; c = u16(p); if c == 0, the word is over
+0174: 20 06 10 00 20 04 41 01 6a 21 04                                                       ; vote(word); votes += 1
+017f: 20 05 04 40 20 07 10 00 20 04 41 01 6a 21 04 0b                                        ; if paired: vote(pair); votes += 1
+018f: 20 06 42 df 00 85 42 b3 83 80 80 80 20 7e 21 07                                        ; pair = (word ^ '_') * prime: the next pair starts with this word
+019f: 41 01 21 05                                                                            ; paired = 1
+01a3: 42 a5 c6 88 a1 c8 9c a7 f9 4b 21 06                                                    ; word = 0xcbf29ce484222325
+01af: 05                                                                                     ; else
+01b0: 20 06 20 03 ad 85 42 b3 83 80 80 80 20 7e 21 06                                        ; word = (word ^ c) * prime
+01c0: 20 07 20 03 ad 85 42 b3 83 80 80 80 20 7e 21 07                                        ; pair = (pair ^ c) * prime
+01d0: 0b                                                                                     ; end if
+01d1: 20 01 41 02 6a 21 01                                                                   ; p += 2
+01d8: 20 02 41 01 6a 22 02 20 00 49 0d 00 0b                                                 ; i += 1; br_if loop (i <u len); end
+01e5: 20 04 41 01 76 fd 10 21 08                                                             ; half = splat(votes >> 1)
+01ee: 41 00 fd 00 04 00 20 08 fd 31 41 00 fd 00 04 10 20 08 fd 31 fd 65 fd 64 ad             ; bits 0..15: counter > half
+0207: 41 00 fd 00 04 20 20 08 fd 31 41 00 fd 00 04 30 20 08 fd 31 fd 65 fd 64 ad 42 10 86 84 ; bits 16..31
+0224: 41 00 fd 00 04 40 20 08 fd 31 41 00 fd 00 04 50 20 08 fd 31 fd 65 fd 64 ad 42 20 86 84 ; bits 32..47
+0241: 41 00 fd 00 04 60 20 08 fd 31 41 00 fd 00 04 70 20 08 fd 31 fd 65 fd 64 ad 42 30 86 84 ; bits 48..63
+025e: 0b                                                                                     ; end
+025f: 09                                                                                     ; func 3, hamming64
+0260: 00                                                                                     ; no locals
+0261: 20 00 20 01 85 7b a7 0b                                                                ; return popcnt(a ^ b), end
