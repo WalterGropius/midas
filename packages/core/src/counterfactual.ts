@@ -90,7 +90,7 @@ export interface GateScore {
 const chainOf = (ref: string) => ref.replace(/:w\d+$/, '');
 
 /** Decisions grouped so that a verdict that was looked at again stays one case, attempts in order. */
-function chains<D extends GateDecision>(decisions: Iterable<D>): D[][] {
+export function decisionCases<D extends GateDecision>(decisions: Iterable<D>): D[][] {
   const out = new Map<string, D[]>();
   for (const d of decisions) {
     const k = chainOf(d.ref);
@@ -113,7 +113,7 @@ export interface FunnelRow {
 /** Where decisions end up, per strategy: each case counts once, under its last verdict. */
 export function decisionFunnel(decisions: Iterable<GateDecision>): FunnelRow[] {
   const out = new Map<string, FunnelRow>();
-  for (const c of chains(decisions)) {
+  for (const c of decisionCases(decisions)) {
     const d = c[c.length - 1];
     const row = out.get(d.strategy) ?? { strategy: d.strategy, approved: 0, skip: 0, wait: 0, blocked: 0, uncoded: 0 };
     if (d.verdict === 'approved') row.approved++;
@@ -175,7 +175,7 @@ const NOT_GATES = new Set(['halt', 'session_not_running']);
 export function gateAttribution(decisions: Iterable<GateDecision>, scores: Iterable<GateScore>, eventOf: (conditionId: string) => string | undefined, changedMs: Partial<Record<string, number>> = GATE_CHANGED_MS): GateRow[] {
   const scored = new Map([...scores].map(s => [s.decisionRef, s.returnPerUsd]));
   const byCode = new Map<string, Map<string, number[]>>();
-  for (const c of chains(decisions)) {
+  for (const c of decisionCases(decisions)) {
     // the first attempt is when the trade would have been made
     const d = c.find(x => x.verdict === 'approved') ?? c.find(x => scored.has(x.ref));
     const value = d && scored.get(d.ref);

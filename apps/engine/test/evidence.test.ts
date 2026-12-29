@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assignSource } from '@midas/core';
+import { assignSource, parseExperiment, type EvidenceRow } from '@midas/core';
 import { config } from '../src/config';
-import { parseExperiment, searchVia } from '../src/intel/evidence';
+import { searchVia } from '../src/intel/evidence';
 import { evidenceTrial, trialCases } from '../src/learn/evidence-trial';
 import { replayPrefix } from '../src/learn/evolve';
 import type { JsonCall } from '../src/llm/gemini';
 import { GraphMemory } from '../src/memory/graph';
-import { evidenceSection, type EvidenceRow } from '../src/report/evidence';
+import { evidenceSection } from '../src/report/evidence';
 import type { Conn } from '../src/stdb';
 import { READINESS_MARKET } from '../src/trade/readiness';
 import { tsFromMs } from '../src/util/time';

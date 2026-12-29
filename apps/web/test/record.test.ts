@@ -2,14 +2,13 @@
 // import the engine. These tests can: they run both on the same rows, so a
 // change to one side alone fails here.
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READINESS_RULES, evaluateReadiness, mulberry32, type ForecastObs, type TradeObs } from '@midas/core';
+import { decisionFunnel, DEFAULT_READINESS_RULES, evaluateReadiness, exitRows, mulberry32, nextCatalystMs, reflexRecord, swarmCost, type ForecastObs, type TradeObs } from '@midas/core';
 import { DEFAULT_FEED_IDS as ENGINE_DEFAULT_FEEDS, FEED_REGISTRY } from '../../engine/src/feeds/rss';
 import { buildReportData } from '../../engine/src/report';
 import { openByStrategy } from '../../engine/src/trade/decide';
 import {
   bandRows,
   budgetRows,
-  decisionSummary,
   equityRows,
   equitySignalLists,
   equityTripRows,
@@ -21,6 +20,9 @@ import {
   shadowRows,
   strategyRows,
 } from '../src/features/record/data';
+import { barWindows, confirmRows, executionTable, gateRows, poolingRows, refusalReasons, searchSourceRows, SECTION_KIND } from '../src/features/record/sections';
+import { upcomingCatalysts } from '../src/lib/catalysts';
+import { decisionList, reasonLines } from '../src/lib/decisions';
 import { DEFAULT_FEED_IDS, FEED_GROUPS } from '../src/lib/feeds';
 
 type Any = any;
@@ -34,6 +36,7 @@ function fakeConn(tables: Record<string, Any[]>): Any {
     get: (_t, name: string) => ({
       iter: () => rows(name).values(),
       key: { find: (k: string) => rows(name).find(r => r.key === k) },
+      conditionId: { find: (k: string) => rows(name).find(r => r.conditionId === k) },
       sessionId: { filter: (id: bigint) => rows(name).filter(r => r.sessionId === id) },
     }),
   });
@@ -230,15 +233,136 @@ describe('capital budgets', () => {
 describe('decisions', () => {
   it('counts one gate as one reason whatever its numbers', () => {
     expect(reasonKey('gap 1.2 < hurdle 3.4 pts')).toBe(reasonKey('gap -0.8 < hurdle 12.0 pts'));
-    const d = decisionSummary([
-      { strategy: 'value', verdict: 'rejected', reasons: ['gap 1.2 < hurdle 3.4 pts', 'gap 1.3 < hurdle 3.4 pts', 'other'] },
-      { strategy: 'value', verdict: 'rejected', reasons: ['gap 2.2 < hurdle 9.4 pts'] },
-      { strategy: 'reaction', verdict: 'approved', reasons: ['note'] },
+    const old = { status: '', codes: [], attempt: 0, verdict: 'rejected' };
+    const d = refusalReasons([
+      { ref: 'a', ...old, reasons: ['gap 1.2 < hurdle 3.4 pts', 'gap 1.3 < hurdle 3.4 pts', 'other'] },
+      { ref: 'b', ...old, reasons: ['gap 2.2 < hurdle 9.4 pts'] },
+      { ref: 'c', ...old, verdict: 'approved', reasons: ['note'] },
+      { ref: 'd', ...old, status: 'wait', codes: ['spread_wide', 'below_hurdle'], reasons: ['spread 5 pts', 'edge 1 pt', 'a note'] },
+      { ref: 'd:w1', ...old, attempt: 1, status: 'skip', codes: ['below_hurdle'], reasons: ['edge 1 pt'] },
     ] as Any[]);
-    expect(d.byStrategy).toEqual([{ strategy: 'reaction', approved: 1, rejected: 0 }, { strategy: 'value', approved: 0, rejected: 2 }]);
-    expect(d.reasons).toEqual([{ reason: 'gap # < hurdle # pts', decisions: 2 }, { reason: 'other', decisions: 1 }]);
-    expect(d.rejected).toBe(2);
+    expect(d.rows).toEqual([
+      { reason: 'gap # < hurdle # pts', coded: false, cases: 2 },
+      { reason: 'below_hurdle', coded: true, cases: 1 },
+      { reason: 'other', coded: false, cases: 1 },
+    ]);
+    expect(d.refused).toBe(3);
   });
+
+  it('lists a chain of looks once, under what came of it', () => {
+    const row = (ref: string, attempt: number, status: string, minAgo: number, verdict = 'rejected') => ({ ref, attempt, status, verdict, createdAt: at(minAgo) });
+    const list = decisionList([
+      row('dec:s1:1:w2', 2, 'approved', 5, 'approved'),
+      row('dec:s1:1', 0, 'wait', 30),
+      row('dec:s2:1', 0, 'skip', 10),
+      row('dec:s1:1:w1', 1, 'blocked', 20),
+      row('dec:old:1', 0, '', 900),
+      row('dec:older:1', 0, '', 901, 'approved'),
+    ] as Any[]);
+    expect(list.map(c => [c.attempts[0].ref, c.state, c.attempts.map(a => a.status)])).toEqual([
+      ['dec:s1:1', 'approved', ['wait', 'blocked', 'approved']],
+      ['dec:s2:1', 'skip', ['skip']],
+      ['dec:old:1', 'rejected', ['']],
+      ['dec:older:1', 'approved', ['']],
+    ]);
+  });
+
+  it('gives a note no code', () => {
+    expect(reasonLines({ codes: ['spread_wide'], reasons: ['spread 5 pts', 'stake cut'] })).toEqual([{ code: 'spread_wide', text: 'spread 5 pts' }, { code: undefined, text: 'stake cut' }]);
+  });
+});
+
+/** Rows for every section whose definition the page shares with the report. */
+function sharedRecord() {
+  const rng = mulberry32(5);
+  const t: Record<string, Any[]> = { decision: [], decisionScore: [], market: [], tradeOrder: [], position: [], venueFill: [], priceBar: [], calibrationSample: [], signal: [], agentForecast: [], llmUsage: [], confirmWeight: [], fittedParam: [] };
+  for (let i = 0; i < 160; i++) {
+    const conditionId = `0x${i}`;
+    const eventId = `e${Math.floor(i / 2)}`;
+    t.market.push({ conditionId, eventId });
+    const code = ['below_hurdle', 'spread_wide', 'halt'][i % 3];
+    t.decision.push({ ref: `dec:${i}:1`, conditionId, strategy: i % 2 ? 'value' : 'reaction', verdict: 'rejected', status: i % 9 ? 'wait' : '', codes: i % 9 ? [code] : [], reasons: [], attempt: 0, createdAt: at(5000 - i) });
+    if (i % 5 === 0) t.decision.push({ ...t.decision.at(-1), ref: `dec:${i}:1:w1`, attempt: 1, verdict: 'approved', status: 'approved', codes: [] });
+    t.decisionScore.push({ decisionRef: t.decision.at(-1).ref, returnPerUsd: rng() - 0.4 });
+
+    const price = 0.3 + 0.4 * rng();
+    const order = { sessionId: 1n, conditionId, outcome: i % 4 ? 'YES' : 'NO', mode: i % 7 ? 'paper' : 'live', status: 'filled', strategy: 'value', stopPrice: price - 0.05, exitReason: '', feeUsd: 0.1, filledSize: 10 };
+    // every third entry rested a cent under the offer
+    const opened = 3000 - i;
+    t.tradeOrder.push({ ...order, ref: `b${i}`, side: 'BUY', price, avgFillPrice: price, refPrice: i % 3 ? price - 0.01 : price + 0.01, createdAt: at(opened + 9), updatedAt: at(opened) });
+    if (i % 2) t.tradeOrder.push({ ...order, ref: `s${i}`, side: 'SELL', price, avgFillPrice: price - 0.06, refPrice: price, exitReason: 'stop', createdAt: at(opened - 200), updatedAt: at(opened - 200) });
+    t.position.push(position({ conditionId, eventId, outcome: order.outcome, mode: order.mode, strategy: i % 4 ? 'value' : 'reaction', origin: i % 4 ? 'signal' : 'reflex', closed: i % 2 === 1, shares: i % 2 ? 0 : 10, costUsd: i % 2 ? 0 : 5, realizedPnlUsd: i % 2 ? rng() - 0.5 : 0, openedAt: at(opened), updatedAt: at(opened - 200) }));
+    for (const m of [-300, 0, 1, 2, 3, 4, 30, 55, 57, 59, 90]) t.priceBar.push({ conditionId, ts: at(opened - m), close: price + 0.05 * (rng() - 0.5) });
+    if (i % 7 === 0) t.venueFill.push({ orderRef: `b${i}`, shares: 10, price, bookedAt: at(opened + 4) });
+
+    const y = rng() < 0.5 ? 1 : 0;
+    const sample = (component: string, ref: string, prob: number) => t.calibrationSample.push({ component, refId: `${ref}|${conditionId}`, prob, outcome: y, eventId, createdAt: at(9000 - i), resolvedAt: at(1000), state: '{"liquidityUsd":50000,"hoursLeft":200,"weights":{}}' });
+    const signal = { newsId: 0n, conditionId, createdAt: at(9000 - i), probMarket: 0.5, costUsd: 0.01, evidenceSource: '' };
+    t.signal.push({ ...signal, id: BigInt(i + 1), ref: `w${i}`, layer: 'swarm' });
+    t.signal.push({ ...signal, id: BigInt(1000 + i), ref: `p${i}`, layer: 'pro', evidenceSource: i % 2 ? 'perplexity' : 'gemini-grounding' });
+    for (const c of ['consensus:resolution', 'fair:resolution', 'market:resolution']) sample(c, `w${i}`, 0.2 + 0.6 * rng());
+    sample('pro:resolution', `p${i}`, 0.2 + 0.6 * rng());
+    for (const model of ['gemini-3.8-flash', 'gemini-3.8-flash', 'openai/gpt-6.1-terra']) t.agentForecast.push({ signalId: BigInt(i + 1), agentId: 1n, model, probYes: 0.1 + 0.8 * rng() });
+  }
+  t.llmUsage.push({ key: 'u', route: 'swarm', model: 'gemini-3.8-flash', hour: at(20_000), costUsd: 3 });
+  t.confirmWeight.push(
+    { name: 'pro supervisor', observations: 90, markets: 80, hitRate: 0.7, low: 0.59, high: 0.79, inUse: true, pairs: '{"swarm agreement":0.8}' },
+    { name: 'swarm agreement', observations: 9, markets: 8, hitRate: 0.6, low: 0.3, high: 0.8, inUse: false, pairs: 'broken' },
+    { name: 'price momentum', observations: 0, markets: 0, hitRate: 0, low: 0, high: 0, inUse: false, pairs: '{}' }
+  );
+  t.fittedParam.push({ key: 'pool:x', value: '{}' }, { key: 'evidence:source:one', value: JSON.stringify({ sources: ['gemini-grounding', 'perplexity'], fromMs: 0, toMs: NOW }) });
+  return t;
+}
+
+describe('sections shared with the report', () => {
+  const t = sharedRecord() as Record<string, Any[]>;
+  const extra = buildReportData(fakeConn(t), NOW).extra;
+  // the page asks for these minute prices and no others
+  const windows = barWindows(t.tradeOrder);
+  const ms = (x: Any) => Number(x.microsSinceUnixEpoch / 1000n);
+  const bars = t.priceBar.filter(b => windows.some(w => w.conditionId === b.conditionId && ms(b.ts) >= w.fromMs && ms(b.ts) <= w.toMs));
+  const page: Record<keyof typeof SECTION_KIND, unknown[]> = {
+    funnel: decisionFunnel(t.decision),
+    gates: gateRows(t.decision, t.decisionScore, t.market),
+    confirmations: confirmRows(t.confirmWeight),
+    reflexTrades: [reflexRecord(t.position)],
+    execution: executionTable({ orders: t.tradeOrder, positions: t.position, venueFills: t.venueFill, bars, nowMs: NOW }),
+    exits: exitRows(t.tradeOrder, t.position),
+    pooling: poolingRows(t.calibrationSample, t.signal, t.agentForecast),
+    swarmCost: swarmCost({ usage: t.llmUsage, signals: t.signal, forecasts: t.agentForecast }),
+    evidence: searchSourceRows(t.signal, t.calibrationSample, t.fittedParam, NOW).rows,
+  };
+
+  it.each(Object.keys(page) as (keyof typeof page)[])('%s: the same rows under the same label', id => {
+    expect(page[id].length).toBeGreaterThan(0);
+    expect(page[id]).toEqual(extra[id].rows);
+    expect(SECTION_KIND[id]).toBe(extra[id].kind);
+  });
+
+  it('judges resting fills on a fraction of the minute prices', () => {
+    expect(bars.length).toBeLessThan(t.priceBar.length / 2);
+    const rows = page.execution as Any[];
+    expect(rows.every(r => r.makerFills > 0 && r.markoutShort.n === r.makerFills && r.markoutLong.n === r.makerFills)).toBe(true);
+  });
+});
+
+describe('scheduled events', () => {
+  it('lists what is ahead for these markets, by the rule the gate uses', () => {
+    const markets = [{ conditionId: '0xfed', eventId: 'a', question: 'Will the Fed cut rates in January?' }, { conditionId: '0xcup', eventId: 'b', question: 'Will the home team win?' }] as Any[];
+    const event = (key: string, minAhead: number, o: Any) => ({ key, title: '', kind: 'sports', eventId: '', conditionIds: [], startsAt: at(-minAhead), ...o });
+    const events = [
+      event('fomc', 900, { kind: 'macro', title: 'FOMC rate decision' }),
+      event('cup', 60, { conditionIds: ['0xcup'] }),
+      event('over', -5, { conditionIds: ['0xcup'] }),
+      event('elsewhere', 30, { conditionIds: ['0xother'] }),
+    ] as Any[];
+    const list = upcomingCatalysts(events, markets, NOW);
+    expect(list.map(u => [u.catalyst.key, u.conditionIds])).toEqual([['cup', ['0xcup']], ['fomc', ['0xfed']]]);
+    for (const m of markets) {
+      expect(list.find(u => u.conditionIds.includes(m.conditionId))!.startMs).toBe(nextCatalystMs(events.map(e => ({ ...e, startMs: ms(e.startsAt) })), m, NOW));
+    }
+  });
+  const ms = (x: Any) => Number(x.microsSinceUnixEpoch / 1000n);
 });
 
 it('survives a broken detail column', () => {

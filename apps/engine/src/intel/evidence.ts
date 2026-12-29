@@ -4,16 +4,12 @@
 // that later the two can be compared on questions neither of them picked. The
 // experiment's dates live in `fitted_param`: any engine, and the report, can
 // tell which forecasts belong to it.
-import { assignSource, type SourceExperiment } from '@midas/core';
-import type { FittedParam } from '@midas/stdb-bindings/types';
+import { assignSource, EXPERIMENT_PREFIX, parseExperiment, type SourceExperiment } from '@midas/core';
 import { config } from '../config';
 import { logger } from '../log';
 import type { Conn } from '../stdb';
-import { safeJson } from '../util/async';
 
 const log = logger('evidence');
-
-const PREFIX = 'evidence:source:';
 
 /** The two tools, when each could serve any call; undefined when there is no choice to randomize. */
 export function searchSources(): string[] | undefined {
@@ -22,18 +18,11 @@ export function searchSources(): string[] | undefined {
   return both ? ['gemini-grounding', gateway.search] : undefined;
 }
 
-export function parseExperiment(row: Pick<FittedParam, 'key' | 'value'>): SourceExperiment | undefined {
-  if (!row.key.startsWith(PREFIX)) return undefined;
-  const v = safeJson<Partial<SourceExperiment>>(row.value, {});
-  if (!Array.isArray(v.sources) || v.sources.length !== 2 || !Number.isFinite(v.fromMs) || !Number.isFinite(v.toMs)) return undefined;
-  return { id: row.key.slice(PREFIX.length), sources: v.sources, fromMs: v.fromMs!, toMs: v.toMs! };
-}
-
 const save = (conn: Conn, x: SourceExperiment) =>
   conn.reducers.upsertFittedParams({
     rows: [
       {
-        key: PREFIX + x.id,
+        key: EXPERIMENT_PREFIX + x.id,
         kind: 'evidence',
         value: JSON.stringify({ sources: x.sources, fromMs: x.fromMs, toMs: x.toMs }),
         n: 0,

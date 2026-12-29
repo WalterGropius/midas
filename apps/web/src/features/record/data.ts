@@ -16,7 +16,6 @@ import {
 import type {
   BacktestRun,
   CalibrationSample,
-  Decision,
   EquityLink,
   EquityOrder,
   EquitySignal,
@@ -298,36 +297,9 @@ export function budgetRows(sessions: Rows<Session>, positions: Rows<Position>, o
   return out;
 }
 
-export interface VerdictRow {
-  strategy: string;
-  approved: number;
-  rejected: number;
-}
-
-export interface DecisionSummary {
-  byStrategy: VerdictRow[];
-  /** why decisions were rejected, most frequent first; one decision may list several */
-  reasons: { reason: string; decisions: number }[];
-  rejected: number;
-}
-
 /** Reasons are sentences with numbers in them; the same gate must count as one. */
 export function reasonKey(reason: string): string {
   return reason.replace(/[-−+±]?\$?\d+(?:[.,]\d+)*/g, '#').trim();
-}
-
-export function decisionSummary(decisions: Rows<Decision>): DecisionSummary {
-  const counts = new Map<string, number>();
-  const rejected = decisions.filter(d => d.verdict !== 'approved');
-  for (const d of rejected) for (const k of new Set(d.reasons.map(reasonKey))) counts.set(k, (counts.get(k) ?? 0) + 1);
-  return {
-    byStrategy: groupBy(decisions, d => d.strategy).map(([strategy, ds]) => {
-      const approved = ds.filter(d => d.verdict === 'approved').length;
-      return { strategy, approved, rejected: ds.length - approved };
-    }),
-    reasons: [...counts].map(([reason, n]) => ({ reason, decisions: n })).sort((a, b) => b.decisions - a.decisions || (a.reason < b.reason ? -1 : 1)),
-    rejected: rejected.length,
-  };
 }
 
 // ──────────────────────── opportunities: estimates ────────────────────────

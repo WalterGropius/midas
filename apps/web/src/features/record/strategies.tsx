@@ -4,13 +4,13 @@ import Link from 'next/link';
 import { useDeferredValue, useMemo } from 'react';
 import { useTable } from 'spacetimedb/react';
 import { tables } from '@midas/stdb-bindings';
-import { DEFAULT_READINESS_RULES } from '@midas/core';
+import { DEFAULT_READINESS_RULES, reflexRecord } from '@midas/core';
 import { ModeBadge } from '@/components/status';
-import { Empty, cx } from '@/components/ui';
+import { Empty, Stat, cx } from '@/components/ui';
 import { int, pct, pnlClass, signedUsd, usd } from '@/lib/format';
-import { useCutoff } from '@/lib/stdb';
-import { budgetRows, decisionSummary, strategyRows, type BudgetRow } from './data';
-import { DataTable, MemberNote, RecordCard, Subscribing, Truncated } from './parts';
+import { budgetRows, strategyRows, type BudgetRow } from './data';
+import { DataTable, MemberNote, RecordCard, Subscribing } from './parts';
+import { SECTION_KIND } from './sections';
 
 const MIN_MARKETS = DEFAULT_READINESS_RULES.minTradedMarkets;
 const pnl = (x: number) => <span className={pnlClass(x)}>{signedUsd(x)}</span>;
@@ -62,6 +62,54 @@ function StrategyTable() {
         />
         <p className="mt-2 text-xs text-muted">A strategy has shown an edge only when its lower bound is above zero.</p>
     </>
+  );
+}
+
+export function ReflexCard() {
+  return (
+    <RecordCard
+      title="Reflex trades on paper"
+      kind={SECTION_KIND.reflexTrades}
+      basis="Trades opened on one headline, with no second confirmation. Real money stays off this path until its own paper record is positive. Net of fees, open positions at their mark, one observation per event."
+    >
+      <ReflexView />
+    </RecordCard>
+  );
+}
+
+function ReflexView() {
+  const [positions, ready] = useTable(tables.position);
+  const deferred = useDeferredValue(positions);
+  const r = useMemo(() => reflexRecord(deferred), [deferred]);
+  if (!ready) return <Subscribing />;
+  return (
+    <div className="space-y-3">
+      <MemberNote>Your own sessions only. The engine judges the paper trades of every session.</MemberNote>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Stat
+          label="Live reflex buys"
+          value={
+            <span className={r.proven ? 'text-good' : 'text-warn'}>
+              <span aria-hidden>{r.proven ? '●' : '▲'}</span> {r.proven ? 'Allowed' : 'Refused'}
+            </span>
+          }
+          sub={r.proven ? 'the other live locks still apply' : 'paper only'}
+        />
+        <Stat label="Closed" value={int(r.closed)} sub={`on ${int(r.closedEvents)} events, ${int(r.open)} open`} />
+        <Stat label="PnL, open at mark" value={pnl(r.pnlUsd)} />
+        <Stat label="Mean per event" value={r.events > 0 ? pnl(r.meanUsd) : '—'} sub={r.events > 1 ? `95% interval ${signedUsd(r.lowUsd)} to ${signedUsd(r.highUsd)}` : 'no interval yet'} />
+      </div>
+      {r.reasons.length > 0 && (
+        <div className="text-xs text-ink-2">
+          <p className="text-muted">Still missing:</p>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {r.reasons.map(why => (
+              <li key={why}>{why}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -134,64 +182,6 @@ function Used({ row: r }: { row: BudgetRow }) {
         {pct(share, 0)}
         {full && ' full'}
       </span>
-    </div>
-  );
-}
-
-export function DecisionsCard() {
-  return (
-    <RecordCard
-      title="Decisions, last 7 days"
-      kind="result"
-      basis="What the gates decided about each signal. Reasons are grouped by wording, with # for the numbers; one decision can list several."
-    >
-      <DecisionTables />
-    </RecordCard>
-  );
-}
-
-const TOP_REASONS = 10;
-
-function DecisionTables() {
-  const since = useCutoff(7 * 86_400_000, 3_600_000);
-  const query = useMemo(() => tables.decision.where(r => r.createdAt.gte(since)), [since]);
-  const [rows, ready] = useTable(query);
-  const d = useMemo(() => decisionSummary(rows), [rows]);
-  if (!ready) return <Subscribing />;
-  if (rows.length === 0) return <Empty title="No decisions in the last 7 days">Each signal gets one decision per session, approved or rejected.</Empty>;
-  return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <div className="min-w-0">
-        <DataTable
-          caption="Decisions by strategy"
-          rows={d.byStrategy}
-          rowKey={r => r.strategy}
-          minWidth={280}
-          cols={[
-            { head: 'Strategy', cell: r => (r.strategy === 'n/a' ? 'none applied' : r.strategy) },
-            { head: 'Approved', num: true, cell: r => int(r.approved) },
-            { head: 'Rejected', num: true, cell: r => int(r.rejected) },
-          ]}
-        />
-      </div>
-      <div className="min-w-0">
-        {d.reasons.length === 0 ? (
-          <p className="text-xs text-muted">Nothing was rejected.</p>
-        ) : (
-          <DataTable
-            caption="Most frequent reasons for a rejection"
-            rows={d.reasons.slice(0, TOP_REASONS)}
-            rowKey={r => r.reason}
-            minWidth={360}
-            cols={[
-              { head: 'Why rejected', cell: r => <span className="font-normal text-ink-2">{r.reason}</span> },
-              { head: 'Decisions', num: true, cell: r => int(r.decisions) },
-              { head: 'Of rejected', num: true, cell: r => pct(r.decisions / d.rejected, 0) },
-            ]}
-          />
-        )}
-        <Truncated shown={TOP_REASONS} total={d.reasons.length} what="reasons" />
-      </div>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import type { DecisionState } from '@/lib/decisions';
 import { cx } from './ui';
 
 // Status colors are reserved for state and always ship with an icon + label.
@@ -37,6 +38,27 @@ export function ModeBadge({ mode }: { mode: string }) {
     >
       <span aria-hidden>{live ? '$' : '◌'}</span>
       {live ? 'live' : 'paper'}
+    </span>
+  );
+}
+
+// The label stays in the text colour: at this size a status colour alone is hard to read.
+const DECISION: Record<DecisionState, { icon: string; color: string; border: string; label: string; title: string }> = {
+  approved: { icon: '✓', color: 'text-good', border: 'border-good/50', label: 'approved', title: 'Passed every gate' },
+  skip: { icon: '✕', color: 'text-muted', border: 'border-line-strong', label: 'skip', title: 'A rule said no. Final.' },
+  wait: { icon: '◷', color: 'text-warn', border: 'border-warn/50', label: 'wait', title: 'A condition that may pass, such as a wide spread' },
+  blocked: { icon: '▲', color: 'text-serious', border: 'border-serious/50', label: 'blocked', title: 'Data was missing or too old to decide on' },
+  rejected: { icon: '✕', color: 'text-muted', border: 'border-dashed border-line-strong', label: 'rejected', title: 'Refused before statuses were recorded' },
+};
+
+export function DecisionBadge({ state }: { state: DecisionState }) {
+  const s = DECISION[state];
+  return (
+    <span title={s.title} className={cx('inline-flex items-center gap-1 rounded border px-1.5 py-px font-mono text-[10.5px] uppercase tracking-wide text-ink', s.border)}>
+      <span aria-hidden className={cx('text-[9px]', s.color)}>
+        {s.icon}
+      </span>
+      {s.label}
     </span>
   );
 }

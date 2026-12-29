@@ -14,8 +14,8 @@ export function KindTag({ kind }: { kind: NumberKind }) {
       <span aria-hidden>■</span> result
     </Pill>
   ) : (
-    <Pill className="border-dashed border-warn/70 text-warn" title="A model, simulation or hypothetical fill. Nobody earned it.">
-      <span aria-hidden>◇</span> estimate
+    <Pill className="border-dashed border-warn text-ink" title="A model, simulation or hypothetical fill. Nobody earned it.">
+      <span aria-hidden className="text-warn">◇</span> estimate
     </Pill>
   );
 }
@@ -82,6 +82,15 @@ export function DataTable<T>({ caption, cols, rows, rowKey, minWidth = 640 }: { 
       </table>
     </TableWrap>
   );
+}
+
+/** A code from the ledger, spelled as the engine writes it. */
+export function Code({ children }: { children: string }) {
+  return <code className="whitespace-nowrap font-mono text-[12px] text-ink">{children}</code>;
+}
+
+export function Heading({ children }: { children: ReactNode }) {
+  return <h3 className="mb-1 text-[13px] font-medium text-ink">{children}</h3>;
 }
 
 export function Subscribing() {

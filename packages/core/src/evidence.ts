@@ -98,6 +98,77 @@ export interface EvidenceComparison {
   events: [number, number];
 }
 
+interface Stamp {
+  microsSinceUnixEpoch: bigint;
+}
+const ms = (t: Stamp) => Number(t.microsSinceUnixEpoch / 1000n);
+
+/** The columns read, so the engine's cache and the browser's rows both fit. */
+export interface EvidenceSignalRow {
+  ref: string;
+  layer: string;
+  conditionId: string;
+  evidenceSource: string;
+  probMarket: number;
+  costUsd: number;
+  createdAt: Stamp;
+}
+
+export interface EvidenceSampleRow {
+  component: string;
+  refId: string;
+  prob: number;
+  outcome?: number;
+  eventId: string;
+  resolvedAt?: Stamp;
+}
+
+/** Only the supervisor searches, so only its own probability is scored, against resolutions. */
+export function evidenceObs(signals: Iterable<EvidenceSignalRow>, samples: Iterable<EvidenceSampleRow>): EvidenceObs[] {
+  const byRef = new Map([...samples].filter(s => s.component === 'pro:resolution').map(s => [s.refId.split('|')[0], s]));
+  const out: EvidenceObs[] = [];
+  for (const s of signals) {
+    // '' = made before the source was recorded; 'none' = nothing was searched
+    if (s.layer !== 'pro' || !s.evidenceSource || s.evidenceSource === 'none') continue;
+    const x = byRef.get(s.ref);
+    if (!x) continue;
+    out.push({
+      source: s.evidenceSource,
+      market: s.conditionId,
+      event: x.eventId,
+      atMs: ms(s.createdAt),
+      prob: x.prob,
+      priceBefore: s.probMarket,
+      costUsd: s.costUsd,
+      y: x.outcome,
+      resolvedMs: x.resolvedAt && ms(x.resolvedAt),
+    });
+  }
+  return out;
+}
+
+export const EXPERIMENT_PREFIX = 'evidence:source:';
+
+/** The experiment a `fitted_param` row describes, or undefined when it holds something else. */
+export function parseExperiment(row: { key: string; value: string }): SourceExperiment | undefined {
+  if (!row.key.startsWith(EXPERIMENT_PREFIX)) return undefined;
+  let v: Partial<SourceExperiment> | null;
+  try {
+    v = JSON.parse(row.value) as Partial<SourceExperiment> | null;
+  } catch {
+    return undefined;
+  }
+  if (!v || !Array.isArray(v.sources) || v.sources.length !== 2 || !Number.isFinite(v.fromMs) || !Number.isFinite(v.toMs)) return undefined;
+  return { id: row.key.slice(EXPERIMENT_PREFIX.length), sources: v.sources, fromMs: v.fromMs!, toMs: v.toMs! };
+}
+
+export function latestExperiment(rows: Iterable<{ key: string; value: string }>): SourceExperiment | undefined {
+  return [...rows]
+    .map(parseExperiment)
+    .filter((x): x is SourceExperiment => x !== undefined)
+    .sort((a, b) => b.fromMs - a.fromMs)[0];
+}
+
 /** One value per event and source: forecasts on a market are averaged, then its event's markets. */
 function perEvent(rows: readonly EvidenceObs[], value: (r: EvidenceObs & { y: number }) => number): Map<string, number> {
   const markets = new Map<string, { event: string; sum: number; n: number }>();
@@ -194,6 +265,15 @@ export function evidenceVerdict(all: readonly EvidenceObs[], x: SourceExperiment
   const numbers = `${a} minus ${b}: ${c.diff.toFixed(4)} Brier [${c.low.toFixed(4)}, ${c.high.toFixed(4)}] on ${c.events[0]} and ${c.events[1]} events`;
   if (c.low <= 0 && c.high >= 0) return `failed: no significant difference (${numbers}). Keep the default`;
   return `passed: use ${c.high < 0 ? a : b} (${numbers})`;
+}
+
+export type EvidenceRow = { kind: 'source'; row: EvidenceSourceRow } | { kind: 'verdict'; experiment: string; text: string };
+
+/** What the report shows: each source's record and, for an experiment, where it stands. */
+export function evidenceRows(obs: EvidenceObs[], experiment: SourceExperiment | undefined, nowMs: number): EvidenceRow[] {
+  const rows: EvidenceRow[] = evidenceTable(experiment ? experimentRows(obs, experiment) : obs).map(row => ({ kind: 'source', row }));
+  if (experiment) rows.push({ kind: 'verdict', experiment: experiment.id, text: evidenceVerdict(obs, experiment, nowMs) });
+  return rows;
 }
 
 // ─────────────────────────── rules kept by the ratchet ───────────────────────────
