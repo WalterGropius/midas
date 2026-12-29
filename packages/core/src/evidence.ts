@@ -20,12 +20,13 @@ const FACTUAL =
 const PROSPECT = /\b(may|might|could|would|can|will|should|to)\s+(not\s+|soon\s+|\w+ly\s+)?(be\s+|have\s+)?\w+/gi;
 
 /**
- * Text that only says what might happen: a speculative turn of phrase and no
- * completed act. A report that does both ("signed the bill, which may face a
- * challenge") carries a fact and is kept, and so is anything plainly worded.
+ * An item that only says what might happen: a speculative turn of phrase in
+ * the headline, and no completed act there or in the summary. A plainly worded
+ * headline is kept whatever its summary wonders about, because on real feeds
+ * most summaries of real events do (checked by eye on 176 items, 2026-12-29).
  */
-export function isSpeculation(text: string): boolean {
-  return SPECULATIVE.test(text) && !FACTUAL.test(text.replace(PROSPECT, ' '));
+export function isSpeculation(headline: string, summary = ''): boolean {
+  return SPECULATIVE.test(headline) && !FACTUAL.test(`${headline}. ${summary}`.replace(PROSPECT, ' '));
 }
 
 // ─────────────────────────── source experiment ───────────────────────────

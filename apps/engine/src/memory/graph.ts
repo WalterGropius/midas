@@ -155,7 +155,7 @@ export class GraphMemory {
       k: (opts.k ?? 16) + exclude.size,
       queryEmbedding: opts.embedding,
       kinds: ['event', 'entity', 'lesson', 'market'],
-    }).filter(r => !exclude.has(r.node.key) && !(noSpeculation && r.node.kind === 'event' && isSpeculation(`${r.node.label}. ${this.node(r.node.key)?.summary ?? ''}`)));
+    }).filter(r => !exclude.has(r.node.key) && !(noSpeculation && r.node.kind === 'event' && isSpeculation(r.node.label, this.node(r.node.key)?.summary)));
 
     const lessons: MemNode[] = [];
     for (const r of items) {
@@ -203,8 +203,8 @@ export class GraphMemory {
       if (e.dst !== market.id || (e.rel !== 'about' && e.rel !== NOTE_REL) || e.invalidatedAt || msFromTs(e.createdAt) > asOf) continue;
       const n = this.conn.db.memNode.id.find(e.src);
       if (!n || n.status === 'retracted' || opts.exclude?.has(n.key) || msFromTs(n.updatedAt) > asOf) continue;
+      if (opts.noSpeculation && n.kind === 'event' && isSpeculation(n.label, n.summary)) continue;
       const text = n.kind === 'note' || !n.summary ? n.summary || n.label : `${n.label} — ${n.summary}`;
-      if (opts.noSpeculation && n.kind === 'event' && isSpeculation(text)) continue;
       entries.push({ atMs: msFromTs(n.createdAt), text: text.replace(/\s+/g, ' ').slice(0, 400) });
     }
     entries.sort((a, b) => b.atMs - a.atMs);

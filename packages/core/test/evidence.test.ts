@@ -21,6 +21,9 @@ describe('isSpeculation', () => {
   it('is text that says what might happen and nothing that did', () => {
     for (const t of ['Analysts expect the Fed could cut rates in March', 'Will the governor run?', 'Sources say a deal is likely', 'Company reportedly in talks over merger']) expect(isSpeculation(t), t).toBe(true);
     for (const t of ['Governor signed the bill, which could face a challenge', 'Fed cut rates by 25 bps; analysts expect more', 'Court hearing is on 14 January', 'Turnout at 61 percent with all precincts in']) expect(isSpeculation(t), t).toBe(false);
+    // the headline decides; the summary can only rescue
+    expect(isSpeculation('Poland extends fuel price shield', 'Analysts say it could curb rate pressure')).toBe(false);
+    expect(isSpeculation('Could the cabinet fall?', 'Two ministers resigned on Monday')).toBe(false);
   });
 });
 
