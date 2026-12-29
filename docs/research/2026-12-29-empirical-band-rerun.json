@@ -1,0 +1,118 @@
+{
+  "id": "sota-band-1798577700",
+  "strategy": "band:logit-empirical-walk",
+  "params": {
+    "stepSec": 300,
+    "days": 7,
+    "horizons": [
+      1,
+      3,
+      6,
+      12,
+      24
+    ],
+    "context": 512,
+    "originEvery": 12,
+    "resamples": 2000,
+    "seed": 11
+  },
+  "fromMs": 1797972900000,
+  "toMs": 1798577700000,
+  "trades": 0,
+  "markets": 78,
+  "pnlUsd": 0,
+  "detail": {
+    "preregistration": "scripts/sota/PREREGISTRATION.md",
+    "baseline": "logit-random-walk",
+    "candidate": "logit-empirical-walk",
+    "pooled": {
+      "n": 54131,
+      "coverageBase": 0.9063937484990117,
+      "coverageCand": 0.8614472298682825,
+      "widthBase": 0.017600478371155668,
+      "widthCand": 0.01002530920645392,
+      "tailLossBase": 0.0009489794733119584,
+      "tailLossCand": 0.0009271466732691169,
+      "diff": -0.000021832800042837897
+    },
+    "primary": {
+      "diff": -0.000021832800042837897,
+      "low": -0.00009741734178318025,
+      "high": 0.00008993697369765851,
+      "byEvent": [
+        -0.0000602916566525787,
+        0.000016550529008605634
+      ],
+      "byDay": [
+        -0.00009741734178318025,
+        0.00008993697369765851
+      ]
+    },
+    "perHorizon": [
+      {
+        "horizonMin": 5,
+        "n": 10846,
+        "coverageBase": 0.943758067490319,
+        "coverageCand": 0.9104739074313111,
+        "widthBase": 0.006565494435078684,
+        "widthCand": 0.0040919530142701395,
+        "tailLossBase": 0.0003322109175480339,
+        "tailLossCand": 0.0003451424177113779,
+        "diff": 0.000012931500163346153
+      },
+      {
+        "horizonMin": 15,
+        "n": 10845,
+        "coverageBase": 0.9200553250345781,
+        "coverageCand": 0.876625172890733,
+        "widthBase": 0.011391406881091798,
+        "widthCand": 0.006310512637675396,
+        "tailLossBase": 0.000556650564480596,
+        "tailLossCand": 0.0005821136621021111,
+        "diff": 0.000025463097621504843
+      },
+      {
+        "horizonMin": 30,
+        "n": 10844,
+        "coverageBase": 0.9083364072298045,
+        "coverageCand": 0.8624123939505718,
+        "widthBase": 0.016136892322372524,
+        "widthCand": 0.008772396724065688,
+        "tailLossBase": 0.0008318825146633442,
+        "tailLossCand": 0.0008519486157800185,
+        "diff": 0.000020066101116646147
+      },
+      {
+        "horizonMin": 60,
+        "n": 10837,
+        "coverageBase": 0.8912060533357941,
+        "coverageCand": 0.8389775768201532,
+        "widthBase": 0.022797692308042884,
+        "widthCand": 0.012492253713608221,
+        "tailLossBase": 0.0012414691048642128,
+        "tailLossCand": 0.0012121847356381566,
+        "diff": -0.000029284369226054295
+      },
+      {
+        "horizonMin": 120,
+        "n": 10759,
+        "coverageBase": 0.8682963100659913,
+        "coverageCand": 0.8183846082349661,
+        "widthBase": 0.031223652993274828,
+        "widthCand": 0.01852911582266722,
+        "tailLossBase": 0.0017896122509442932,
+        "tailLossCand": 0.0016503357629062613,
+        "diff": -0.00013927648803809586
+      }
+    ],
+    "events": 53,
+    "days": 7,
+    "marketsListed": 100,
+    "dropped": {
+      "noToken": 0,
+      "tooShort": 22,
+      "fetchFailed": 0
+    },
+    "verdict": "null"
+  }
+}

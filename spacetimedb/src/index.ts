@@ -94,7 +94,8 @@ const CATALYST_KINDS = ['macro', 'sports', 'legal', 'election', 'earnings', 'oth
 // score the log of the width moves by rate × (missed − nominal miss rate), the
 // adaptive conformal update of Gibbs & Candès (2021).
 const ADAPTIVE_BAND = 'walk-adaptive';
-const ADAPTIVE_RATE = 0.02;
+// 0.005 replays better than 0.02 at the same coverage (docs/research/2026-12-29-bands.md)
+const ADAPTIVE_RATE = 0.005;
 const ADAPTIVE_MISS_RATE = 0.2;
 
 function utcDay(ctx: Ctx): number {

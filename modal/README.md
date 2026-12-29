@@ -14,7 +14,8 @@ Two Modal apps live here:
 | `midas_intel.py` | Thin Modal wrapper: images, GPU classes, the ASGI function. |
 | `serve_local.py` | The same API without Modal (dev boxes, CPU hosts). |
 | `engine_app.py` | Modal app for the Node engine. |
-| `test_core_math.py` | Unit tests: `python3 -m pytest modal/test_core_math.py -q` |
+| `test_core_math.py`, `test_challenger.py` | Unit tests: `python3 -m pytest modal -q` |
+| `eval/` | Pre-registered band tests on real prices and their results. `eval/rw_horizon.py evaluate` is due once from 2027-01-13 04:30 UTC (`eval/PREREG-rw-horizon.md`). |
 
 Do **not** add an `__init__.py` to this folder: it would make `modal/` a package that shadows the `modal` library.
 
@@ -52,12 +53,14 @@ Read from your shell when you run `modal deploy` and forwarded into the containe
 | `MIDAS_INTEL_SCALEDOWN` | `300` | Idle seconds a **Laya** container stays up (and billed). |
 | `MIDAS_TIMESFM_MIN_CONTAINERS` / `MIDAS_LAYA_MIN_CONTAINERS` | `0` | `1` = never cold, always billed. |
 | `MIDAS_TIMESFM_MAX_CONTAINERS` / `MIDAS_LAYA_MAX_CONTAINERS` | `4` / `2` | Caps fan-out, and therefore cost. |
+| `MIDAS_FORECAST_CHALLENGER` | empty | A Chronos-3 checkpoint, e.g. `amazon/chronos-3-base`: adds a second forecaster on its own image and `MIDAS_TIMESFM_GPU`, one container at most. Set the same value on the engine, which then records its bands beside TimesFM's every two hours. It never sets the trade gate. |
 | `MIDAS_LAYA_PRELOAD` / `MIDAS_LAYA_BATCH` | `1` / `32` | `Router(preload=True)`; max states per forward pass. |
 | `MIDAS_INTEL_BACKTEST_CHUNK` | `8` | Series per `.map()` input in `/backtest`. |
 
 ### Model and licence notes
 
 - **TimesFM 2.5 200M** (`google/timesfm-2.5-200m-pytorch`, Apache-2.0 weights) is the default. PyPI `timesfm==3.0.2` also ships **TimesFM 3.0** (`google/timesfm-3.0-pytorch`). Its code is Apache-2.0, but its **weights are under `timesfm-non-commercial-license-v1.0`: no commercial or production use**. A trading harness should stay on 2.5 unless you have a separate licence.
+- **Chronos-3** (`amazon/chronos-3-base`, Apache-2.0 weights, 473M parameters, 0.95 GB, 103 quantiles from 0.001 to 0.999, up to 32,768 points of context; model card read 2026-12-29) is the optional challenger, through `chronos-forecasting==3.0.0`. Three of the library's defaults are wrong for log-odds and are switched off: `cross_learning` (a series' forecast would depend on the others in its batch), `clip_nonnegative` (a market above 50c would be clamped at 50c) and `snap_integers`. Checked here on CPU only; the Modal class has not been deployed.
 - Forecasts run in **logit space** by default: prices are clipped to [1e-3, 1 − 1e-3], mapped with `logit`, and results are mapped back with `sigmoid`. Quantiles are preserved exactly because sigmoid is monotone. `point` is the median.
 - TimesFM is compiled with `infer_is_positive=False`. With `True`, a market trading above 0.5 (all logits > 0) would have its forecast clamped at p ≥ 0.5. `force_flip_invariance=True` makes forecasts symmetric under p → 1 − p.
 - Series with fewer than 16 points get a driftless **logit random walk** with EWMA(0.94) volatility (`model: "logit-random-walk"`). It matches `packages/core/src/forecast-local.ts`. If every series is short, the request is answered without waking a GPU.
@@ -81,7 +84,7 @@ AUTH="Authorization: Bearer $MIDAS_MODAL_TOKEN"
 curl -s $URL/health
 ```
 
-**POST /forecast**: `space` is `"logit"` (default; values in [0, 1]) or `"raw"`. `quantiles` must be deciles (default `[0.1, 0.5, 0.9]`); `q10`, `q50` and `q90` are always returned, plus any other requested deciles. `model` is the checkpoint id, or `logit-random-walk` for the fallback.
+**POST /forecast**: `space` is `"logit"` (default; values in [0, 1]) or `"raw"`. `quantiles` must be deciles (default `[0.1, 0.5, 0.9]`); `q10`, `q50` and `q90` are always returned, plus any other requested deciles. `model` is the checkpoint id, or `logit-random-walk` for the fallback. A request may name the forecaster in `model`; one that is not served here is refused with 501, never answered by another.
 
 ```bash
 curl -s $URL/forecast -H "$AUTH" -H 'content-type: application/json' -d '{
@@ -226,6 +229,6 @@ The printed URL (`https://<workspace>--midas-engine-engine-serve.modal.run`) is 
 ## 7. Tests
 
 ```bash
-python3 -m pytest modal/test_core_math.py -q    # needs numpy + pytest only
+python3 -m pytest modal -q    # needs numpy + pytest only; the route and adapter tests skip without fastapi and torch
 python3 -m py_compile modal/*.py
 ```

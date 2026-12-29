@@ -5,6 +5,7 @@
 import { registerHooks } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { Identity, Timestamp } from 'spacetimedb';
+import { ADAPTIVE_RULE, adaptScale } from '@midas/core';
 
 // The module SDK is written for the database's JavaScript host: it imports
 // syscalls that exist only there and uses `using`, which Node 22 cannot parse.
@@ -286,6 +287,14 @@ describe('the adaptive band width', () => {
     expect(w.rowsOf('bandScale')).toMatchObject([{ key: 'walk-adaptive:30', n: 100, misses: 20 }]);
     expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(1, 9);
     for (let i = 0; i < 50; i++) score('walk-adaptive', false);
-    expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(Math.exp(-0.02 * 0.2 * 50), 9);
+    expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(Math.exp(-0.005 * 0.2 * 50), 9);
+    // the offline replay and its measured numbers use the copy of this rule in core
+    let scale = w.rowsOf('bandScale')[0].scale as number;
+    for (const missed of [true, false, ...Array(500).fill(true)]) {
+      score('walk-adaptive', missed);
+      scale = adaptScale(scale, missed);
+      expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(scale, 9);
+    }
+    expect(scale).toBe(ADAPTIVE_RULE.max);
   });
 });

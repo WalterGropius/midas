@@ -57,6 +57,7 @@ CONFIGS: dict[str, tuple[str, str, int, int]] = {
     "shipped": ("google/timesfm-2.5-200m-pytorch", "logit", 512, 512),
     "ctx2048": ("google/timesfm-2.5-200m-pytorch", "logit", 2048, 2048),  # a week of history instead of two days
     "raw": ("google/timesfm-2.5-200m-pytorch", "raw", 512, 512),  # prices as they are, no log-odds
+    "chronos3": ("amazon/chronos-3-base", "logit", 512, 512),  # Apache-2.0, scripts/sota/PREREG-adaptive-band.md
     "v3": ("google/timesfm-3.0-pytorch", "logit", 512, 512),  # newest weights; non-commercial licence
 }
 

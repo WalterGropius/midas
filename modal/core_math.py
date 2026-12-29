@@ -195,6 +195,17 @@ def decode_deciles(
     return out
 
 
+def decile_indices(levels: Sequence[float]) -> list[int]:
+    """Where q10..q90 sit among a model's quantile levels (Chronos-3 emits 103 of them)."""
+    out = []
+    for q in DECILES:
+        i = int(np.argmin([abs(x - q) for x in levels]))
+        if abs(levels[i] - q) > 1e-9:
+            raise ValueError(f"the model has no {q} quantile")
+        out.append(i)
+    return out
+
+
 def fallback_forecasts(req: Mapping[str, Any]) -> dict[str, Any]:
     """Random-walk forecasts for every series of a validated forecast request."""
     return {
@@ -390,6 +401,14 @@ def _series_list(body: Mapping[str, Any], space: str, max_series: int) -> list[d
             step = _int(step, f"series[{i}].step_sec", 1, 10**9)
         out.append({"id": sid, "values": [float(v) for v in arr], "step_sec": step})
     return out
+
+
+def requested_model(body: Any) -> str | None:
+    """The forecaster a POST /forecast names, or None for the default one."""
+    model = _mapping(body, "request body").get("model")
+    if model is not None and (not isinstance(model, str) or not 0 < len(model) <= MAX_ID_CHARS):
+        raise ValidationError("'model' must be a checkpoint id")
+    return model
 
 
 def validate_forecast_request(

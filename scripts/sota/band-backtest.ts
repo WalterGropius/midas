@@ -5,11 +5,12 @@
 //
 //   node --import tsx scripts/sota/band-backtest.ts [out.json]
 import { writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { empiricalWalkForecast, mulberry32, pinball, randomWalkForecast } from '../../packages/core/src/index';
 
-const GAMMA = 'https://gamma-api.polymarket.com';
+export const GAMMA = 'https://gamma-api.polymarket.com';
 const DATA = 'https://data-api.polymarket.com';
-const STEP = 300;
+export const STEP = 300;
 const DAYS = 7;
 const HORIZONS = [1, 3, 6, 12, 24];
 const MIN_POINTS = 576;
@@ -19,7 +20,7 @@ const ORIGIN_EVERY = 12;
 const RESAMPLES = 2000;
 const SEED = 11;
 
-async function getJson<T>(url: string): Promise<T> {
+export async function getJson<T>(url: string): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
@@ -37,7 +38,7 @@ interface Page {
   pagination?: { has_more?: boolean; next_cursor?: string | null };
 }
 
-async function history(tokenId: string, start: number, end: number): Promise<{ t: number; p: number }[]> {
+export async function history(tokenId: string, start: number, end: number): Promise<{ t: number; p: number }[]> {
   const base = `${DATA}/v2/prices-history?token_id=${tokenId}&start=${start}&end=${end}&bucket_seconds=${STEP}&limit=1000`;
   const out: { t: number; p: number }[] = [];
   let cursor = '';
@@ -55,7 +56,7 @@ async function history(tokenId: string, start: number, end: number): Promise<{ t
 }
 
 /** The engine's rule (intel/forecast.ts): last value per bucket, forward-filled. */
-function grid(points: { t: number; p: number }[]): { t0: number; values: number[] } {
+export function grid(points: { t: number; p: number }[]): { t0: number; values: number[] } {
   const t0 = Math.floor(points[0].t / STEP) * STEP;
   const end = Math.floor(points[points.length - 1].t / STEP) * STEP;
   const values: number[] = [];
@@ -203,7 +204,10 @@ async function main() {
   console.log(JSON.stringify({ id: run.id, markets: used, ...detail }, null, 2));
 }
 
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+// adaptive-band.ts reuses the readers above
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}

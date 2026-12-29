@@ -1,0 +1,420 @@
+{
+  "preregistration": "scripts/sota/PREREG-adaptive-band.md, part A",
+  "from": "2026-12-01T20:50:00.000Z",
+  "to": "2026-12-29T20:50:00.000Z",
+  "markets": {
+    "listed": 200,
+    "tooShort": 35,
+    "failed": 0,
+    "used": 165
+  },
+  "primary": {
+    "rule": {
+      "rate": 0.02,
+      "missRate": 0.2,
+      "min": 0.1,
+      "max": 3
+    },
+    "last14days": {
+      "n": 33512,
+      "markets": 165,
+      "days": 15,
+      "coverage": 0.798430412986393,
+      "naiveCoverage": 0.8704046311768918,
+      "loss": 0.0022677213608233004,
+      "naiveLoss": 0.0023472889151189146,
+      "events": 94,
+      "horizons": [
+        {
+          "horizonMin": 30,
+          "n": 16756,
+          "coverage": 0.7994748149916447,
+          "naiveCoverage": 0.8888159465266173,
+          "moved": 6131,
+          "movedCoverage": 0.4519654216277932,
+          "naiveMovedCoverage": 0.6961343989561246
+        },
+        {
+          "horizonMin": 120,
+          "n": 16756,
+          "coverage": 0.797386010981141,
+          "naiveCoverage": 0.8519933158271664,
+          "moved": 8998,
+          "movedCoverage": 0.6226939319848855,
+          "naiveMovedCoverage": 0.7243831962658368
+        }
+      ],
+      "verdict": "failed: covers 45.2% of the prices that moved in 30 min, the raw band 69.6%; covers 62.3% of the prices that moved in 120 min, the raw band 72.4%",
+      "diffPct": -3.389763986150742,
+      "lowPct": -5.054895114613256,
+      "highPct": -1.9258873255816686
+    },
+    "scale": [
+      {
+        "horizonMin": 30,
+        "median": 0.5168513344920261,
+        "min": 0.2917085767213541,
+        "max": 0.8122070367122931,
+        "atFloor": 0
+      },
+      {
+        "horizonMin": 120,
+        "median": 0.7467685359736863,
+        "min": 0.429987130419491,
+        "max": 1.3021281963019606,
+        "atFloor": 0
+      }
+    ],
+    "all28days": {
+      "n": 61942,
+      "markets": 165,
+      "days": 28,
+      "coverage": 0.7994575570695166,
+      "naiveCoverage": 0.8751251170449775,
+      "loss": 0.001980216941258999,
+      "naiveLoss": 0.0020527639076515633,
+      "events": 94,
+      "horizons": [
+        {
+          "horizonMin": 30,
+          "n": 30971,
+          "coverage": 0.8004262051596654,
+          "naiveCoverage": 0.8971941493655355,
+          "moved": 10293,
+          "movedCoverage": 0.39949480229282036,
+          "naiveMovedCoverage": 0.6906635577576994
+        },
+        {
+          "horizonMin": 120,
+          "n": 30971,
+          "coverage": 0.7984889089793678,
+          "naiveCoverage": 0.8530560847244196,
+          "moved": 15575,
+          "movedCoverage": 0.5992937399678973,
+          "naiveMovedCoverage": 0.7078009630818619
+        }
+      ],
+      "verdict": "failed: covers 39.9% of the prices that moved in 30 min, the raw band 69.1%; covers 59.9% of the prices that moved in 120 min, the raw band 70.8%",
+      "diffPct": -3.534111551852099,
+      "lowPct": -6.658855924098557,
+      "highPct": -0.9780093694919811
+    }
+  },
+  "others": [
+    {
+      "rule": {
+        "rate": 0.005,
+        "missRate": 0.2,
+        "min": 0.1,
+        "max": 3
+      },
+      "last14days": {
+        "n": 33512,
+        "markets": 165,
+        "days": 15,
+        "coverage": 0.7991465743614228,
+        "naiveCoverage": 0.8704046311768918,
+        "loss": 0.0022546514033867414,
+        "naiveLoss": 0.0023472889151189146,
+        "events": 94,
+        "horizons": [
+          {
+            "horizonMin": 30,
+            "n": 16756,
+            "coverage": 0.7994748149916447,
+            "naiveCoverage": 0.8888159465266173,
+            "moved": 6131,
+            "movedCoverage": 0.4519654216277932,
+            "naiveMovedCoverage": 0.6961343989561246
+          },
+          {
+            "horizonMin": 120,
+            "n": 16756,
+            "coverage": 0.7988183337312008,
+            "naiveCoverage": 0.8519933158271664,
+            "moved": 8998,
+            "movedCoverage": 0.6253611913758613,
+            "naiveMovedCoverage": 0.7243831962658368
+          }
+        ],
+        "verdict": "failed: covers 45.2% of the prices that moved in 30 min, the raw band 69.6%",
+        "diffPct": -3.946574754199437,
+        "lowPct": -5.663985985159356,
+        "highPct": -2.5347466719731737
+      },
+      "scale": [
+        {
+          "horizonMin": 30,
+          "median": 0.5272924240434336,
+          "min": 0.3712053000578128,
+          "max": 0.6730066959377622,
+          "atFloor": 0
+        },
+        {
+          "horizonMin": 120,
+          "median": 0.7261490370740927,
+          "min": 0.5886049696787703,
+          "max": 0.9342604735776534,
+          "atFloor": 0
+        }
+      ],
+      "lossAgainstPrimaryPct": [
+        -0.5763475911277052,
+        -0.8386929541983335,
+        -0.3170704752972019
+      ]
+    },
+    {
+      "rule": {
+        "rate": 0.01,
+        "missRate": 0.2,
+        "min": 0.1,
+        "max": 3
+      },
+      "last14days": {
+        "n": 33512,
+        "markets": 165,
+        "days": 15,
+        "coverage": 0.7992062544760086,
+        "naiveCoverage": 0.8704046311768918,
+        "loss": 0.002258224522705153,
+        "naiveLoss": 0.0023472889151189146,
+        "events": 94,
+        "horizons": [
+          {
+            "horizonMin": 30,
+            "n": 16756,
+            "coverage": 0.8001312962520888,
+            "naiveCoverage": 0.8888159465266173,
+            "moved": 6131,
+            "movedCoverage": 0.45375958244984504,
+            "naiveMovedCoverage": 0.6961343989561246
+          },
+          {
+            "horizonMin": 120,
+            "n": 16756,
+            "coverage": 0.7982812126999284,
+            "naiveCoverage": 0.8519933158271664,
+            "moved": 8998,
+            "movedCoverage": 0.6243609691042454,
+            "naiveMovedCoverage": 0.7243831962658368
+          }
+        ],
+        "verdict": "failed: covers 45.4% of the prices that moved in 30 min, the raw band 69.6%; covers 62.4% of the prices that moved in 120 min, the raw band 72.4%",
+        "diffPct": -3.7943515108049954,
+        "lowPct": -5.481740692315567,
+        "highPct": -2.3712503289208047
+      },
+      "scale": [
+        {
+          "horizonMin": 30,
+          "median": 0.5262388930773958,
+          "min": 0.3275875275238631,
+          "max": 0.7467685359735986,
+          "atFloor": 0
+        },
+        {
+          "horizonMin": 120,
+          "median": 0.7378608664509255,
+          "min": 0.5272924240432638,
+          "max": 1.0703653084790568,
+          "atFloor": 0
+        }
+      ],
+      "lossAgainstPrimaryPct": [
+        -0.4187832897915696,
+        -0.5903860820353348,
+        -0.25219668700523107
+      ]
+    },
+    {
+      "rule": {
+        "rate": 0.05,
+        "missRate": 0.2,
+        "min": 0.1,
+        "max": 3
+      },
+      "last14days": {
+        "n": 33512,
+        "markets": 165,
+        "days": 15,
+        "coverage": 0.7962222487467175,
+        "naiveCoverage": 0.8704046311768918,
+        "loss": 0.0023781297355679443,
+        "naiveLoss": 0.0023472889151189146,
+        "events": 94,
+        "horizons": [
+          {
+            "horizonMin": 30,
+            "n": 16756,
+            "coverage": 0.7983408928145143,
+            "naiveCoverage": 0.8888159465266173,
+            "moved": 6131,
+            "movedCoverage": 0.44886641657152176,
+            "naiveMovedCoverage": 0.6961343989561246
+          },
+          {
+            "horizonMin": 120,
+            "n": 16756,
+            "coverage": 0.7941036046789209,
+            "naiveCoverage": 0.8519933158271664,
+            "moved": 8998,
+            "movedCoverage": 0.6165814625472327,
+            "naiveMovedCoverage": 0.7243831962658368
+          }
+        ],
+        "verdict": "failed: covers 44.9% of the prices that moved in 30 min, the raw band 69.6%; covers 61.7% of the prices that moved in 120 min, the raw band 72.4%; pinball loss not shown to be as good as the raw band",
+        "diffPct": 1.3138911128650907,
+        "lowPct": -0.8855855334231355,
+        "highPct": 3.429937131636811
+      },
+      "scale": [
+        {
+          "horizonMin": 30,
+          "median": 0.5117085777870006,
+          "min": 0.2209099779596256,
+          "max": 2.5599814183322835,
+          "atFloor": 0
+        },
+        {
+          "horizonMin": 120,
+          "median": 0.8025187979631496,
+          "min": 0.1539099309957609,
+          "max": 2.88236831745697,
+          "atFloor": 0
+        }
+      ],
+      "lossAgainstPrimaryPct": [
+        4.8686922763977325,
+        2.808323813854581,
+        6.833102460359439
+      ]
+    },
+    {
+      "rule": {
+        "rate": 0.02,
+        "missRate": 0.2,
+        "min": 0.2,
+        "max": 3
+      },
+      "last14days": {
+        "n": 33512,
+        "markets": 165,
+        "days": 15,
+        "coverage": 0.798430412986393,
+        "naiveCoverage": 0.8704046311768918,
+        "loss": 0.0022677213608233004,
+        "naiveLoss": 0.0023472889151189146,
+        "events": 94,
+        "horizons": [
+          {
+            "horizonMin": 30,
+            "n": 16756,
+            "coverage": 0.7994748149916447,
+            "naiveCoverage": 0.8888159465266173,
+            "moved": 6131,
+            "movedCoverage": 0.4519654216277932,
+            "naiveMovedCoverage": 0.6961343989561246
+          },
+          {
+            "horizonMin": 120,
+            "n": 16756,
+            "coverage": 0.797386010981141,
+            "naiveCoverage": 0.8519933158271664,
+            "moved": 8998,
+            "movedCoverage": 0.6226939319848855,
+            "naiveMovedCoverage": 0.7243831962658368
+          }
+        ],
+        "verdict": "failed: covers 45.2% of the prices that moved in 30 min, the raw band 69.6%; covers 62.3% of the prices that moved in 120 min, the raw band 72.4%",
+        "diffPct": -3.389763986150742,
+        "lowPct": -5.054895114613256,
+        "highPct": -1.9258873255816686
+      },
+      "scale": [
+        {
+          "horizonMin": 30,
+          "median": 0.5168513344920261,
+          "min": 0.2917085767213541,
+          "max": 0.8122070367122931,
+          "atFloor": 0
+        },
+        {
+          "horizonMin": 120,
+          "median": 0.7467685359736863,
+          "min": 0.429987130419491,
+          "max": 1.3021281963019606,
+          "atFloor": 0
+        }
+      ],
+      "lossAgainstPrimaryPct": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "rule": {
+        "rate": 0.02,
+        "missRate": 0.2,
+        "min": 0.4,
+        "max": 3
+      },
+      "last14days": {
+        "n": 33512,
+        "markets": 165,
+        "days": 15,
+        "coverage": 0.7996240152781093,
+        "naiveCoverage": 0.8704046311768918,
+        "loss": 0.0022654933827910557,
+        "naiveLoss": 0.0023472889151189146,
+        "events": 94,
+        "horizons": [
+          {
+            "horizonMin": 30,
+            "n": 16756,
+            "coverage": 0.8018620195750776,
+            "naiveCoverage": 0.8888159465266173,
+            "moved": 6131,
+            "movedCoverage": 0.4584896427988909,
+            "naiveMovedCoverage": 0.6961343989561246
+          },
+          {
+            "horizonMin": 120,
+            "n": 16756,
+            "coverage": 0.797386010981141,
+            "naiveCoverage": 0.8519933158271664,
+            "moved": 8998,
+            "movedCoverage": 0.6226939319848855,
+            "naiveMovedCoverage": 0.7243831962658368
+          }
+        ],
+        "verdict": "failed: covers 45.8% of the prices that moved in 30 min, the raw band 69.6%; covers 62.3% of the prices that moved in 120 min, the raw band 72.4%",
+        "diffPct": -3.4846810633756236,
+        "lowPct": -5.121691235567325,
+        "highPct": -2.045249957792172
+      },
+      "scale": [
+        {
+          "horizonMin": 30,
+          "median": 0.5187720346664133,
+          "min": 0.4,
+          "max": 0.9643598825668993,
+          "atFloor": 0.011904761904761904
+        },
+        {
+          "horizonMin": 120,
+          "median": 0.7495436443303292,
+          "min": 0.4264369595048281,
+          "max": 1.2913772288365886,
+          "atFloor": 0
+        }
+      ],
+      "lossAgainstPrimaryPct": [
+        -0.09824743333739494,
+        -0.2834205375339569,
+        0.024632384848558477
+      ]
+    }
+  ]
+}

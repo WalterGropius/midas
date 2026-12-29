@@ -6,7 +6,9 @@
 
 Same routes and contract as the Modal deployment. Models load in a background thread at
 startup (requests wait for them; /health shows progress). Env MIDAS_INTEL_MODELS picks
-which models to serve (default "timesfm,laya"); disabled ones answer 501.
+which models to serve (default "timesfm,laya"); disabled ones answer 501. With
+MIDAS_FORECAST_CHALLENGER=amazon/chronos-3-base (and chronos-forecasting installed) a second
+forecaster answers the /forecast requests that name it.
 """
 
 import argparse
@@ -49,14 +51,17 @@ def main(argv: list[str] | None = None) -> None:
 
     tfm = ia.TimesFMRuntime() if "timesfm" in models else None
     laya = ia.LayaRuntime() if "laya" in models else None
+    challenger_cfg = ia.challenger_config()
+    challenger = ia.TimesFMRuntime(challenger_cfg) if challenger_cfg else None
     app = ia.create_app(
         ia.LocalForecaster(tfm) if tfm else None,
         ia.LocalDecider(laya) if laya else None,
         allow_no_auth=args.insecure_no_auth,
         deployment="local",
+        challenger=ia.LocalForecaster(challenger) if challenger else None,
     )
     if not args.no_warm:
-        runtimes = [r for r in (tfm, laya) if r is not None]
+        runtimes = [r for r in (tfm, laya, challenger) if r is not None]
         threading.Thread(target=ia.warm, args=(runtimes,), name="warm", daemon=True).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
