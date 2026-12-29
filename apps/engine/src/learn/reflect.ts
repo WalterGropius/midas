@@ -8,7 +8,7 @@ import { geminiAvailable, generateJson } from '../llm/gemini';
 import { REFLECT_SCHEMA, REFLECT_SYSTEM, type ReflectOut } from '../llm/prompts';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
-import { marketBlock, newsBlock, sessionsForMarket, TRADING } from '../intel/common';
+import { marketBlock, newsBlock, sessionsForMarket, TRADING, untrusted } from '../intel/common';
 import { UsageSum, type Handler } from '../ledger/types';
 import { byUnique } from '../util/rows';
 
@@ -26,7 +26,7 @@ export const reflect: Handler = async (ctx, _task, p: { signalRef: string; reali
     tier: 'flash',
     system: REFLECT_SYSTEM,
     prefix: `${marketBlock(market)}\n\n${newsBlock(news)}`,
-    suffix: `FORECAST (${sig.layer}): expected move ${(100 * sig.expectedDelta).toFixed(1)} points (10–90%: ${(100 * sig.deltaQ10).toFixed(1)} to ${(100 * sig.deltaQ90).toFixed(1)}), half-life ${sig.halfLifeMin.toFixed(0)} min, fair value ${sig.probYes.toFixed(2)}.\nREASONING: ${sig.rationale}\n\nWHAT HAPPENED: the price moved ${(100 * p.realized).toFixed(1)} points over the next 2 hours (from ${sig.probMarket.toFixed(3)}).`,
+    suffix: `FORECAST (${sig.layer}): expected move ${(100 * sig.expectedDelta).toFixed(1)} points (10–90%: ${(100 * sig.deltaQ10).toFixed(1)} to ${(100 * sig.deltaQ90).toFixed(1)}), half-life ${sig.halfLifeMin.toFixed(0)} min, fair value ${sig.probYes.toFixed(2)}.\nREASONING:\n${untrusted('forecast', sig.rationale)}\n\nWHAT HAPPENED: the price moved ${(100 * p.realized).toFixed(1)} points over the next 2 hours (from ${sig.probMarket.toFixed(3)}).`,
     schema: REFLECT_SCHEMA,
     thinking: 'medium',
   });

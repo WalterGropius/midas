@@ -25,6 +25,7 @@ import { calibrateAll } from './learn/calibrate';
 import { learnConfirmWeights } from './learn/confirm-weights';
 import { fitPool } from './learn/pooling';
 import { feedMonitor } from './feeds/health';
+import { evidenceTrial } from './learn/evidence-trial';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
 import { scoreDecisions } from './learn/decision-score';
@@ -70,6 +71,7 @@ const HANDLERS: Record<string, Handler> = {
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,
+  'evidence-trial': evidenceTrial,
   coach: coachReflexes,
   'decision-score': scoreDecisions,
   arb: scanArb,

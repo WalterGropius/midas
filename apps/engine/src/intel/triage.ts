@@ -18,7 +18,7 @@ import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { input } from '../util/inputs';
 import { ref, msFromTs } from '../util/time';
-import { recentHeadlines, sessionsForMarket } from './common';
+import { recentHeadlines, sessionsForMarket, untrusted } from './common';
 import { priceAtNews } from './swarm';
 import { strategyEnabled } from '../trade/account';
 import { byUnique } from '../util/rows';
@@ -98,7 +98,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         tier: 'flash',
         system: TRIAGE_SYSTEM,
         prefix: `CANDIDATE MARKETS:\n${relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n')}`,
-        suffix: `NEWS ITEMS:\n[0] (published ${new Date(msFromTs(news.publishedAt)).toISOString()}) ${news.title}\n${news.summary.slice(0, 1200)}`,
+        suffix: `NEWS ITEMS:\n[0] (published ${new Date(msFromTs(news.publishedAt)).toISOString()})\n${untrusted(news.source, `${news.title}\n${news.summary.slice(0, 1200)}`)}`,
         schema: TRIAGE_SCHEMA,
         thinking: 'low',
       });
@@ -107,6 +107,26 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
     } catch (err) {
       log.warn('extraction failed; continuing with reflexes only', { news: news.id, err: String(err) });
     }
+  }
+  if (extraction?.injectionSuspected === true) {
+    // nothing it says goes into memory, to the swarm, or to a reflex trade
+    await ctx.conn.reducers.updateNewsTriage({
+      updates: [
+        input<NewsTriageInput>({
+          newsId: news.id,
+          status: 'irrelevant',
+          urgency: 0,
+          sentiment: 0,
+          novelty: 0,
+          eventType: '',
+          entities: [],
+          marketIds: [],
+          triageNote: 'injection_suspected: the text tries to instruct an AI model',
+        }),
+      ],
+    });
+    ctx.activity({ sessionId: 0n, level: 'warn', kind: 'triage', message: `injection_suspected: news ${news.id} from ${news.source} was set aside`, refId: `news:${news.id}` });
+    return { result: { skipped: 'injection_suspected' }, usage: usage.get() };
   }
   const entities = (extraction?.entities ?? []).filter(e => e.name && e.name.length < 120).slice(0, 12);
   let embedding: number[] | undefined;

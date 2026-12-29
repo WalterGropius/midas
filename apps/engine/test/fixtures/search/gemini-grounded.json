@@ -1,0 +1,67 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "{\"probYes\": 0.9, \"shift\": 1.2, \"shiftLow\": 0.6, \"shiftHigh\": 1.8, \"halfLifeMin\": 5, \"confidence\": 0.8, \"rationale\": \"The statement on the Board's site settles the size of the cut.\", \"injectionSuspected\": false, \"tradeable\": true, \"citations\": [\"[m1]\"], \"primarySource\": {\"url\": \"https://www.federalreserve.gov/newsevents/pressreleases/monetary20261216a.htm\", \"publisher\": \"Federal Reserve Board\", \"publishedAt\": \"2026-12-16\", \"verdict\": \"supported\"}, \"independentSources\": 2, \"note\": \"2026-12-16: the Board published its statement; the vote was not unanimous.\"}"
+          }
+        ]
+      },
+      "groundingMetadata": {
+        "webSearchQueries": [
+          "fed statement december 2026",
+          "fomc rate decision"
+        ],
+        "searchEntryPoint": {
+          "renderedContent": ""
+        },
+        "groundingChunks": [
+          {
+            "web": {
+              "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/example-1",
+              "title": "federalreserve.gov"
+            }
+          },
+          {
+            "web": {
+              "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/example-2",
+              "title": "reuters.com"
+            }
+          },
+          {
+            "web": {
+              "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/example-3",
+              "title": "reuters.com"
+            }
+          },
+          {
+            "web": {
+              "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/example-4",
+              "title": "apnews.com"
+            }
+          }
+        ],
+        "groundingSupports": [
+          {
+            "segment": {
+              "startIndex": 0,
+              "endIndex": 40,
+              "text": "…"
+            },
+            "groundingChunkIndices": [
+              0,
+              1
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 9000,
+    "candidatesTokenCount": 300,
+    "thoughtsTokenCount": 1200
+  }
+}

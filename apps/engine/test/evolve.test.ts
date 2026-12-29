@@ -28,6 +28,7 @@ function world(o: { signals?: Row[]; forecasts?: Row[]; prices?: Row[]; markets?
       calibrationSample: table(o.prices ?? [], ['component']),
       market: table(markets, ['conditionId']),
       newsItem: table([{ id: 1n, publishedAt: tsFromMs(NEWS), title: 'Minister resigns', summary: '', source: 'wire', url: '', entities: ['Minister'] }], ['id']),
+      fittedParam: table([], ['key']),
       memNode: table(o.nodes ?? [], ['id', 'key']),
       memEdge: table(o.edges ?? [], ['id']),
       sessionMarket: table([{ sessionId: 1n, conditionId: '0xm', note: 'I already know how this ends' }], ['conditionId']),

@@ -58,7 +58,8 @@ describe('event time in triage', () => {
   it('gives the publication time with the item and keeps the system prompt the same', async () => {
     await run();
     await run('2026-12-28T10:00:00.000Z');
-    expect(calls[0].suffix).toContain('[0] (published 2026-12-29T15:00:00.000Z) Court ruled');
+    // the time is ours and stays outside the marks around the source's text
+    expect(calls[0].suffix).toMatch(/\[0\] \(published 2026-12-29T15:00:00\.000Z\)\n<<<SOURCE[^]*Court ruled/);
     expect(calls[1].suffix).toContain('(published 2026-12-28T10:00:00.000Z)');
     expect(calls[1].system).toBe(calls[0].system);
     expect(calls[0].system).not.toMatch(/20\d\d-\d\d/);

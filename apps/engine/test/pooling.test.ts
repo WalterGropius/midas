@@ -256,6 +256,7 @@ describe('the report', () => {
   });
   it('says nothing before a question has resolved', () => {
     const d = buildReportData(conn({}), Date.now());
-    expect(d.extra).toEqual({});
+    expect(d.extra).not.toHaveProperty('pooling');
+    expect(d.extra).not.toHaveProperty('swarmCost');
   });
 });

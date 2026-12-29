@@ -1,5 +1,6 @@
 // Shared helpers for building intelligence context.
 import type { Market, NewsItem, Session } from '@midas/stdb-bindings/types';
+import { sanitizeExternal } from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { msFromTs } from '../util/time';
 
@@ -39,15 +40,18 @@ export function marketBlock(m: Market): string {
     .join('\n');
 }
 
+/**
+ * Marks text from outside (or written by a model that read such text) as
+ * material to evaluate. Every system prompt that receives it says what the
+ * markers mean (UNTRUSTED_INPUT in llm/prompts.ts).
+ */
+export function untrusted(label: string, text: string): string {
+  return `<<<SOURCE ${sanitizeExternal(label).replace(/\n/g, ' ')}\n${sanitizeExternal(text)}\nSOURCE>>>`;
+}
+
 export function newsBlock(n: NewsItem): string {
-  return [
-    `NEWS (${n.source}, published ${new Date(msFromTs(n.publishedAt)).toISOString()}):`,
-    `HEADLINE: ${n.title}`,
-    n.summary ? `SUMMARY: ${n.summary.slice(0, 1500)}` : '',
-    n.url ? `URL: ${n.url}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const text = [`HEADLINE: ${n.title}`, n.summary ? `SUMMARY: ${n.summary.slice(0, 1500)}` : '', n.url ? `URL: ${n.url}` : ''].filter(Boolean).join('\n');
+  return `NEWS (published ${new Date(msFromTs(n.publishedAt)).toISOString()}):\n${untrusted(n.source, text)}`;
 }
 
 /** Human operator notes and priors for a market, from every session watching it. */

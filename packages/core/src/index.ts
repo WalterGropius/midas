@@ -13,6 +13,8 @@ export * from './catalyst';
 export * from './forecast-local';
 export * from './pathscore';
 export * from './text';
+export * from './sources';
+export * from './evidence';
 export * from './rng';
 export * from './evolution';
 export * from './fitness';
