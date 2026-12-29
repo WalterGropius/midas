@@ -43,6 +43,7 @@ function Backtests() {
               { head: 'Period', cell: r => `${dateOnly(Number(r.fromMs))} to ${dateOnly(Number(r.toMs))}` },
               { head: 'Trades', num: true, cell: r => int(r.trades) },
               { head: 'Markets', num: true, cell: r => int(r.markets) },
+              { head: 'Clusters', num: true, title: 'Events (months for equities) the interval was resampled over', cell: r => (r.events ? int(r.events) : '—') },
               { head: 'Est. PnL', num: true, cell: r => <span className="text-ink">{signedUsd(r.pnlUsd)}</span> },
               {
                 head: 'Interval',

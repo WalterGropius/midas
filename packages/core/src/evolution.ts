@@ -4,7 +4,9 @@
 // beats the parent by more than noise, otherwise REVERT. Parents are drawn from
 // the Pareto front over per-case wins (GEPA-style), not from a single
 // leaderboard, so specialists that are best on some slice of the world survive.
+import { clusterSe, MIN_DAYS, studentTail } from './cluster';
 import type { Rng } from './rng';
+import { judgeTrial } from './trials';
 
 export interface Candidate {
   id: string;
@@ -54,49 +56,104 @@ export function sampleParent(rng: Rng, cands: Candidate[]): string | undefined {
 }
 
 export interface RatchetResult {
+  /** promote the child: better than luck even after every earlier trial of the family is counted */
   keep: boolean;
+  /** the same trial judged alone, as if nothing had been tried before; never act on it */
+  keepRaw: boolean;
   meanImprovement: number;
-  /** bootstrap probability that the child is truly better */
+  /** bootstrap probability that the child is truly better: the lowest over the groupings */
   pBetter: number;
+  /** one-sided p-value that it is not better: the highest over the groupings */
+  pValue: number;
+  /** what pValue has to stay under, given the trials before this one */
+  threshold: number;
   n: number;
+  /** distinct events behind the cases */
+  clusters: number;
   reason: string;
 }
 
+/** Share of whole-cluster resamples in which the mean is above zero. */
+function shareAboveZero(values: number[], keys: string[], resamples: number, rng: Rng): number {
+  const sums = new Map<string, number>();
+  values.forEach((v, i) => sums.set(keys[i], (sums.get(keys[i]) ?? 0) + v));
+  const cs = [...sums.values()];
+  let above = 0;
+  for (let b = 0; b < resamples; b++) {
+    let s = 0;
+    for (let i = 0; i < cs.length; i++) s += cs[Math.floor(rng() * cs.length)];
+    if (s > 0) above++;
+  }
+  return above / resamples;
+}
+
 /**
- * Paired bootstrap acceptance test. parent/child losses are per shared case.
- * Keep the child only if it improves the mean loss by at least minImprovement
- * AND is better with probability ≥ confidence. Noisy fitness is the enemy of
- * self-improvement; this is the guard against drifting on luck.
+ * Paired acceptance test. parent/child losses are per shared case. Keep the
+ * child only if it improves the mean loss by at least minImprovement, is
+ * better with probability ≥ confidence, AND its p-value clears the bar that
+ * the family's earlier trials set (core/trials.ts). Noisy fitness is the enemy
+ * of self-improvement; this is the guard against drifting on luck.
+ *
+ * Cases of one event, or of one UTC day, are resampled together, and the
+ * least favourable grouping counts. Days join in once there are MIN_DAYS of
+ * them: resampling two or three says nothing.
  */
 export function ratchetAccept(
   parentLosses: number[],
   childLosses: number[],
   rng: Rng,
-  opts: { minImprovement?: number; confidence?: number; minN?: number; resamples?: number } = {}
+  opts: {
+    minImprovement?: number;
+    confidence?: number;
+    minN?: number;
+    resamples?: number;
+    /** trials this family ran before this one, kept or not */
+    priorTrials?: number;
+    /** event of each case; a case without one stands alone */
+    events?: string[];
+    /** UTC day of each case */
+    days?: number[];
+  } = {}
 ): RatchetResult {
   const n = Math.min(parentLosses.length, childLosses.length);
   const minN = opts.minN ?? 12;
-  if (n < minN) return { keep: false, meanImprovement: 0, pBetter: 0, n, reason: `need ≥${minN} paired cases` };
-  const diffs: number[] = [];
-  for (let i = 0; i < n; i++) diffs.push(parentLosses[i] - childLosses[i]); // >0 = child better
-  const mean = diffs.reduce((s, d) => s + d, 0) / n;
-  const B = opts.resamples ?? 1000;
-  let better = 0;
-  for (let b = 0; b < B; b++) {
-    let s = 0;
-    for (let i = 0; i < n; i++) s += diffs[Math.floor(rng() * n)];
-    if (s / n > 0) better++;
+  const alone = Array.from({ length: n }, (_, i) => `case ${i}`);
+  const events = alone.map((k, i) => opts.events?.[i] || k);
+  const clusters = new Set(events).size;
+  const prior = opts.priorTrials ?? 0;
+  if (n < minN) {
+    const { threshold } = judgeTrial({ effect: 0, clusters }, prior);
+    return { keep: false, keepRaw: false, meanImprovement: 0, pBetter: 0, pValue: 1, threshold, n, clusters, reason: `need ≥${minN} paired cases` };
   }
-  const pBetter = better / B;
+  const diffs = alone.map((_, i) => parentLosses[i] - childLosses[i]); // >0 = child better
+  const mean = diffs.reduce((s, d) => s + d, 0) / n;
+  const groupings = opts.events ? [alone, events] : [alone];
+  if (opts.days && new Set(opts.days.slice(0, n)).size >= MIN_DAYS) groupings.push(opts.days.slice(0, n).map(String));
+  let pBetter = 1;
+  let pValue = 0;
+  for (const keys of groupings) {
+    pBetter = Math.min(pBetter, shareAboveZero(diffs, keys, opts.resamples ?? 1000, rng));
+    const { se, clusters: g } = clusterSe(diffs, keys);
+    pValue = Math.max(pValue, mean > 0 ? studentTail(mean / se, g - 1) : 1);
+  }
   const minImp = opts.minImprovement ?? 0;
-  const conf = opts.confidence ?? 0.9;
-  const keep = mean > minImp && pBetter >= conf;
+  const v = judgeTrial({ effect: mean, clusters, pValue, passedRaw: mean > minImp && pBetter >= (opts.confidence ?? 0.9) }, prior);
   return {
-    keep,
+    keep: v.passedDeflated,
+    keepRaw: v.passedRaw,
     meanImprovement: mean,
     pBetter,
+    pValue,
+    threshold: v.threshold,
     n,
-    reason: keep ? 'improved' : mean <= minImp ? 'no mean improvement' : `not confident (p=${pBetter.toFixed(2)})`,
+    clusters,
+    reason: v.passedDeflated
+      ? 'improved'
+      : v.passedRaw
+        ? `would pass alone, but not as trial ${prior + 1} of its family (p=${pValue.toExponential(1)}, needs ≤ ${v.threshold.toExponential(1)})`
+        : mean <= minImp
+          ? 'no mean improvement'
+          : `not confident (p=${pBetter.toFixed(2)})`,
   };
 }
 

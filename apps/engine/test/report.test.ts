@@ -171,6 +171,13 @@ describe('estimates', () => {
     expect(renderReport(buildReportData(fakeConn({ backtestRun: [tables.backtestRun[0]] }), NOW))).toContain('no interval computed');
   });
 
+  it('counts every trial of a family and shows both verdicts', () => {
+    const trial = (family: string, i: number, passedRaw: boolean, passedDeflated: boolean) => ({ family, variant: `v${i}`, effect: 1, pValue: 0.01, passedRaw, passedDeflated, createdAt: at(100 - i) });
+    const text = renderReport(buildReportData(fakeConn({ strategyTrial: [trial('backtest:carry', 1, true, true), trial('backtest:carry', 2, false, false), trial('backtest:carry', 3, true, false)] }), NOW));
+    expect(text).toMatch(/STRATEGY TRIALS .*\[estimate\]/);
+    expect(text).toMatch(/backtest:carry +3 tried  passed alone 2, deflated 1  latest: alone pass, deflated fail \(p=0\.010\)  next must reach p ≤ 0\.0025/);
+  });
+
   it('are labelled, and change no result', () => {
     const d = buildReportData(fakeConn({ ...tables, position: [position({ realizedPnlUsd: 5 })] }), NOW);
     for (const s of [d.rewards, d.carry, d.shadow!, d.backtests!]) expect(s.kind).toBe('estimate');

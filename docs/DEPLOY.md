@@ -184,9 +184,13 @@ from it.
    and ledger. The live wallet must hold nothing but MIDAS positions.
 1. Run paper sessions until the readiness card (`/record`) is green: ≥300
    resolved markets on which the model beats the market price sampled at
-   forecast time (one observation per market, cluster-bootstrap interval
-   excluding zero), ECE < 0.05, paper PnL 95% interval above zero. (The
-   engine enforces this unless `MIDAS_LIVE_REQUIRE_READINESS=false`.)
+   forecast time, a calibration test (the whole interval of the bias within
+   ±6 points and of the slope within 0.65–1.54, error beyond noise ≤ 0.04;
+   `docs/research/2026-12-29-calibration-gate.md`), and paper PnL whose 95%
+   interval lies above zero. Forecasts and trades must each come from ≥20
+   events and ≥5 days, and every interval is the widest of resampling
+   markets, events and days. Expect 600–1,000 markets, not 300, before a
+   well-calibrated forecaster passes reliably. (The engine enforces this unless `MIDAS_LIVE_REQUIRE_READINESS=false`.)
 2. Add to the `midas-engine` secret: `MIDAS_LIVE_TRADING=true`,
    `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER`,
    `POLYMARKET_SIGNATURE_TYPE` (3 for deposit wallets created since

@@ -11,8 +11,9 @@ import { int, pct, pnlClass, signedUsd, usd } from '@/lib/format';
 import { useCutoff } from '@/lib/stdb';
 import { budgetRows, decisionSummary, strategyRows, type BudgetRow } from './data';
 import { DataTable, MemberNote, RecordCard, Subscribing, Truncated } from './parts';
+import { useEventIndex } from './use-event-index';
 
-const MIN_MARKETS = DEFAULT_READINESS_RULES.minTradedMarkets;
+const { minEvents: MIN_EVENTS, minDays: MIN_DAYS } = DEFAULT_READINESS_RULES;
 const pnl = (x: number) => <span className={pnlClass(x)}>{signedUsd(x)}</span>;
 
 export function StrategyCard() {
@@ -25,8 +26,9 @@ export function StrategyCard() {
 
 function StrategyTable() {
   const [positions, ready] = useTable(tables.position);
+  const { eventOf } = useEventIndex();
   const deferred = useDeferredValue(positions);
-  const rows = useMemo(() => strategyRows(deferred), [deferred]);
+  const rows = useMemo(() => strategyRows(deferred, eventOf), [deferred, eventOf]);
   if (!ready) return <Subscribing />;
   if (rows.length === 0) return <Empty title="No positions yet">A strategy appears here with its first fill.</Empty>;
   return (
@@ -55,8 +57,8 @@ function StrategyTable() {
             {
               head: 'Per market, 5% bound',
               num: true,
-              title: 'Lower bound of the mean PnL per market, open positions at their mark. An edge needs this above zero.',
-              cell: r => (r.pnlLowPerMarket === undefined ? <span className="font-sans text-xs text-muted">needs {MIN_MARKETS} markets</span> : pnl(r.pnlLowPerMarket)),
+              title: 'Lower bound of the mean PnL per market, open positions at their mark, resampling markets, events and days. An edge needs this above zero.',
+              cell: r => (r.pnlLowPerMarket === undefined ? <span className="font-sans text-xs text-muted">needs {MIN_EVENTS} events, {MIN_DAYS} days</span> : pnl(r.pnlLowPerMarket)),
             },
           ]}
         />
