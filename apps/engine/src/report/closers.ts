@@ -2,8 +2,7 @@
 // the first observation: can the carry reflex spot a false favourite, do
 // structural violations pay for being hunted, do listed options know more than
 // crypto threshold markets. The rows and verdicts come from @midas/core.
-import { carryVerifyReport, optionsReport, violationReport, type CarryVerifyReport, type OptionsReport, type ViolationReport } from '@midas/core';
-import { OPTIONS, optionsSummaries } from '../intel/options-implied';
+import { carryVerifyReport, OPTIONS_IMPLIED, optionsReport, optionsSummaries, violationReport, type CarryVerifyReport, type OptionsReport, type ViolationReport } from '@midas/core';
 import { scanWindow } from '../intel/violations';
 import type { ExtraSection } from './extra';
 
@@ -49,7 +48,7 @@ export const optionsImplied: ExtraSection<OptionsReport> = {
   id: 'optionsImplied',
   title: 'CRYPTO THRESHOLDS AGAINST LISTED OPTIONS, no trades',
   build(conn, nowMs) {
-    const all = [...conn.db.fittedParam.iter()].filter(r => r.kind === OPTIONS);
+    const all = [...conn.db.fittedParam.iter()].filter(r => r.kind === OPTIONS_IMPLIED);
     return { kind: 'result', basis: 'price bands stored before the fact and scored on the market price four hours later; expired events only', rows: all.length ? [optionsReport(optionsSummaries(all), nowMs)] : [] };
   },
   render: ({ rows }) =>

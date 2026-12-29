@@ -93,6 +93,25 @@ export function Heading({ children }: { children: ReactNode }) {
   return <h3 className="mb-1 text-[13px] font-medium text-ink">{children}</h3>;
 }
 
+const VERDICT_ICON: Record<string, { icon: string; cls: string }> = {
+  passed: { icon: '✓', cls: 'text-good' },
+  failed: { icon: '✕', cls: 'text-crit' },
+  collecting: { icon: '◷', cls: 'text-muted' },
+};
+
+/** A test's answer in its own words. The rule behind it was fixed before the first row, so it is quoted, not interpreted. */
+export function Verdict({ children }: { children: string }) {
+  const v = VERDICT_ICON[children.split(/\W/, 1)[0]] ?? { icon: '○', cls: 'text-muted' };
+  return (
+    <p className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-xs text-ink">
+      <span aria-hidden className={v.cls}>
+        {v.icon}
+      </span>{' '}
+      <span className="text-muted">Verdict:</span> {children}
+    </p>
+  );
+}
+
 export function Subscribing() {
   return <div className="text-xs text-muted">subscribing…</div>;
 }

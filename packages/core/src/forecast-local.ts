@@ -43,6 +43,8 @@ export function randomWalkForecast(closes: number[], horizon: number): PathForec
 }
 
 /** The recalibrated walk's name in `path_band` and `band_scale`. */
+/** the raw random walk's own band, as `path_band` names it */
+export const WALK_BAND = 'logit-random-walk';
 export const ADAPTIVE_BAND = 'walk-adaptive';
 
 /** One step of adaptive conformal calibration (Gibbs & Candès 2021): `rate`, the share of misses aimed for, and the clamp. */

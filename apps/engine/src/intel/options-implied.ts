@@ -14,7 +14,7 @@
 // Two differences are part of the measured gap and not corrected: the markets
 // settle on Binance BTC/USDT at noon New York time, Deribit's options on its
 // own USD index at 08:00 UTC, between whose expiries variance is interpolated.
-import { digitalBand, impliedAbove, optionsReport, randomWalkForecast, summarizeOptionsEvent, thresholdQuestion, type OptionSlice, type OptionsEventSummary, type OptionsLabels, type PriceQuantiles } from '@midas/core';
+import { digitalBand, impliedAbove, OPTIONS_IMPLIED, optionsReport, optionsSummaries, randomWalkForecast, summarizeOptionsEvent, thresholdQuestion, type OptionSlice, type OptionsLabels, type PriceQuantiles } from '@midas/core';
 import type { FittedParam, FittedParamInput, PathBand, PathBandInput, StrategyTrialInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -42,7 +42,7 @@ const MAX_SPREAD = 0.05;
 /** the venue keeps one-minute prices for a week */
 const SCORE_WITHIN_MIN = 6 * 1440;
 
-export const OPTIONS = 'options-implied';
+const OPTIONS = OPTIONS_IMPLIED;
 export const LABELS: OptionsLabels = { options: OPTIONS, market: 'market-implied', walk: NAIVE };
 /** the trial id carries the rule's version: a changed rule is a new trial */
 const TRIAL_ID = `${OPTIONS}:v1`;
@@ -111,10 +111,6 @@ interface EventDetail {
 
 const eventRows = (conn: Conn): FittedParam[] => [...conn.db.fittedParam.kind.filter(OPTIONS)];
 const detailOf = (row: FittedParam) => safeJson<EventDetail>(row.detail, { asset: '', expiryMs: 0, markets: {} });
-
-export function optionsSummaries(rows: Iterable<{ value: string }>): OptionsEventSummary[] {
-  return [...rows].map(r => safeJson<OptionsEventSummary | null>(r.value, null)).filter((s): s is OptionsEventSummary => s !== null && s.n > 0);
-}
 
 /** Our bands by market. One pass: an index lookup in the client cache is a full scan each time. */
 function bandsByMarket(conn: Conn): Map<string, PathBand[]> {

@@ -24,6 +24,7 @@ import {
   HELD_BID,
   initialQueueAhead,
   markout,
+  PREMIUM,
   PREMIUM_FORWARD,
   PREMIUM_RULE,
   premiumListed,
@@ -49,7 +50,6 @@ import { fromGamma } from '../venues/polymarket';
 const log = logger('premium');
 const MIN = 60_000;
 const DAY = 86_400_000;
-export const PREMIUM = 'premium';
 
 const candidateKey = (conditionId: string) => `${PREMIUM}:${conditionId}`;
 

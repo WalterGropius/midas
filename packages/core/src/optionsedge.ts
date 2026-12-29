@@ -79,6 +79,22 @@ export function summarizeOptionsEvent(asset: string, expiryMs: number, rows: (Sc
   return s.n > 0 ? s : undefined;
 }
 
+/** `fitted_param.kind` of the event sums, and the model name of the options' bands. */
+export const OPTIONS_IMPLIED = 'options-implied';
+
+/** The event sums the recorder stored; events with nothing scored yet hold null. */
+export function optionsSummaries(rows: Iterable<{ kind: string; value: string }>): OptionsEventSummary[] {
+  return [...rows].flatMap(r => {
+    if (r.kind !== OPTIONS_IMPLIED) return [];
+    try {
+      const s = JSON.parse(r.value) as OptionsEventSummary | null;
+      return s && s.n > 0 ? [s] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export interface RatioInterval {
   value: number;
   low: number;

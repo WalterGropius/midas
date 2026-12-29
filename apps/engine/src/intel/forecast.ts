@@ -25,7 +25,7 @@
 // MIDAS_FORECAST_CHALLENGER names a second model (Chronos-3) whose bands are
 // recorded and compared too. It is asked once per sampling round and never
 // sets the gate.
-import { acceptBand, ADAPTIVE_BAND, bandRecord, compareBands, logit, overlayShock, randomWalkForecast, scaledWalk, sigmoid, type BandAcceptance, type BandComparison, type ScoredBand } from '@midas/core';
+import { acceptBand, ADAPTIVE_BAND, bandRecord, compareBands, logit, overlayShock, randomWalkForecast, scaledWalk, scoredBands, sigmoid, WALK_BAND, type BandAcceptance, type BandComparison, type ScoredBand } from '@midas/core';
 import type { PathBandInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -38,7 +38,7 @@ import type { Handler } from '../ledger/types';
 const log = logger('forecast');
 
 /** the baseline's own name in `path_band` and `path_forecast` */
-export const NAIVE = 'logit-random-walk';
+export const NAIVE = WALK_BAND;
 /** the hybrid's name in `path_band`: the model's width, the last price as its median */
 export const centredName = (model: string) => `${model}, centred`;
 /** markets per request; the service takes up to 1,024 and runs them through the GPU together */
@@ -143,15 +143,15 @@ export interface BandReport {
   adaptive: BandAcceptance;
 }
 
+export function storedScores(conn: Conn): ScoredBand[] {
+  // one pass: a client-side index lookup is a full scan
+  const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId]));
+  return scoredBands(conn.db.pathBand.iter(), id => events.get(id));
+}
+
 /** How the stored bands have done, and which one the gate uses for `model`. */
 export function bandReport(conn: Conn, model?: string): BandReport {
-  const rows: ScoredBand[] = [];
-  // one pass: a client-side index lookup is a full scan
-  const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId || undefined]));
-  for (const b of conn.db.pathBand.iter()) {
-    if (b.realized === undefined) continue;
-    rows.push({ market: b.conditionId, event: events.get(b.conditionId), last: b.priceAtMade, madeAtMin: b.madeAtMin, horizonMin: b.horizonMin, model: b.model, q10: b.q10, q50: b.q50, q90: b.q90, realized: b.realized });
-  }
+  const rows = storedScores(conn);
   const models = [...new Set(rows.map(r => r.model))].filter(m => m !== NAIVE && m !== ADAPTIVE_BAND).map(m => compareBands(rows, m, NAIVE));
   const adaptive = acceptBand(rows, ADAPTIVE_BAND, NAIVE);
   const gateBand = model && models.find(m => m.model === model)?.beats ? model : adaptive.accepted ? ADAPTIVE_BAND : NAIVE;
