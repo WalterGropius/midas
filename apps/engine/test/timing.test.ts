@@ -126,6 +126,17 @@ describe('news about something that happened earlier', () => {
     expect(known.orders).toHaveLength(0);
   });
 
+  it('can only add a reason to refuse: a move since publication still counts', async () => {
+    const w = world({ risk: { strategy: 'reaction' } });
+    // half a dollar before the event, down to 0.42 in the hour before the article, back up on it
+    const bars = Array.from({ length: 200 }, (_, i) => ({ tsMs: NOW - (200 - i) * MIN, close: 200 - i > 100 ? 0.5 : 0.42 }));
+    w.ctx.hub.bars1m = (_: string, since = 0) => bars.filter(b => b.tsMs >= since);
+    w.published.eventMs = NOW - 90 * MIN;
+    await run(w);
+    expect(w.decisions[0].codes).toContain('already_priced');
+    expect(w.orders).toHaveLength(0);
+  });
+
   it('is noted on an approved trade too', async () => {
     const w = world({ risk: { strategy: 'value' } });
     w.published.eventMs = NOW - 6 * HOUR;
@@ -199,6 +210,20 @@ describe('deciding again', () => {
     Object.assign(w.quote, { bid: 0.565, ask: 0.575 });
     await runNext(w, followups![0]);
     expect(w.decisions[1]).toMatchObject({ status: 'skip', codes: expect.arrayContaining(['already_priced']) });
+  });
+
+  it('drops a forecast that a newer one has replaced, however good the price looks now', async () => {
+    const late = { signal: { id: 2n, ref: 'sig2', layer: 'pro', confidence: 0.9, probYes: 0.2, expectedDelta: -0.1, createdAt: stamp(NOW + 5 * MIN) }, news: { id: 2n, source: 'x', title: 'zzz', publishedAt: stamp(NOW + 4 * MIN) } };
+    for (const others of [[], [late]]) {
+      vi.setSystemTime(NOW);
+      const w = world({ risk: { strategy: 'value' }, signal: { probYes: 0.7 }, others });
+      const first = await run(w);
+      expect(w.decisions[0]).toMatchObject({ status: 'wait', codes: ['below_hurdle'] });
+      Object.assign(w.quote, { bid: 0.395, ask: 0.405 });
+      await runNext(w, first.followups![0]);
+      expect(w.orders).toHaveLength(others.length ? 0 : 1);
+      if (others.length) expect(w.decisions[1]).toMatchObject({ status: 'skip', codes: ['superseded'] });
+    }
   });
 
   it('gives up after two rechecks', async () => {

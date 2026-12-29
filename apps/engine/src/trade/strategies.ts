@@ -44,7 +44,7 @@ export interface StrategyInput {
   /** when the news behind the signal was published */
   newsMs: number;
   /** YES mid well before publication (median of the hour before), when bars exist: RSS is late, so the move often precedes the article */
-  preNewsMid?: number;
+  preNewsMids?: (number | undefined)[];
   /** start of the next scheduled event that decides this market, when one is known */
   nextCatalystMs?: number;
   nowMs: number;
@@ -63,14 +63,14 @@ export interface Strategy {
 
 const reaction: Strategy = {
   id: 'reaction',
-  propose({ market: m, signal, risk: r, mid, spread, newsMs, preNewsMid, nextCatalystMs, nowMs }) {
+  propose({ market: m, signal, risk: r, mid, spread, newsMs, preNewsMids = [], nextCatalystMs, nowMs }) {
     if (Math.abs(signal.expectedDelta) < 0.015) return undefined;
     const reasons: Reason[] = [];
     const dir = Math.sign(signal.expectedDelta);
     const size = Math.abs(signal.expectedDelta);
     // Move already made in the predicted direction, measured from the signal's
     // reference price and from before the article: whichever is larger counts.
-    const moved = Math.max(dir * (mid - signal.probMarket), preNewsMid === undefined ? -Infinity : dir * (mid - preNewsMid));
+    const moved = Math.max(dir * (mid - signal.probMarket), ...preNewsMids.map(p => (p === undefined ? -Infinity : dir * (mid - p))));
     if (moved >= 0.5 * size) reasons.push(reason('already_priced', `already priced: ${(100 * moved).toFixed(1)} of ${(100 * size).toFixed(1)} pts moved`));
     const elapsedMin = (nowMs - newsMs) / 60_000;
     const staleAfter = staleAfterMin(signal.halfLifeMin);

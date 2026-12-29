@@ -300,6 +300,21 @@ describe('placing a live order', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('does not sell twice either while our own bid is being taken down', async () => {
+    const w = open();
+    w.t.position.push({ sessionId: 1n, conditionId: '0xm', outcome: 'YES', shares: 10, closed: false });
+    w.t.tradeOrder.push(order({ createdAt: tsFromMs(clock.now) }));
+    let release = () => {};
+    vi.spyOn(polymarketLive, 'cancel').mockImplementation(() => new Promise<void>(r => (release = r)));
+    const send = vi.spyOn(polymarket, 'placeOrder').mockResolvedValue({ ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error: 'no' });
+    const first = place(w, { side: 'SELL', size: 10 });
+    await Promise.resolve();
+    expect(await place(w, { side: 'SELL', size: 10 })).toMatchObject({ error: expect.stringMatching(/still settling/) });
+    release();
+    await first;
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses resting orders unless the owner switched them on', async () => {
     expect(liveConfig.restingOrders).toBe(false);
     const w = open();

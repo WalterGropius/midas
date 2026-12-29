@@ -94,7 +94,7 @@ export function noiseHalfWidth(ctx: Pick<EngineCtx, 'conn'>, conditionId: string
   return Number.isFinite(w) && w > 0 ? w : undefined;
 }
 
-/** Median YES mid over the hour that ended ten minutes before publication. */
+/** Median YES mid over the hour that ended ten minutes before the news. */
 function preNewsMid(ctx: EngineCtx, conditionId: string, newsMs: number): number | undefined {
   const closes = ctx.hub
     .bars1m(conditionId, newsMs - 60 * 60_000)
@@ -297,7 +297,7 @@ const decideLocked: Handler = async (ctx, t, p: DecidePayload) => {
   acct.exposureInMarketUsd += resting.byMarket.get(m.conditionId) ?? 0;
   const nowMs = Date.now();
   const input = {
-    market: m, signal, risk, fittedTrust: marketTrust(ctx, m, signal.layer, risk.modelTrust), mode: p.mode, mid, spread, newsMs, preNewsMid: preNewsMid(ctx, m.conditionId, newsMs), nowMs,
+    market: m, signal, risk, fittedTrust: marketTrust(ctx, m, signal.layer, risk.modelTrust), mode: p.mode, mid, spread, newsMs, preNewsMids: [...new Set([publishedMs, newsMs])].map(ms => preNewsMid(ctx, m.conditionId, ms)), nowMs,
     nextCatalystMs: nextCatalystMs([...ctx.conn.db.catalyst.iter()].map(c => ({ ...c, startMs: msFromTs(c.startsAt) })), m, nowMs),
   };
   const cands = playbooks
@@ -318,6 +318,12 @@ const decideLocked: Handler = async (ctx, t, p: DecidePayload) => {
   if (s.mode === 'live' && c.postOnly) c.postOnly = restingBlock(ctx, m.conditionId) === undefined;
   const dir = c.outcome === 'YES' ? 1 : -1;
   const reasons = [...c.reasons];
+  // A condition may pass while the forecast behind it goes out of date: news that
+  // moved the price against this signal would make its edge look larger.
+  if (attempt > 0) {
+    const newer = [...ctx.conn.db.signal.conditionId.filter(m.conditionId)].find(x => x.ref !== signal.ref && x.createdAt.microsSinceUnixEpoch > signal.createdAt.microsSinceUnixEpoch);
+    if (newer) reasons.push(reason('superseded', `a newer ${newer.layer} signal exists for this market`));
+  }
   // recorded with the verdict, but no reason to reject
   const notes: string[] = [];
   if (newsMs < publishedMs) notes.push(`event ${((publishedMs - newsMs) / 3_600_000).toFixed(1)} h before publication`);

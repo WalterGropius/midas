@@ -76,7 +76,7 @@ export function decideAsOf(strategy: string, c: ReplayCase, halfSpread: number, 
     mid,
     spread: 2 * halfSpread,
     newsMs: c.newsMs,
-    preNewsMid: preNewsMedian(c.tape, c.newsMs),
+    preNewsMids: [preNewsMedian(c.tape, c.newsMs)],
     nowMs,
   });
   if (cand && strategy === 'value' && c.forecasts.length >= 3) {

@@ -56,6 +56,8 @@ export function reflexRecord(positions: Iterable<ReflexPosition>): ReflexRecord 
   const dayOf = (p: ReflexPosition) => utcDay(Number(p.openedAt.microsSinceUnixEpoch / 1000n));
   const rows = ps.map(p => ({ market: p.conditionId, event: eventOf(p), day: dayOf(p), value: p.realizedPnlUsd + (p.closed ? 0 : p.shares * p.markPrice - p.costUsd) }));
   const ci = eventDayBootstrap(rows);
+  // as in the readiness gate: marks alone cannot carry a record whose closed trades lost
+  const closedCi = eventDayBootstrap(rows.filter((_, i) => ps[i].closed));
   const closed = ps.filter(p => p.closed);
   const closedEvents = new Set(closed.map(eventOf)).size;
   const closedDays = new Set(closed.map(dayOf)).size;
@@ -63,7 +65,8 @@ export function reflexRecord(positions: Iterable<ReflexPosition>): ReflexRecord 
   if (closed.length < MIN_CLOSED) reasons.push(`${closed.length}/${MIN_CLOSED} closed paper reflex trades`);
   if (closedEvents < MIN_EVENTS) reasons.push(`${closedEvents}/${MIN_EVENTS} traded events`);
   if (closedDays < MIN_DAYS) reasons.push(`${closedDays}/${MIN_DAYS} trading days`);
-  if (!(ci.low > 0)) reasons.push('95% interval of paper PnL is not above zero');
+  if (!(closedCi.low > 0)) reasons.push('95% interval of closed paper PnL is not above zero');
+  if (!(ci.low > 0)) reasons.push('95% interval of paper PnL with open positions is not above zero');
   return {
     proven: reasons.length === 0,
     closed: closed.length,

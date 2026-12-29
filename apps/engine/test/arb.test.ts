@@ -322,9 +322,9 @@ describe('reaction strategy', () => {
 
   it('sees a move that happened before the article was published', () => {
     // the signal's reference price already contains the move; the hour before does not
-    const late = reaction.propose({ ...input(0.06, 0), preNewsMid: 0.45 })!;
+    const late = reaction.propose({ ...input(0.06, 0), preNewsMids: [0.45] })!;
     expect(late.reasons.map(r => r.text).join(' ')).toContain('already priced');
-    expect(reaction.propose({ ...input(0.06, 0), preNewsMid: 0.5 })!.reasons).toHaveLength(0);
+    expect(reaction.propose({ ...input(0.06, 0), preNewsMids: [0.5] })!.reasons).toHaveLength(0);
   });
 
   it('goes stale quickly: RSS is late', () => {

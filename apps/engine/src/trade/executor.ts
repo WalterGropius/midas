@@ -189,9 +189,10 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     exitReason: req.exitReason,
   });
   const reconciler = reconcilerFor(ctx, polymarketLive);
-  // our own bid must not catch our own exit, nor buy the position back after it
-  if (req.side === 'SELL') await reconciler.pullBuys(row);
   await ctx.conn.reducers.upsertOrders({ orders: [row] });
+  // our own bid must not catch our own exit, nor buy the position back after it;
+  // the row is there first, so a second exit does not sell the same shares meanwhile
+  if (req.side === 'SELL') await reconciler.pullBuys(row);
   const resting = rests(req);
   const ack: LiveAck = await polymarket.placeOrder({
     market: vm,

@@ -252,6 +252,28 @@ describe('looking after one', () => {
     expect(t.session[0]).toMatchObject({ status: 'paused', statusReason: expect.stringMatching(/ledger does not know/) });
   });
 
+  it('books fills and carries a halt although the list of open orders cannot be read', async () => {
+    const { t, v, venue, rec } = setup([order(), order({ ref: 'ord_2', externalId: '0xo2' })]);
+    v.list = [trade('t1', 20)];
+    v.states.set('0xo1', state(20, 'matched')).set('0xo2', state(0, 'live', { id: '0xo2' }));
+    venue.openOrders = async () => Promise.reject(new Error('503'));
+    t.globalFlag.push({ key: 'halt_all', value: 'true' });
+    await expect(rec.pass()).rejects.toThrow('503');
+    expect(t.venueFill.filter(f => f.orderRef === 'ord_1')).toHaveLength(1);
+    expect(t.tradeOrder[0].status).toBe('filled');
+    expect(v.cancelled).toEqual(['0xo2']);
+  });
+
+  it('cancels every unknown order on a halt although one of them refuses', async () => {
+    const { t, venue, rec } = setup();
+    t.globalFlag.push({ key: 'halt_all', value: 'true' });
+    venue.openOrders = async () => [state(0, 'live', { id: 'A' }), state(0, 'live', { id: 'B' })];
+    const asked: string[] = [];
+    venue.cancel = async id => void (asked.push(id), id === 'A' && (await Promise.reject(new Error('no'))));
+    await expect(rec.pass()).rejects.toThrow('no');
+    expect(asked).toEqual(['A', 'B']);
+  });
+
   it('notices a halt without waiting for the next round', async () => {
     vi.useRealTimers();
     const w = setup([order()]);

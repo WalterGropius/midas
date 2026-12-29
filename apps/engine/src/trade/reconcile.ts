@@ -374,7 +374,7 @@ export class Reconciler {
     } else {
       await this.pause(o.sessionId, `lost:${o.ref}`, `the outcome of order ${o.ref} is unknown and ${found.size} unexplained orders at the venue could be it`);
       // nobody watches an order without a row, so none of them may go on working
-      for (const x of open) if (found.has(x.id)) await this.venue.cancel(x.id);
+      await this.cancelAll(open.filter(x => found.has(x.id)).map(x => x.id));
     }
   }
 
@@ -422,20 +422,25 @@ export class Reconciler {
           failed ??= err;
         }
       };
+      const due = this.nowMs() - this.positionsMs >= POSITIONS_EVERY_MS;
+      // Before the trades: an order that fills between the two answers is then in
+      // both, not in neither. Without this answer everything else still runs.
+      let atVenue: VenueOrderState[] | undefined;
+      if (lost.length > 0 || due || haltAll(this.ctx.conn)) await attempt(async () => (atVenue = await this.venue.openOrders()));
+      const listed = atVenue;
       let trades: VenueTrade[];
       try {
         trades = await this.venue.trades(since);
       } catch (err) {
         // without trades nothing can be booked, but a halt must still reach the venue
         for (const o of open) if (o.externalId) await attempt(() => this.pullIfDue(o, this.nowMs() - msFromTs(o.createdAt)));
+        if (listed) await attempt(() => this.checkOpenOrders(listed, false));
         throw err;
       }
       try {
-        const due = this.nowMs() - this.positionsMs >= POSITIONS_EVERY_MS;
-        if (lost.length > 0 || due || haltAll(this.ctx.conn)) {
-          const atVenue = await this.venue.openOrders();
-          for (const o of lost) await attempt(() => this.identify(o, trades, atVenue));
-          await attempt(() => this.checkOpenOrders(atVenue, due));
+        if (listed) {
+          for (const o of lost) await attempt(() => this.identify(o, trades, listed));
+          await attempt(() => this.checkOpenOrders(listed, due));
         }
         await this.ingest(trades);
         for (const o of open) await attempt(() => this.settle(o.ref));
@@ -460,10 +465,11 @@ export class Reconciler {
     const halted = haltAll(this.ctx.conn);
     const rows = this.orders();
     const seen = new Set<string>();
+    const cancel: string[] = [];
     for (const x of atVenue) {
       const row = rows.find(o => o.externalId === x.id);
       if (row?.status === 'open') continue;
-      if (halted) await this.venue.cancel(x.id);
+      if (halted) cancel.push(x.id);
       // perhaps the answer to an order just sent is still on its way
       if (!row && rows.some(o => o.status === 'open' && !o.externalId && o.tokenId === x.tokenId && o.side === x.side)) continue;
       if (!this.strays.has(x.id)) {
@@ -474,9 +480,16 @@ export class Reconciler {
       seen.add(x.id);
       const what = `a ${x.side} order works at the venue (${x.id.slice(0, 12)}…) that the ledger ${row ? `has as ${row.status}` : 'does not know'}`;
       for (const id of row ? [row.sessionId] : this.sessions().map(s => s.id)) await this.pause(id, `stray:${id}:${x.id}`, what);
-      await this.venue.cancel(x.id);
+      if (!halted) cancel.push(x.id);
     }
     if (due) this.strays = seen;
+    await this.cancelAll(cancel);
+  }
+
+  /** One order that cannot be cancelled must not shield the others; the first failure is reported at the end. */
+  private async cancelAll(ids: string[]) {
+    const failed = (await Promise.allSettled(ids.map(id => this.venue.cancel(id)))).find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /**

@@ -27,6 +27,8 @@ export const REASON_CLASS = {
   longshot: 'hard',
   near_resolution: 'hard',
   below_hurdle: 'transient',
+  // a recheck whose forecast is no longer the newest on its market
+  superseded: 'hard',
   noise_band: 'hard',
   opposite_side: 'hard',
   resting_order: 'transient',

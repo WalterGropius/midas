@@ -255,8 +255,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   (a reaction trade pays the fee on entry *and* exit — count both);
   skip if ≥50% of the predicted move already happened; value trades only for
   prices in [0.15, 0.85], ≥72 h from resolution, never buy under 10¢.
-- A reaction trade measures "already priced" and staleness from the earlier of
-  event time and publication time, and is refused when a linked scheduled event
+- A reaction trade measures staleness from the earlier of event time and
+  publication time, and "already priced" from both, whichever shows more: a time
+  a model read can only add a refusal. It is refused when a linked scheduled event
   starts before its time stop (`catalyst_in_window`). Value trades hold through.
 - **Confirmations have an origin** (`packages/core/src/confirm.ts`). Everything
   that read the headline (Pro, swarm, System-1) counts once, at the strongest;
@@ -264,9 +265,11 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   an independent outlet, a primary source). Weights are learned from the price
   *at the decision*, never at the news, or momentum is right by definition; a
   measured weight applies from 50 markets with a Wilson lower bound > 0.5, and
-  is that bound. Two that are right together (phi > 0.5) count as one.
+  is that bound. One measured as no better than a coin keeps its hand-set weight
+  (the rule of #38); the report shows it, a person decides. Two that are right together (phi > 0.5) count as one.
 - A `wait` is decided again up to twice and a `blocked` once, under refs
-  `…:w<n>`, through every gate; `approved` and `skip` are final. Count one
+  `…:w<n>`, through every gate; `approved` and `skip` are final. A recheck is
+  refused as `superseded` once a newer signal exists for the market. Count one
   decision per signal and session: the last attempt.
 - Pool weights, slope and the model's weight against the price are fitted from
   resolved questions (`pool-fit`, `learn/pooling.ts`), tested only at 100, 200,

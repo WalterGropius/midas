@@ -16,7 +16,7 @@ describe('reflex paper record', () => {
   it('starts unproven', () => {
     const r = reflexRecord([]);
     expect(r.proven).toBe(false);
-    expect(r.reasons).toHaveLength(4);
+    expect(r.reasons).toHaveLength(5);
   });
 
   it('counts events, not markets', () => {
@@ -35,12 +35,18 @@ describe('reflex paper record', () => {
     const lucky = good().map((p, i) => ({ ...p, realizedPnlUsd: p.eventId === 'e0' ? 60 : i % 2 ? 0.5 : -1.5 }));
     const r = reflexRecord(lucky);
     expect(r.pnlUsd).toBeGreaterThan(0);
-    expect(r.reasons).toEqual(['95% interval of paper PnL is not above zero']);
+    expect(r.reasons).toEqual(['95% interval of closed paper PnL is not above zero', '95% interval of paper PnL with open positions is not above zero']);
   });
 
   it('counts open losers at their mark', () => {
     const losers = Array.from({ length: 30 }, (_, i) => pos({ conditionId: `o${i}`, eventId: `x${i}`, closed: false, realizedPnlUsd: 0, shares: 10, markPrice: 0.1, costUsd: 5 }));
     expect(reflexRecord([...good(), ...losers])).toMatchObject({ proven: false, open: 30, closedEvents: 30, events: 60 });
+  });
+
+  it('is not carried by the marks of open positions when the closed trades lost', () => {
+    const lost = good().map((p, i) => ({ ...p, realizedPnlUsd: -0.5 - (i % 3) / 10 }));
+    const marked = good().map((p, i) => ({ ...p, conditionId: `o${i}`, eventId: `x${i}`, closed: false, realizedPnlUsd: 0, shares: 10, markPrice: 0.8, costUsd: 5 }));
+    expect(reflexRecord([...lost, ...marked]).reasons).toEqual(['95% interval of closed paper PnL is not above zero']);
   });
 
   it('ignores live, mixed, signal and unrecorded positions', () => {
