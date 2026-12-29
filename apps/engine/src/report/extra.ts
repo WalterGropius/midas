@@ -3,6 +3,8 @@
 // on its subscribed rows instead of repeating the definition.
 import type { Section } from '../report';
 import type { Conn } from '../stdb';
+import { execution, exits } from './execution';
+import { funnel, gates } from './gates';
 
 export interface ExtraSection<R> {
   /** key in ReportData.extra */
@@ -15,4 +17,9 @@ export interface ExtraSection<R> {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each section has its own row type
-export const EXTRA_SECTIONS: ExtraSection<any>[] = [];
+export const EXTRA_SECTIONS: ExtraSection<any>[] = [
+  execution,
+  exits,
+  funnel,
+  gates,
+];

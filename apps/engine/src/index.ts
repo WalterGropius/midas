@@ -24,6 +24,7 @@ import { calibrateAll } from './learn/calibrate';
 import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
+import { scoreDecisions } from './learn/decision-score';
 import { scoreReactions, scoreResolutions } from './learn/score';
 import { schedule } from './ledger/scheduler';
 import type { Handler } from './ledger/types';
@@ -65,6 +66,7 @@ const HANDLERS: Record<string, Handler> = {
   dream,
   evolve: evolveAgents,
   coach: coachReflexes,
+  'decision-score': scoreDecisions,
   arb: scanArb,
   digest,
 };

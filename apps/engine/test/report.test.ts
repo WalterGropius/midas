@@ -78,7 +78,7 @@ describe('results', () => {
   it('puts reaction trades in buckets by news age at the decision', () => {
     const news = (id: bigint, publishedMinAgo: number) => ({ id, publishedAt: at(publishedMinAgo) });
     const signal = (ref: string, newsId: bigint) => ({ ref, newsId });
-    const decision = (signalRef: string, conditionId: string, minAgo: number, o = {}) => ({ sessionId: 1n, conditionId, action: 'BUY_YES', strategy: 'reaction', verdict: 'approved', signalRef, createdAt: at(minAgo), ...o });
+    const decision = (signalRef: string, conditionId: string, minAgo: number, o = {}) => ({ ref: `${signalRef}|${conditionId}|${minAgo}`, sessionId: 1n, conditionId, action: 'BUY_YES', strategy: 'reaction', verdict: 'approved', signalRef, createdAt: at(minAgo), ...o });
     const reaction = (conditionId: string, realizedPnlUsd: number, o = {}) => position({ strategy: 'reaction', conditionId, realizedPnlUsd, openedAt: at(100), ...o });
     const d = buildReportData(fakeConn({
       newsItem: [news(1n, 101.5), news(2n, 121), news(3n, 90)],

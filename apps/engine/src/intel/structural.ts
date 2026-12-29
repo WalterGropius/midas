@@ -440,7 +440,7 @@ export async function exitCarry(ctx: EngineCtx, facts: ReadonlyMap<string, Marke
       }
       if (!why) continue;
       const before = p.shares;
-      await closePosition(ctx, s, p, why);
+      await closePosition(ctx, s, p, 'invalidated', why);
       // with nobody bidding, the next scan tries again
       if ((openPosition(ctx, s.id, p.conditionId, p.outcome)?.shares ?? 0) < before) exits++;
     } catch (err) {
