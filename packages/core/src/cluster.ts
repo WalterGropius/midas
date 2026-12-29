@@ -47,18 +47,21 @@ export function clusterBootstrap(rows: ClusterValue[], opts: BootstrapOptions = 
   const B = opts.resamples ?? 2000;
   const tail = (1 - (opts.confidence ?? 0.95)) / 2;
   const rng = mulberry32(opts.seed ?? 42);
-  const means: number[] = [];
+  // flat arrays: a backtest runs this loop a few hundred million times
+  const sums = Float64Array.from(cs, c => c.sum);
+  const sizes = Float64Array.from(cs, c => c.n);
+  const means = new Float64Array(B);
   for (let b = 0; b < B; b++) {
     let sum = 0;
     let m = 0;
-    for (let i = 0; i < cs.length; i++) {
-      const c = cs[Math.floor(rng() * cs.length)];
-      sum += c.sum;
-      m += c.n;
+    for (let i = 0; i < sums.length; i++) {
+      const k = Math.floor(rng() * sums.length);
+      sum += sums[k];
+      m += sizes[k];
     }
-    means.push(sum / m);
+    means[b] = sum / m;
   }
-  means.sort((a, b) => a - b);
+  means.sort();
   const q = (p: number) => means[Math.min(B - 1, Math.max(0, Math.floor(p * B)))];
   return { mean, low: q(tail), high: q(1 - tail), n, clusters: cs.length };
 }
@@ -97,7 +100,8 @@ export const utcDay = (ms: number) => Math.floor(ms / 86_400_000);
 export function eventDayBootstrap(rows: EventDayValue[], opts: BootstrapOptions = {}): EventDayInterval {
   const by = (key: (r: EventDayValue) => string) => clusterBootstrap(rows.map(r => ({ cluster: key(r), value: r.value })), opts);
   const market = by(r => r.market);
-  const event = by(r => r.event);
+  // no event with two markets: the same clusters under another name
+  const event = new Set(rows.map(r => r.event)).size === new Set(rows.map(r => r.market)).size ? market : by(r => r.event);
   const day = by(r => String(r.day));
   return {
     mean: market.mean,

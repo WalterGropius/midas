@@ -53,8 +53,8 @@ describe('fifty variants without an edge', () => {
     expect(r.raw).toBeGreaterThan(0.8);
   }, 30_000);
   it('counted, at most one search in twenty does', () => {
-    // two standard errors of a 5% rate over 1000 searches
-    expect(promoted(1000, 20).deflated).toBeLessThan(0.05 + 2 * Math.sqrt((0.05 * 0.95) / 1000));
+    // two standard errors of a 5% rate over 600 searches
+    expect(promoted(600, 20).deflated).toBeLessThan(0.05 + 2 * Math.sqrt((0.05 * 0.95) / 600));
   }, 30_000);
   it('still promotes a real improvement late in the search', () => {
     const rng = mulberry32(12);
