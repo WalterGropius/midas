@@ -369,9 +369,10 @@ Three things run beside the news pipeline, all as ordinary `agent_task` work:
   positions at mark, why the live gate is or is not open, band coverage per
   model, reaction results by news age, the equity signals' realized score.
   Every section is labelled `result` or `estimate` with its basis. The web
-  page `/record` (`?tab=results|opportunities|equities|evidence`) computes
-  the same numbers in the browser from subscriptions, and a test holds the
-  two together. It is the single place to answer "does any of this work yet".
+  page `/record` (tabs: Readiness & strategies, Decisions & gates, Execution,
+  Forecasts, Opportunities, Equities, Backtests & feeds) computes the same
+  numbers in the browser from subscriptions, and a test holds the two together;
+  sections without a card yet are in the text report only. It is the single place to answer "does any of this work yet".
 
 Schema note: wave 1 adds tables (`session_lease`, `shadow_quote`,
 `shadow_quote_day`, `backtest_run`, `path_band`, `equity_order`,

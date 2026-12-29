@@ -85,6 +85,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   a new last column on `session` with a default (as `strategyCaps` is).
 - Inserting an explicit id into an auto-inc column does not advance the
   counter (a later insert fails with `UniqueAlreadyExists`).
+- A browser page never subscribes to all of `price_bar`: fetch the minutes it
+  needs (`barWindows`; one flat `or(a, b, ...rest)` of 100 conditions worked on
+  2.10.1, 2026-12-29).
 - An optional reducer field is still required by the generated types: wrap the
   literal in `input<T>({…})` (`apps/engine/src/util/inputs.ts`). A column added
   to a record table also goes into `ADDED_COLUMNS` in `record-import.ts`, or
@@ -404,7 +407,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   and every card on the web `/record` page is labelled `result` or `estimate`
   with a one-line basis; the two are never summed. The web page recomputes
   the report in the browser (`apps/web/src/features/record/data.ts`) and a
-  test compares the two — change them together.
+  test compares the two — change them together. Sections whose rows come from a
+  core function are called through `apps/web/src/features/record/sections.ts`,
+  never repeated; `SECTION_KIND` must match the report's kind.
 - News lag is measured only on dated items that appear while watching, never
   on the backlog after a start. Feed requests carry no contact or repository
   address.
