@@ -6,6 +6,7 @@ import type { Conn } from '../stdb';
 import { confirmSection, reflexSection } from './confirm';
 import { execution, exits } from './execution';
 import { funnel, gates } from './gates';
+import { poolingSection, swarmCostSection } from './pooling';
 
 export interface ExtraSection<R> {
   /** key in ReportData.extra */
@@ -25,4 +26,6 @@ export const EXTRA_SECTIONS: ExtraSection<any>[] = [
   exits,
   funnel,
   gates,
+  poolingSection,
+  swarmCostSection,
 ];

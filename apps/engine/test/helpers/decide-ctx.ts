@@ -19,7 +19,7 @@ export const RISK: RiskLimits = {
 
 export const CID = '0xm';
 
-export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<string, unknown>; signal?: Record<string, unknown>; positions?: any[]; orders?: any[]; others?: { signal: Record<string, unknown>; news: Record<string, unknown> }[] } = {}) {
+export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<string, unknown>; signal?: Record<string, unknown>; positions?: any[]; orders?: any[]; fitted?: any[]; others?: { signal: Record<string, unknown>; news: Record<string, unknown> }[] } = {}) {
   const ts = { microsSinceUnixEpoch: BigInt(Date.now()) * 1000n };
   const session: any = {
     id: 1n, name: 's', status: 'running', mode: 'paper',
@@ -61,6 +61,7 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
         pathForecast: { conditionId: none },
         agentForecast: { signalId: none },
         calibrationSample: { component: none },
+        fittedParam: { key: unique(k => o.fitted?.find(f => f.key === k)) },
       },
       reducers: {
         recordDecision: async ({ decision }: any) => void decisions.push(decision),

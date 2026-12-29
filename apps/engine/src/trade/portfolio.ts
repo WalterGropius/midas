@@ -5,6 +5,7 @@
 import { blendWithMarket, circuitBreaker, holdEdge, shouldInvalidate, type ExitReason, type RiskLimits } from '@midas/core';
 import type { Position, Session, Signal } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
+import { marketTrust } from '../learn/pooling';
 import { logger } from '../log';
 import { msFromTs, ref } from '../util/time';
 import { book, execute, simulateRestingOrders } from './executor';
@@ -90,7 +91,7 @@ function thesisGone(ctx: EngineCtx, s: Session, p: Position, bid: number, signal
       .filter(x => x.layer !== 'reflex' && x.confidence > 0 && msFromTs(x.createdAt) > openedMs)
       .map(x => ({
         atMs: msFromTs(x.createdAt),
-        holdEdge: holdEdge({ outcome: p.outcome as 'YES' | 'NO', fairYes: blendWithMarket(x.probYes, px.mid, risk.modelTrust), bid, feeRate: m.feeRate }),
+        holdEdge: holdEdge({ outcome: p.outcome as 'YES' | 'NO', fairYes: blendWithMarket(x.probYes, px.mid, marketTrust(ctx, m, x.layer, risk.modelTrust)), bid, feeRate: m.feeRate }),
       })),
     risk.minEdge
   );

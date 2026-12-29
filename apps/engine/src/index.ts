@@ -22,6 +22,7 @@ import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
 import { learnConfirmWeights } from './learn/confirm-weights';
+import { fitPool } from './learn/pooling';
 import { feedMonitor } from './feeds/health';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
@@ -57,6 +58,7 @@ const HANDLERS: Record<string, Handler> = {
   decide,
   reflect,
   calibrate: calibrateAll,
+  'pool-fit': fitPool,
   forecast: forecastPaths,
   structural: scanStructural,
   'equity-links': equityLinks,

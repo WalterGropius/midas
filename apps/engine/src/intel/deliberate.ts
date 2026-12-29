@@ -141,6 +141,7 @@ export const deliberate: Handler = async (ctx, _task, p: { signalRef: string; en
             confidence: pro.confidence,
             rationale: pro.rationale,
             latencyMs: r.latencyMs,
+            model: r.model,
           }),
         ]
       : [],

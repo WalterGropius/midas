@@ -78,7 +78,12 @@ export const config = {
     // other model families mixed into the swarm for independent errors
     // (AI Gateway ids like anthropic/claude-sonnet-5 when AI_GATEWAY_API_KEY
     // is set, else OpenRouter ids)
+    // unset with a gateway key = one member on altDefault; 'none' = Gemini only
     altModels: list('MIDAS_ALT_MODELS', []),
+    // Checked 2026-12-29: listed by the gateway with structured output and low
+    // reasoning effort at $1 / $5 per 1M tokens (gemini-3.8-flash: $0.75 / $3.75),
+    // and level with it on Prophet Arena (86.32 ± 0.56 against 86.37 ± 0.51).
+    altDefault: 'openai/gpt-6.1-terra',
     globalDailyBudgetUsd: num('MIDAS_LLM_DAILY_BUDGET_USD', 25),
   },
 

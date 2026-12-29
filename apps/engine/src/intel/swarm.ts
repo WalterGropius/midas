@@ -9,13 +9,15 @@ import {
   clampProb,
   deltaFromShift,
   DEFAULT_INTEL,
+  poolLearned,
   priceAt,
+  type ForecastSnapshot,
 } from '@midas/core';
 import type { Agent, AgentForecastInput, Market, NewsItem, SignalInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { generateJson, geminiAvailable } from '../llm/gemini';
-import { altAvailable, altModels, generateJsonAlt } from '../llm/alt';
+import { altModelFor, generateJsonAlt } from '../llm/alt';
 import { FORECAST_SCHEMA, FORECASTER_SYSTEM, type ForecastOut } from '../llm/prompts';
 import { usage } from '../llm/usage';
 import { logger } from '../log';
@@ -24,6 +26,7 @@ import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
 import { input } from '../util/inputs';
 import { msFromTs, ref } from '../util/time';
 import { hoursToResolution, marketBlock, newsBlock, operatorNotes, sessionsForMarket } from './common';
+import { consensusCalibrator, marketTrust, poolWeights } from '../learn/pooling';
 import { READINESS_MARKET, READINESS_MODEL } from '../trade/readiness';
 
 const log = logger('swarm');
@@ -98,15 +101,7 @@ export function noteProCall(ctx: EngineCtx, conditionId: string) {
   }
 }
 
-export const CALIBRATOR_MIN_MARKETS = 150;
-
-export function consensusCalibrator(ctx: EngineCtx) {
-  const c = ctx.conn.db.calibrator.component.find('consensus:resolution');
-  // n counts resolved markets (see learn/calibrate.ts). Until there are enough
-  // of them the fixed extremizing slope stays; after that the fitted slope is
-  // used inside sane bounds, and never an intercept.
-  return c && c.n >= CALIBRATOR_MIN_MARKETS ? { a: Math.min(2.5, Math.max(0.7, c.a)), b: 0 } : { a: config.intel.extremize, b: 0 };
-}
+const complete = (f: ForecastOut) => [f.probYes, f.shift, f.halfLifeMin, f.confidence].every(Number.isFinite);
 
 export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   const news = ctx.conn.db.newsItem.id.find(BigInt(p.newsId));
@@ -133,34 +128,24 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   if (agents.length === 0) return { result: { skipped: 'no active agents' } };
 
   const usageSum = new UsageSum();
-  // every other agent runs on another model family when one is configured
-  const alts = altAvailable() ? altModels() : [];
   const ask = async (a: Agent, i: number) => {
       const t0 = Date.now();
+      const call = { system: FORECASTER_SYSTEM, prefix, suffix: agentSuffix(a), schema: FORECAST_SCHEMA, sessionId: sessions[0].id };
+      const flash = () => generateJson<ForecastOut>({ ...call, route: 'swarm', tier: 'flash', thinking: 'low' });
       try {
-        const alt = alts.length > 0 && i % 2 === 1 ? alts[Math.floor(i / 2) % alts.length] : undefined;
+        const alt = altModelFor(i);
+        // the second family is a bonus: when it fails, its seat is asked on Flash and the swarm stays whole
         const r = alt
-          ? await generateJsonAlt<ForecastOut>({
-              route: 'swarm-alt',
-              model: alt,
-              system: FORECASTER_SYSTEM,
-              prefix,
-              suffix: agentSuffix(a),
-              schema: FORECAST_SCHEMA,
-              sessionId: sessions[0].id,
-            })
-          : await generateJson<ForecastOut>({
-              route: 'swarm',
-              tier: 'flash',
-              system: FORECASTER_SYSTEM,
-              prefix,
-              suffix: agentSuffix(a),
-              schema: FORECAST_SCHEMA,
-              thinking: 'low',
-              sessionId: sessions[0].id,
-            });
+          ? await generateJsonAlt<ForecastOut>({ ...call, route: 'swarm-alt', model: alt })
+              .then(x => (complete(x.data) ? x : Promise.reject(new Error('incomplete forecast'))))
+              .catch(err => {
+                log.warn('second model family failed; asking Flash instead', { model: alt, err: String(err) });
+                return flash();
+              })
+          : await flash();
         usageSum.add(r);
-        return { agent: a, out: r.data, latencyMs: Date.now() - t0 };
+        // one name for Flash, whichever way it was reached
+        return { agent: a, out: r.data, model: r.model.replace(/^google\//, ''), latencyMs: Date.now() - t0 };
       } catch (err) {
         log.warn('forecaster failed', { agent: a.name, err: String(err) });
         return undefined;
@@ -172,9 +157,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   const rest = await Promise.all(agents.slice(config.intel.warmCacheFirst ? 1 : 0).map((a, j) => ask(a, j + (config.intel.warmCacheFirst ? 1 : 0))));
   const answers = config.intel.warmCacheFirst ? [first, ...rest] : rest;
   // A forecast with a missing field would turn the whole signal into NaN.
-  const ok = answers.filter(
-    (x): x is NonNullable<typeof x> => Boolean(x) && [x!.out.probYes, x!.out.shift, x!.out.halfLifeMin, x!.out.confidence].every(Number.isFinite)
-  );
+  const ok = answers.filter((x): x is NonNullable<typeof x> => x !== undefined && complete(x.out));
   // One survivor is not a consensus: its "disagreement" of zero would pass
   // every agreement check. Fail the task so the ledger retries the swarm.
   const quorum = Math.min(agents.length, Math.max(2, Math.ceil(agents.length / 2)));
@@ -187,7 +170,10 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
     ok.map(x => ({ prob: clampProb(x.out.probYes, 0.03), weight: x.agent.weight })),
     { trim: config.intel.trim, extremize: 1 }
   );
-  const fair = clampProb(applyPlatt(pooled.prob, consensusCalibrator(ctx)), 0.03);
+  // weights fitted on resolved questions, once they have beaten this pool on later ones; the disagreement stays everyone's
+  const weights = poolWeights(ctx, ok.map(x => x.model));
+  const pool = weights ? poolLearned(ok.map(x => ({ model: x.model, prob: clampProb(x.out.probYes, 0.03) })), weights, config.intel.trim) : pooled.prob;
+  const fair = clampProb(applyPlatt(pool, consensusCalibrator(ctx, weights !== undefined)), 0.03);
   const shifts = aggregateDeltas(ok.map(x => ({ delta: x.out.shift, weight: x.agent.weight })));
   const halfLife = [...ok.map(x => x.out.halfLifeMin)].sort((a, b) => a - b)[Math.floor(ok.length / 2)] ?? 15;
   let expectedDelta = deltaFromShift(p0, shifts.median);
@@ -219,6 +205,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
         .slice(0, 3800),
       analogCount: mem.prior.n,
       analogMeanDelta: mem.prior.mean,
+      costUsd: usageSum.costUsd,
     }),
     forecasts: ok.map(x => input<AgentForecastInput>({
       agentId: x.agent.id,
@@ -228,6 +215,7 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
       confidence: x.out.confidence,
       rationale: x.out.rationale,
       latencyMs: x.latencyMs,
+      model: x.model,
     })),
   });
   // Evidence for later. The raw pooled probability trains the calibrator. The
@@ -235,20 +223,26 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
   // fair value) with the price a trader could get at that same moment — not
   // the pre-news price, which has not seen the headline the model just read.
   const refId = `${signalRef}|${market.conditionId}`;
-  const sample = (component: string, prob: number) => ({ component, version: 0, refId, prob, answer: '', state: '', outcome: undefined });
+  const sample = (component: string, prob: number, state = '') => ({ component, version: 0, refId, prob, answer: '', state, outcome: undefined });
+  const hrs = hoursToResolution(market);
+  // what the weight fits need and nobody can look up afterwards (learn/pooling.ts)
+  const snapshot: ForecastSnapshot = {
+    liquidityUsd: market.liquidity,
+    hoursLeft: hrs,
+    weights: Object.fromEntries(ok.map(x => [x.agent.id.toString(), Number(x.agent.weight.toFixed(4))])),
+  };
   const nowMid = ctx.hub.fresh(market.conditionId) ? ctx.hub.price(market.conditionId)?.mid : undefined;
   await ctx.conn.reducers.addCalibrationSamples({
     samples: [
-      sample('consensus:resolution', pooled.prob),
-      ...(nowMid !== undefined && Number.isFinite(nowMid) ? [sample(READINESS_MODEL, fair), sample(READINESS_MARKET, nowMid)] : []),
+      sample('consensus:resolution', pool),
+      ...(nowMid !== undefined && Number.isFinite(nowMid) ? [sample(READINESS_MODEL, fair), sample(READINESS_MARKET, nowMid, JSON.stringify(snapshot))] : []),
     ],
   });
 
   // ── escalate to the Pro supervisor, or go straight to decisions
   const mid = nowMid ?? p0;
-  const trust = Math.max(...sessions.map(s => s.risk.modelTrust));
+  const trust = marketTrust(ctx, market, 'swarm', Math.max(...sessions.map(s => s.risk.modelTrust)));
   const blendedEdge = Math.abs(fair - mid) * trust;
-  const hrs = hoursToResolution(market);
   const reasons: string[] = [];
   const intel = sessions.map(s => s.intel);
   if (pooled.disagreement > Math.min(...intel.map(i => i.escalateDisagreement))) reasons.push('disagreement');
