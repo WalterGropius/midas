@@ -4,6 +4,8 @@
 import type { Section } from '../report';
 import type { Conn } from '../stdb';
 import { confirmSection, reflexSection } from './confirm';
+import { execution, exits } from './execution';
+import { funnel, gates } from './gates';
 
 export interface ExtraSection<R> {
   /** key in ReportData.extra */
@@ -19,4 +21,8 @@ export interface ExtraSection<R> {
 export const EXTRA_SECTIONS: ExtraSection<any>[] = [
   confirmSection,
   reflexSection,
+  execution,
+  exits,
+  funnel,
+  gates,
 ];

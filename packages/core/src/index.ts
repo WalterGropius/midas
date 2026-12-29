@@ -25,3 +25,6 @@ export * from './backtest';
 export * from './confirm';
 export * from './confirmstats';
 export * from './reflexrecord';
+export * from './counterfactual';
+export * from './valuehold';
+export * from './shortfall';

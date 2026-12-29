@@ -8,7 +8,7 @@
 // resting orders unless the owner has switched them on.
 // Positions, cash and PnL are kept in SpacetimeDB either way.
 import { printForOutcome } from '../market/tape';
-import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
+import { fillRestingBuy, initialQueueAhead, type BookLevel, type ExitReason } from '@midas/core';
 import type { FillInput, Market, OrderInput, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -54,6 +54,9 @@ export interface OrderRequest {
   plan?: ExitPlan;
   /** which path decided on an entry: 'reflex' (one headline) or 'signal' */
   origin?: 'reflex' | 'signal';
+  /** the price it was decided against, for the journal; default: the best level of the book it was sized on */
+  refPrice?: number;
+  exitReason?: ExitReason;
   note: string;
 }
 
@@ -94,6 +97,9 @@ interface FillResult {
   externalId: string;
   error?: string;
 }
+
+/** For the journal only; nothing is priced from it. */
+const decidedAt = (req: OrderRequest) => req.refPrice ?? req.levels[0]?.price;
 
 function paperFill(req: OrderRequest): FillResult {
   if (req.postOnly) return { filled: 0, avgPrice: 0, fee: 0, status: 'open', externalId: '' };
@@ -172,6 +178,8 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
     queueAhead: 0,
     origin: req.origin,
+    refPrice: decidedAt(req),
+    exitReason: req.exitReason,
   });
   await ctx.conn.reducers.upsertOrders({ orders: [row] });
   const ack: LiveAck = await polymarket.placeOrder({ market: vm, outcome: req.outcome, tokenId, side: req.side, price: req.limitPrice, size, orderType: req.orderType, postOnly: req.postOnly });
@@ -260,12 +268,14 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
         avgFillPrice: fill.avgPrice,
         feeUsd: fill.fee,
         note: (fill.error ? `${req.note} | ${fill.error}` : req.note).slice(0, 500),
-        strategy: resting ? (req.plan?.strategy ?? '') : '',
-        targetPrice: resting ? (req.plan?.targetPrice ?? 0) : 0,
-        stopPrice: resting ? (req.plan?.stopPrice ?? 0) : 0,
-        timeStopMicros: resting ? BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n : 0n,
+        strategy: req.plan?.strategy ?? '',
+        targetPrice: req.plan?.targetPrice ?? 0,
+        stopPrice: req.plan?.stopPrice ?? 0,
+        timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
         queueAhead: resting && req.side === 'BUY' ? initialQueueAhead(req.bids ?? [], req.limitPrice) : 0,
         origin: req.origin,
+        refPrice: decidedAt(req),
+        exitReason: req.exitReason,
       }),
     ],
   });
