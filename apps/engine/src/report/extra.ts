@@ -11,6 +11,7 @@ import { evidenceSection } from './evidence';
 import { trialsSection } from './trials';
 import { restingSection } from './resting';
 import { adaptiveBandSection } from './bands';
+import { carryVerified, optionsImplied, violations } from './closers';
 
 export interface ExtraSection<R> {
   /** key in ReportData.extra */
@@ -36,4 +37,7 @@ export const EXTRA_SECTIONS: ExtraSection<any>[] = [
   trialsSection,
   restingSection,
   adaptiveBandSection,
+  carryVerified,
+  violations,
+  optionsImplied,
 ];

@@ -354,6 +354,13 @@ Three things run beside the news pipeline, all as ordinary `agent_task` work:
   Net = rewards + fill PnL + the last inventory mark at the bid after the
   exit fee; no rate or verdict is given below 250 market-days, 20 events and
   20 days (about a month at the default).
+- **Shadow recorders** ask one question each, never trade, and stop once they have
+  an answer. `structural` also writes every carry favourite with the settlement
+  reflex's verdict (#88). `violations` scans every 5 minutes for 7 days for sets
+  and ladders of markets that contradict each other: the full event list every 2
+  hours (about 45 MB compressed), otherwise 100–200 small price requests a scan.
+  `options-implied` compares BTC and ETH threshold markets with Deribit's option
+  smile every hour (about 3,500 `path_band` rows a day).
 - **`equity-links` / `equity-scan` / `equity-score`** (`equities/`) read SEC
   10-K filings for supplier → customer links, turn a customer's move into a
   lagged signal on its supplier, screen recent IPOs by fixed rules, and score

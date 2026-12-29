@@ -200,7 +200,8 @@ export const forecastPaths: Handler = async ctx => {
   const madeAtMin = Math.floor(madeAtMs / 60_000);
   const fullMin = Math.round((horizon * stepSec) / 60);
   const lastSample = new Map<string, number>();
-  for (const b of ctx.conn.db.pathBand.iter()) lastSample.set(b.conditionId, Math.max(lastSample.get(b.conditionId) ?? 0, b.madeAtMin));
+  // other recorders (options-implied.ts) write bands on the same markets at their own horizon
+  for (const b of ctx.conn.db.pathBand.iter()) if (b.horizonMin === fullMin) lastSample.set(b.conditionId, Math.max(lastSample.get(b.conditionId) ?? 0, b.madeAtMin));
   // a new sample starts when the previous one has run its course, so scored windows never overlap
   const sampled = new Set(series.filter(s => madeAtMin - (lastSample.get(s.id) ?? 0) >= fullMin).map(s => s.id));
   const challenger = config.modal.challenger;

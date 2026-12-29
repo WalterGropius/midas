@@ -16,6 +16,8 @@ import { scanCatalysts } from './intel/catalysts';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
+import { scanOptionsImplied } from './intel/options-implied';
+import { scanViolations } from './intel/violations';
 import { ShadowBook } from './intel/shadowbook';
 import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
@@ -64,6 +66,8 @@ const HANDLERS: Record<string, Handler> = {
   forecast: forecastPaths,
   structural: scanStructural,
   catalysts: scanCatalysts,
+  violations: scanViolations,
+  'options-implied': scanOptionsImplied,
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,

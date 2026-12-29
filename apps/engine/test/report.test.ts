@@ -21,6 +21,7 @@ function fakeConn(tables: Record<string, any[]> = {}): Conn {
     get: (_t, name: string) => ({
       iter: () => (tables[name] ?? []).values(),
       key: { find: (k: string) => (tables[name] ?? []).find(r => r.key === k) },
+      id: { find: (k: unknown) => (tables[name] ?? []).find(r => r.id === k) },
     }),
   });
   return { db } as unknown as Conn;

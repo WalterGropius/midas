@@ -38,3 +38,8 @@ export * from './counterfactual';
 export * from './valuehold';
 export * from './shortfall';
 export * from './pooling';
+export * from './carryverify';
+export * from './consistency';
+export * from './violations';
+export * from './implied';
+export * from './optionsedge';

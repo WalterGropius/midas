@@ -230,6 +230,14 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   on every resolution, so only `MKT` may use it.
 - Kalshi's order book has no timestamp; Manifold's `lastBetTime` is the last
   trade against the pool (2026-12-29).
+- CLOB `POST /prices` and `POST /books` need no key (2026-12-29): `/prices`
+  answered 500 entries and refused 1,000; BUY is the best bid, SELL the best ask,
+  "0" an empty side. Ladder wording: a bare "hit X" does not say which way it
+  nests; "hit (low) X" nests downwards.
+- **Deribit** (2026-12-29): `public/get_book_summary_by_currency?currency=BTC&kind=option`
+  returns the whole chain without a key; `mark_iv` is in percent and
+  `underlying_price` is that expiry's forward. Its policy asks clients to avoid
+  redundant calls; we make 2 an hour.
 - Calendar sources (`intel/catalyst-sources.ts`): FOMC page (statement 2 p.m.
   New York time on the last day), New York Fed calendar (current month only) and
   the OMB release schedule, copied once a year (the engine warns 45 days before
@@ -398,6 +406,13 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   new results mix. It gives no rate or verdict below 250 market-days, 20
   events and 20 days. Net = rewards + fill PnL + last inventory mark; never
   add `markoutUsd`.
+- Shadow recorders judge themselves by rules fixed on 2026-12-29
+  (`docs/strategy/2026-12-29-closers-preregistered.md`): `intel/carry-shadow.ts`,
+  `intel/violations.ts`, `intel/options-implied.ts`. None trades. Each writes its
+  verdict once to `strategy_trial` and stops; a changed rule needs a new trial id.
+  Candidates live in `shadow_candidate` as they were found, because `opportunity`
+  is replaced on every scan. A heuristic reflex answer is never a verdict
+  (`isModelVerdict`).
 - Reflex coaching and agent evolution accept a change only when it wins on
   held-out, ground-truth cases at 95% confidence. `news.relevance` and
   `news.urgency` are selection-biased and never calibrated or retuned from
