@@ -182,5 +182,8 @@ describe('venue fills reported to two processes', () => {
     const held = [...conn.db.position.iter()].filter(p => p.sessionId === id);
     expect(held).toHaveLength(1);
     expect(held[0].shares).toBeCloseTo(20 * N, 6);
+    // both engines leave their comparisons in the record, and found nothing wrong
+    await vi.waitFor(() => expect([...conn.db.reconcileDay.iter()].filter(r => r.sessionId === id)).toMatchObject([{ mismatches: 0, checks: expect.any(Number) }]));
+    expect([...conn.db.reconcileDay.iter()].find(r => r.sessionId === id)!.checks).toBeGreaterThanOrEqual(N);
   });
 });

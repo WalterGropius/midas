@@ -286,7 +286,7 @@ export class Reconciler {
     this.shortSince.delete(o.ref);
     if (state?.state === 'live') return this.write(o, 'open', sum);
     // finished, and its trades add up
-    if (state) this.count(o.sessionId, { checks: 1 });
+    if (state && Number.isFinite(state.matched)) this.count(o.sessionId, { checks: 1 });
     const all = o.side === 'BUY' ? sum.notional >= 0.98 * o.size * o.price || sum.shares >= o.size - 0.01 : sum.shares >= o.size - 0.01;
     await this.write(o, sum.shares <= 0 ? 'cancelled' : all ? 'filled' : 'partial', sum);
   }
@@ -328,7 +328,7 @@ export class Reconciler {
     try {
       await withTimeout(Promise.all(bids.map(o => this.pull(o, 'position is being sold'))), PULL_WAIT_MS, 'cancel');
     } catch (err) {
-      log.warn('could not take our own bid down before an exit; the next pass will', { err: String((err as Error)?.message ?? err) });
+      log.warn('could not take our own bid down before an exit; it may still fill', { err: String((err as Error)?.message ?? err) });
     }
   }
 
@@ -337,7 +337,7 @@ export class Reconciler {
     if (this.row(o.ref)?.status !== 'open') return;
     const avg = sum.shares > 0 ? sum.notional / sum.shares : 0;
     if (o.status === status && Math.abs(o.filledSize - sum.shares) < 1e-9 && Math.abs(o.avgFillPrice - avg) < 1e-9) return;
-    const why = status === 'open' ? undefined : this.pulled.get(o.ref);
+    const why = status === 'open' || status === 'filled' ? undefined : this.pulled.get(o.ref);
     if (status !== 'open') this.pulled.delete(o.ref);
     const note = why ? `${o.note} | pulled: ${why}`.slice(0, 500) : o.note;
     await this.ctx.conn.reducers.upsertOrders({ orders: [{ ...o, status, note, filledSize: sum.shares, avgFillPrice: avg, feeUsd: sum.fee }] });

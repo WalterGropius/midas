@@ -150,8 +150,9 @@ export const config = {
     requireReadiness: bool('MIDAS_LIVE_REQUIRE_READINESS', true),
     maxOrderUsd: num('MIDAS_LIVE_MAX_ORDER_USD', 25),
     maxSessionBankrollUsd: num('MIDAS_LIVE_MAX_BANKROLL_USD', 500),
-    // OWNER ONLY, leave off: lets live orders rest on the book. Agents never turn this on.
-    // Every fill of a resting order is adverse until the shadow book says otherwise.
+    // OWNER ONLY, leave off: one of the things a live order needs to rest on the book. Agents
+    // never turn this on, and alone it does nothing: trade/resting.ts also wants its three
+    // conditions met (npm run report lists them).
     restingOrders: bool('MIDAS_LIVE_RESTING_ORDERS', false),
     // how often fills, open orders and positions are read back from the venue
     reconcileSec: num('MIDAS_LIVE_RECONCILE_SEC', 30),
