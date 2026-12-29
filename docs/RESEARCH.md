@@ -35,8 +35,8 @@ live only behind a readiness gate — with the intelligence layered on top.
 
 ## What MIDAS has measured itself
 
-Measured 2026-12-21 on public market data; intervals are 95%. Nothing below
-shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
+Measured 2026-12-21 and 2026-12-29 on public market data; intervals are 95%.
+Nothing below shows an edge that could be traded today. Sources: `scripts/skeptic/RESULTS.md`,
 `docs/research/2026-12-21-sota.md`, and the `backtest_run` rows a run stores.
 
 | Question | Result | n | Verdict |
@@ -61,9 +61,17 @@ shows an edge. Sources: `scripts/skeptic/RESULTS.md`,
 | Mid-range calibration at 48 h of market age, buy NO | +3.14 points [+1.49, +4.84] on midpoints; clean subset +0.39 [−2.21, +3.09] gross, −0.84 net | 3,017 markets / 1,095 events; clean 1,148 / 530 | **a false pass**: it sits in untradable midpoints |
 | Long-dated YES premium, buy NO and hold (two fresh half-years) | +8.18 [+4.34, +11.42] and +7.44 [+3.66, +11.05] points on **midpoints** | 1,534 markets / 821 events and 867 / 500 | a finding, **not an edge and not a strategy** (see the review in the next row) |
 | …adversarial review, at the NO price takers actually paid | +6.16 points [+1.11, +11.12]; at the mid with ≥ $1K traded before entry the interval includes zero (n = 148) | 233 markets / 165 events | the mispricing survives, **the trade as specified does not**: at 3% per position the 15% drawdown switch trips in 19 of 19 start months (losses resolve in a median 46 days, wins in 103); capacity ≈ $16K a month. Next: maker-side NO and small sizing (#86, #87), not adoption |
+| A band that learns its width per horizon (2026-12-29, `research/2026-12-29-bands.md`) | pinball −3.4% [−5.0%, −1.9%] against the walk, coverage 79.8% vs 87.0%; but only 45% of prices that *moved* within 30 min, against the walk's 70% | 33,512 cases, 94 events, last 14 of 28 days | **not accepted**: it fails the moved-price rule fixed before the run |
+| Chronos-3-base against the walk / against TimesFM (CPU screen) | −5.5% [−15.4%, +0.3%] / −1.3% [−5.6%, +3.1%] | 1,166 cases, 46 events | null |
+| Per-horizon walk fitted on pinball (#97) | scales 0.42 at 30 min, 0.58 at 120 min; evaluation block 2026-12-30 to 2027-01-12 | 8,316 fitting moments | **pending**: one run, due from 2027-01-13; expected to fail the moved-price guard |
+| Is the market price itself calibrated 48 h after opening? | Brier 0.1507 [0.1401, 0.1618], log-odds slope 0.99 [0.89, 1.12] | 1,325 events, 38 of them over $10,000 traded | rescaling the price alone gains nothing |
+| ECE < 0.05 as a live gate (simulated) | a calibrated forecaster passes 34% of the time at 300 markets, one that is 5 points off still 47% at 2,000 | 3,000 runs a cell | **replaced** by an equivalence test: 30% and 18% (`research/2026-12-29-calibration-gate.md`) |
+| Judging every trial alone at 95% (simulated) | 50 variants without an edge: something promoted in 96% of searches; with the trial count 4.6% | 2,000 searches | replaced by the counted bar (`core/trials.ts`) |
+| Customer names in 10-K filings → tickers | 117 resolved, 0 wrong companies, 1 wrong relationship (since fixed) | 2,591 held-out filings of 2019 | usable; the trading rule on top is still untested |
+| Second model family, learned weights, market weight per bucket, search source | not run | 0 | needs a model key and resolved forecasts; pre-registered in `scripts/pooling/PREREGISTRATION.md` |
 | News feeds, one live hour | 9 of 10 feeds never failed; `cnbc:top` answered 403 every time; lag measurable on 10 items (`bloomberg:markets` median 331 s, n = 6) | 118 rounds, 10 feeds | too few dated items for a lag figure |
 
-The last four rows come from `docs/strategy/2026-12-21-where-edge-could-come-from.md`
+The structural, long-dated and feed rows of 2026-12-21 come from `docs/strategy/2026-12-21-where-edge-could-come-from.md`
 (with its stop list) and the P15 feed run. **A backtest priced at a midpoint
 without a spread control can produce a significant, pre-registered, false
 pass** — one did here, and the carry numbers above are midpoint-priced too.
@@ -83,7 +91,7 @@ could not be filtered historically, and the 0.25¢ half-spread flatters it
 | LLMs that see the crowd do worse than a formula combining blind estimates with the crowd (Schoenegger S2) | forecasters never see the price; combination by formula | `intel/common.ts` `marketBlock`, `prompts.ts` METHOD |
 | Market is the prior: 4:1 crowd:model optimal (Halawi); fitted w=0.33 (AIA) | `modelTrust` default 0.25, blend in log-odds | `core/aggregate.ts` `blendWithMarket`, `core/risk.ts` |
 | 6–10 samples; log-odds trimmed mean/median; never an LLM aggregator | swarm K=6 default, trimmed log-odds pooling | `core/aggregate.ts`, `intel/swarm.ts` |
-| same-model errors correlate ρ≈0.7 | optional second model family via AI Gateway or OpenRouter | `llm/alt.ts`, `MIDAS_ALT_MODELS` |
+| same-model errors correlate ρ≈0.7 | one non-Gemini seat by default when a gateway key is set; weights learned per line-up | `llm/alt.ts`, `MIDAS_ALT_MODELS` |
 | recalibrate before fusing; slope ≈1.5 until data; clip [0.03, 0.97] | Platt calibrator per component; default slope 1.5 | `core/calibration.ts`, `learn/calibrate.ts` |
 | Pro ≫ Flash on probability (Brier 0.134 vs 0.179) | Flash for breadth/triage, Pro supervisor for contested cases (AlphaEvolve pattern) | `intel/deliberate.ts` |
 | supervisor that resolves disagreements (not a free-form aggregate); no homogeneous debate | Pro sees arguments, not a vote; searches; combined at fixed weight | `intel/deliberate.ts` |
@@ -98,7 +106,7 @@ could not be filtered historically, and the 0.25¢ half-spread flatters it
 | consistency/arbitrage is the best-evidenced edge | YES and NO baskets over exclusive outcome sets: scanned across the busiest events, depth-walked, fee- and time-value-aware, executed on paper | `core/arb.ts`, `intel/arb.ts`, `trade/basket.ts` |
 | a reaction trade exits by selling, so it pays the taker fee twice | minimum edge must survive entry and exit fees | `trade/strategies.ts` |
 | TimesFM is a baseline; TimesFM-3 weights non-commercial | TimesFM 2.5 on Modal, logit space; no measured edge over the random walk (#73, #94, #95), so the gate reads the walk's band, which over-covers and is not calibrated | `modal/`, `intel/forecast.ts` |
-| promote to money only after ≥300 resolved, Brier < market, ECE < 0.05, ROI CI > 0 | enforced readiness gate on live orders | `trade/readiness.ts` |
+| promote to money only after ≥300 resolved, Brier < market, calibration shown by interval, ROI CI > 0, all clustered by market, event and day | enforced readiness gate on live orders | `trade/readiness.ts` |
 | HippoRAG 2: PPR damping 0.5, ≤5 specific seeds | graph retrieval | `core/graph.ts`, `memory/graph.ts` |
 | Graphiti: bi-temporal edges, invalidate don't delete; point-in-time reads | `validFrom/createdAt/invalidatedAt`, `asOfMs` everywhere replays run | `spacetimedb/src/schema.ts`, `core/graph.ts` |
 | ACE: playbook bullets with helpful/harmful counts; ground truth only (−3.4 to −3.7 pts without labels) | lessons as nodes, credited by realized outcomes, retracted when harmful ≥ helpful+2 | `learn/score.ts`, `memory/dream.ts` |
@@ -128,7 +136,8 @@ spacetimedb", "measuring gemini's invisible cache", "Multi-Source Correlation",
 - **Byte-stable prompt prefixes** make Gemini's implicit cache the unit
   economics; measure the hit rate.
 - **Multi-source correlation**: independent confirmations compound
-  (1 − Π(1 − cᵢ)) — used as the decision layer's confirmation count.
+  (1 − Π(1 − cᵢ)); those that share a source, or are measured to be right
+  together, count once, at the strongest.
 - **Negative space is informative** (TTPO): reflection targets the confident
   failure, not the whole trajectory.
 - **Genie problem**: optimizers game proxies — hence ground-truth-only fitness,

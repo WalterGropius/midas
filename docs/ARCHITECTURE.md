@@ -12,8 +12,8 @@ flowchart LR
     UI["Next.js UI<br/>sessions · onboarding · intel · memory · ledger"]
   end
   subgraph STDB["SpacetimeDB Maincloud — all state"]
-    T[("28 tables<br/>sessions · markets · news · signals<br/>graph memory · task ledger · calibration")]
-    R["52 reducers<br/>(auth, DAG cascade, housekeeping)"]
+    T[("48 tables<br/>sessions · markets · news · signals<br/>graph memory · task ledger · calibration")]
+    R["76 reducers<br/>(auth, DAG cascade, housekeeping)"]
   end
   subgraph Modal["Modal"]
     E["engine (Node, always-on)<br/>leader loops + ledger workers<br/>control API :8080"]
@@ -101,9 +101,9 @@ sequenceDiagram
 |---|---|---|
 | control | `session`, `session_market`, `seed_file`, `global_flag`, `operator`, `operator_invite`, `session_access`, `session_lease` | humans own money and risk; agents never write them |
 | execution | `agent_task` (the ledger), `engine_heartbeat` | leases, retries, dependency cascade, pausable cognition |
-| artifact | `signal`, `agent_forecast`, `path_forecast`, `decision`, `trade_order`, `position`, `equity_point` | every output traceable to news, agents, gates and a fill |
+| artifact | `signal`, `agent_forecast`, `path_forecast`, `decision`, `trade_order`, `position`, `equity_point`, `catalyst` | every output traceable to news, agents, gates and a fill |
 | graph | `mem_node`, `mem_edge` | bi-temporal, provenance on every edge, reversible merges, point-in-time reads |
-| evaluation | `decision.verdict/reasons`, `calibration_sample`, `calibrator`, `reflex`, `agent` fitness, `evolution_trial`, `path_band`, `backtest_run`, `feed_health`, `shadow_quote(_day)` | only ground truth teaches; ratchet or revert |
+| evaluation | `decision.verdict/reasons`, `calibration_sample`, `calibrator`, `reflex`, `agent` fitness, `evolution_trial`, `path_band`, `band_scale`, `backtest_run`, `feed_health`, `shadow_quote(_day)`, `shadow_candidate`, `decision_score`, `confirm_weight`, `fitted_param`, `strategy_trial`, `reconcile_day` | only ground truth teaches; ratchet or revert |
 
 "Every important output can be traced to an objective, a plan, an artifact, a
 source, a graph path, an evaluator decision, and a bounded execution record."
@@ -128,7 +128,10 @@ parallelism knob: pool sizes per kind (`MIDAS_WORKERS_*`) and extra worker
 containers on Modal (`MIDAS_ROLE=worker`).
 
 Task kinds: `triage`, `swarm`, `deliberate`, `decide`, `reflect`, `calibrate`,
-`forecast`, `wiki`, `dream`, `evolve`, `coach`, `arb`.
+`forecast`, `wiki`, `dream`, `evolve`, `coach`, `arb`, `structural`, `catalysts`
+(scheduled events, 6 h), `decision-score` (30 min), `confirm-weights` (6 h),
+`pool-fit` (12 h), `evidence-trial` (daily), `digest`, the equity tasks and the
+shadow recorders below.
 
 ## Memory
 
@@ -157,26 +160,36 @@ Task kinds: `triage`, `swarm`, `deliberate`, `decide`, `reflect`, `calibrate`,
 
 `apps/engine/src/trade/decide.ts`, per (signal × session):
 
-1. Fresh YES/NO books from the venue.
+1. Fresh YES/NO books from the venue, refused as `stale_book` when read more
+   than 5 s ago. News is dated by the event it reports when the text says so.
 2. Candidates: **reaction** (trade the predicted move; skip if ≥50% already
    happened; exit on target/stop/time/exit-reflex) and **value** (market-
    blended fair value at trust ≈0.25; mid in [0.15, 0.85]; ≥72 h to
    resolution; hurdle = minEdge + half-spread + fee + 1.5× ensemble spread;
    ≥70% of forecasters on the side; post-only maker orders).
 3. Gates: global halt, session status, live triple-gate, opposite position,
-   max open positions, circuit breakers, event-cluster cap, independent
-   confirmations ≥2 (Pro, swarm agreement, analogs, System-1 direction, price
-   momentum, path forecast).
+   max open positions, circuit breakers, event-cluster cap, a scheduled event
+   inside a reaction trade's window, and confirmations: ≥2, at least one from
+   outside the headline (analogs, price momentum, an independent outlet, a
+   primary source). Pro, swarm and System-1 all read the headline and count once.
 4. Size: fractional Kelly × confirmation confidence, walked through the book,
    capped by per-market / gross / cash / 20%-of-depth limits.
-5. Record the decision with every reason, then execute (paper simulates
+5. Record the decision: every reason with its code, the status, the plan and
+   what was known (book, ages, who confirmed). Then execute (paper simulates
    fills against the real book including taker fees; resting maker orders
    fill only when the market trades through).
 
-Portfolio loop: mark to the bid, settle resolutions, exits, daily-loss pause,
-drawdown kill switch, equity curve.
+A status is `approved`, `skip` (a hard rule), `blocked` (data missing: alerted,
+tried once more after a minute) or `wait` (a condition that can pass: tried up to
+twice more). A recheck is a new `decide` task that runs all five steps again.
+Every decision is scored later against what the market did (`decision_score`),
+so the report can say what each gate saved or cost; nothing acts on that number.
 
-What the wave added to this plane:
+Portfolio loop: mark to the bid, settle resolutions, exits (target, stop, time,
+exit reflex, and a value position whose newer forecasts argue against it),
+daily-loss pause, drawdown kill switch, equity curve.
+
+What wave 1 added to this plane:
 
 - **Session lock across processes.** `sessionLock` is a mutex, then the
   `session_lease` row (TTL 15 s, renewed every 5 s, wait at most 30 s, then
@@ -193,7 +206,9 @@ What the wave added to this plane:
   a forecaster, ignores one older than `MIDAS_BAND_MAX_AGE_MIN`, and uses the
   random walk's band until the model beats it out of sample
   (`core/pathscore.ts`). `path_forecast.model` reads "…, band
-  logit-random-walk" when the line is the model's and the band is not.
+  logit-random-walk" when the line is the model's and the band is not. A third
+  band, `walk-adaptive`, learns its width per horizon inside `scorePathBands`
+  (`band_scale`) and is held to a stricter rule (`acceptBand`).
 - **The tape has both tokens.** A trade prints on the token the taker traded,
   so the hub subscribes to YES and NO and restates NO prints in YES terms
   (`market/tape.ts`). Paper resting orders fill from that tape with a queue
@@ -202,7 +217,12 @@ What the wave added to this plane:
   booked only from venue trade records through `bookVenueFill`, keyed
   `<tradeId>:<orderId>`; a disagreement between wallet and ledger pauses the
   session with `reconcile: …`. Built against a faked venue; not yet run with
-  a real account.
+  a real account. Every comparison is counted per day in `reconcile_day`.
+- **Live resting orders** (`trade/resting.ts`) are built and shut: they need the
+  owner's flag and three conditions read from the ledger at order time and on
+  every reconcile pass. An order that loses its permission, its session, its
+  market or its 6 hours is pulled; a global halt pulls all of them at once.
+- **Live reflex trades** wait for their own paper record (`trade/reflex-gate.ts`).
 - **Halt.** Engaging the global halt is open to the UI, HTTP, Telegram and
   MCP; releasing it needs an admin (UI, or `MIDAS_ADMIN_TOKEN`).
 - **Budgets.** LLM spend is read from `llm_usage` across workers per UTC day.
@@ -223,6 +243,13 @@ What the wave added to this plane:
   weight. Caveat: on an unresolved market a forecaster who is right against
   an unmoved price scores negative; separating the two needs a `resolved`
   column on the stored case.
+- **Trials are counted** (`core/trials.ts`, `learn/trials.ts`): agent rewrites,
+  reflex rewrites, backtests and fits each belong to a family in
+  `strategy_trial`, and the bar rises with every try, so an endless search has a
+  5% chance in total of promoting something without an edge.
+- **Fitted weights** (`learn/pooling.ts`): weights of the model families, the
+  extremizing slope and the model's weight against the price per liquidity and
+  time bucket, from resolved questions only; used once they win on later ones.
 - **Reflex coach**: a rewrite is kept only when it wins on held-out
   ground-truth cases; the scoreboard is `evolution_trial` rows with decision
   `measured`. `news.relevance` and `news.urgency` are never retuned from
@@ -269,7 +296,7 @@ position, and its legs stay out of the readiness gate's trade sample.
 ## Code map
 
 ```
-spacetimedb/src/            schema.ts (40 tables) · index.ts (66 reducers) · access.ts (who may read what)
+spacetimedb/src/            schema.ts (48 tables) · index.ts (76 reducers) · access.ts (who may read what)
 packages/core/src/          pure, tested math: prob, aggregate, calibration,
                             kelly, arb (baskets), risk, graph (PPR), reaction, reflex,
                             evolution (Pareto + ratchet), seed folders
