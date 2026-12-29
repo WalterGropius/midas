@@ -70,6 +70,42 @@ export function avgDailyDollarVolume(bars: readonly DailyBar[], asOfMs: number, 
   return v.reduce((s, b) => s + b.close * (b.volume as number), 0) / v.length;
 }
 
+/** Returns needed before even a cautious volatility means anything: the five sessions of an IPO base and the breakout. */
+const MIN_NEW_LISTING_RETURNS = 5;
+
+export interface SizingRisk {
+  dailyVol: number;
+  avgDailyDollarVolume: number;
+  /** measured on fewer than 20 returns, so both numbers are deliberately pessimistic */
+  newListing: boolean;
+}
+
+/**
+ * Volatility and dollar volume for sizing. A name with 20 daily returns is
+ * measured the usual way. A new listing has fewer, and the IPO playbook usually
+ * decides then, on a breakout it will not chase later. So it is sized on what
+ * there is, at the bad end of the uncertainty: the 95% upper bound of the
+ * standard deviation given that few returns (2.4 times the estimate after 5
+ * returns, 1.4 times after 19), and the thinnest day since listing day, whose
+ * own volume is allocations being flipped. Undefined when that is unknown too.
+ */
+export function sizingRisk(bars: readonly DailyBar[], asOfMs: number): SizingRisk | undefined {
+  const vol = dailyVolatility(bars, asOfMs);
+  if (vol !== undefined) {
+    const adv = avgDailyDollarVolume(bars, asOfMs);
+    return pos(vol) && adv !== undefined ? { dailyVol: vol, avgDailyDollarVolume: adv, newListing: false } : undefined;
+  }
+  const v = visibleBars(bars, asOfMs);
+  const n = v.length - 1;
+  const later = v.slice(1);
+  const seen = n >= MIN_NEW_LISTING_RETURNS ? dailyVolatility(bars, asOfMs, n) : undefined;
+  if (!pos(seen) || !later.every(b => pos(b.volume))) return undefined;
+  const df = n - 1;
+  // 5% quantile of chi-square (Wilson–Hilferty; within 3% of the exact value from df = 4 up)
+  const chi = df * (1 - 2 / (9 * df) - 1.645 * Math.sqrt(2 / (9 * df))) ** 3;
+  return { dailyVol: seen * Math.sqrt(df / chi), avgDailyDollarVolume: Math.min(...later.map(b => b.close * (b.volume as number))), newListing: true };
+}
+
 // ───────────────────────── customer momentum ─────────────────────────
 
 export interface SupplyLink {

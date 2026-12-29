@@ -9,6 +9,7 @@ import {
   filingText,
   hadName,
   latestFilings,
+  linksFromMentions,
   loadTickerIndex,
   normalizeCompanyName,
   parseNameLookup,
@@ -168,6 +169,23 @@ describe('customer-concentration extraction', () => {
     none('Sales to customers located outside of the United States represented 29.1% of net sales.');
     none('Revenues from data center products represented 47.9% of our revenues.');
     none('Acme accounted for 140% of our revenue.');
+  });
+
+  // Every rule that says "not a customer" was written after a wrong ticker in
+  // a real filing; these are the filings.
+  it('resolves customers of fifteen more real filings without one wrong ticker', () => {
+    const corpus = JSON.parse(fixture('sec-10k-corpus.excerpts.json')) as {
+      tickers: object;
+      filings: { file: string; cik: number; filer: string; why: string; links: [string, number | null][]; unresolved: string[] | null; excerpt: string[] }[];
+    };
+    const index = buildTickerIndex(parseTickerFile(corpus.tickers));
+    expect(corpus.filings).toHaveLength(15);
+    for (const f of corpus.filings) {
+      const filing = { cik: f.cik, form: '10-K', accession: '', filingDate: '', reportDate: '', asOfMs: 0, url: '' };
+      const r = linksFromMentions(f.filer, filing, extractCustomerMentions(f.excerpt.join(' ')), index);
+      expect(r.links.map(l => [l.customer, l.revenueShare ?? null]), `${f.file}: ${f.why}`).toEqual(f.links);
+      if (f.unresolved) expect(r.unresolved.map(u => u.name), f.file).toEqual(f.unresolved);
+    }
   });
 
   it('turns a filing into links, and a newer 10-Q updates them', async () => {
@@ -353,6 +371,27 @@ describe('daily bars', () => {
       expect(calls[0].url).toContain('adjustment=all');
       expect(calls[0].headers).toEqual({ 'APCA-API-KEY-ID': 'id', 'APCA-API-SECRET-KEY': 'secret' });
       expect(calls[0].url).not.toContain('secret');
+    } finally {
+      [e.alpacaKeyId, e.alpacaSecretKey] = saved;
+    }
+  });
+
+  it('reads the whole market where the plan has it, and IEX alone otherwise', async () => {
+    const e = config.equities;
+    const saved = [e.alpacaKeyId, e.alpacaSecretKey];
+    [e.alpacaKeyId, e.alpacaSecretKey] = ['id', 'secret'];
+    try {
+      const now = Date.now();
+      const today = Math.floor(now / 86_400_000) * 86_400_000;
+      const body = JSON.stringify({ bars: [{ t: new Date(today - 86_400_000).toISOString(), o: 100, h: 104, l: 99, c: 101, v: 5 }] });
+      const full = fakeFetch({ 'feed=sip': body });
+      expect((await loadBars('FN', { fetch: full.fetchFn, nowMs: now })).series?.bars).toHaveLength(1);
+      // the free plan refuses the newest quarter of an hour
+      expect(now - Date.parse(new URL(full.calls[0].url).searchParams.get('end')!)).toBeGreaterThan(15 * 60_000);
+      const free = fakeFetch({ 'feed=sip': { status: 403, body: 'subscription does not permit' }, 'feed=iex': body });
+      expect((await loadBars('FN', { fetch: free.fetchFn, nowMs: now })).series?.bars).toHaveLength(1);
+      const down = fakeFetch({ 'feed=sip': { status: 500, body: '' }, 'feed=iex': body });
+      expect((await loadBars('FN', { fetch: down.fetchFn, nowMs: now })).series).toBeUndefined();
     } finally {
       [e.alpacaKeyId, e.alpacaSecretKey] = saved;
     }

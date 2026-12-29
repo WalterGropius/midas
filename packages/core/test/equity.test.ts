@@ -13,6 +13,7 @@ import {
   selectCustomerMomentum,
   simulateFill,
   sizeEquityPosition,
+  sizingRisk,
   splitRatio,
   trailingReturn,
   visibleBars,
@@ -35,6 +36,39 @@ const bar = (n: number, close: number, o: Partial<DailyBar> = {}): DailyBar => (
   ...o,
 });
 const series = (closes: number[]) => closes.map((c, n) => bar(n, c));
+
+describe('risk numbers for sizing', () => {
+  const wave = (n: number) => Array.from({ length: n }, (_, i) => bar(i, i % 2 ? 103 : 100, { volume: i === 3 ? 200_000 : 1_000_000 }));
+  const at = (n: number) => session(n - 1) + DAY_MS;
+
+  it('are the usual ones once 20 returns exist', () => {
+    const r = sizingRisk(wave(21), at(21))!;
+    expect(r.newListing).toBe(false);
+    expect(r.dailyVol).toBe(dailyVolatility(wave(21), at(21)));
+    expect(r.avgDailyDollarVolume).toBe(avgDailyDollarVolume(wave(21), at(21)));
+  });
+
+  it('are pessimistic for a new listing, less so with every session', () => {
+    const vol = (n: number) => sizingRisk(wave(n), at(n))!.dailyVol;
+    const seen = (n: number) => dailyVolatility(wave(n), at(n), n - 1)!;
+    // the 95% bound of a standard deviation: sqrt(df / chi-square 5% quantile), 0.711 at 4 and 9.390 at 18
+    expect(vol(6) / seen(6)).toBeCloseTo(Math.sqrt(4 / 0.711), 1);
+    expect(vol(20) / seen(20)).toBeCloseTo(Math.sqrt(18 / 9.39), 1);
+    expect(vol(6)).toBeGreaterThan(vol(12));
+    expect(vol(20)).toBeGreaterThan(sizingRisk(wave(21), at(21))!.dailyVol);
+    // the thinnest day, not the average
+    expect(sizingRisk(wave(8), at(8))).toMatchObject({ newListing: true, avgDailyDollarVolume: 103 * 200_000 });
+    // listing day is not a day like the others
+    expect(sizingRisk([bar(0, 100, { volume: 1 }), ...wave(8).slice(1)], at(8))!.avgDailyDollarVolume).toBe(103 * 200_000);
+  });
+
+  it('are unknown without enough sessions, volume or movement', () => {
+    expect(sizingRisk(wave(5), at(5))).toBeUndefined();
+    expect(sizingRisk(wave(8).map(b => ({ ...b, volume: 0 })), at(8))).toBeUndefined();
+    expect(sizingRisk(Array.from({ length: 8 }, (_, i) => bar(i, 100)), at(8))).toBeUndefined();
+    expect(sizingRisk([], at(8))).toBeUndefined();
+  });
+});
 
 describe('bars are point-in-time', () => {
   const bars = series([100, 101, 102, 103]);

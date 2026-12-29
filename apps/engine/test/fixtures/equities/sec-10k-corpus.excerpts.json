@@ -1,0 +1,360 @@
+{
+ "source": "Sentences of real 10-K filings from EDGAR-CORPUS (huggingface.co/datasets/eloukas/edgar-corpus, Apache-2.0), read 2026-12-29. Expected links judged by hand. Company names, tickers and CIKs from data.sec.gov/submissions, same day.",
+ "tickers": [
+  {
+   "cik_str": 1018724,
+   "ticker": "AMZN",
+   "title": "AMAZON COM INC"
+  },
+  {
+   "cik_str": 104169,
+   "ticker": "WMT",
+   "title": "Walmart Inc."
+  },
+  {
+   "cik_str": 320193,
+   "ticker": "AAPL",
+   "title": "Apple Inc."
+  },
+  {
+   "cik_str": 12927,
+   "ticker": "BA",
+   "title": "BOEING CO"
+  },
+  {
+   "cik_str": 936468,
+   "ticker": "LMT",
+   "title": "LOCKHEED MARTIN CORP"
+  },
+  {
+   "cik_str": 354950,
+   "ticker": "HD",
+   "title": "HOME DEPOT, INC."
+  },
+  {
+   "cik_str": 60667,
+   "ticker": "LOW",
+   "title": "LOWES COMPANIES INC"
+  },
+  {
+   "cik_str": 721371,
+   "ticker": "CAH",
+   "title": "CARDINAL HEALTH INC"
+  },
+  {
+   "cik_str": 927653,
+   "ticker": "MCK",
+   "title": "MCKESSON CORP"
+  },
+  {
+   "cik_str": 707549,
+   "ticker": "LRCX",
+   "title": "LAM RESEARCH CORP"
+  },
+  {
+   "cik_str": 6951,
+   "ticker": "AMAT",
+   "title": "APPLIED MATERIALS INC /DE"
+  },
+  {
+   "cik_str": 909832,
+   "ticker": "COST",
+   "title": "COSTCO WHOLESALE CORP /NEW"
+  },
+  {
+   "cik_str": 320187,
+   "ticker": "NKE",
+   "title": "NIKE, Inc."
+  },
+  {
+   "cik_str": 1563190,
+   "ticker": "COMP",
+   "title": "Compass, Inc."
+  },
+  {
+   "cik_str": 715787,
+   "ticker": "TILE",
+   "title": "INTERFACE INC"
+  },
+  {
+   "cik_str": 356037,
+   "ticker": "CSPI",
+   "title": "CSP INC /MA/"
+  },
+  {
+   "cik_str": 1707753,
+   "ticker": "ESTC",
+   "title": "Elastic N.V."
+  },
+  {
+   "cik_str": 14930,
+   "ticker": "BC",
+   "title": "BRUNSWICK CORP"
+  },
+  {
+   "cik_str": 97476,
+   "ticker": "TXN",
+   "title": "TEXAS INSTRUMENTS INC"
+  },
+  {
+   "cik_str": 47217,
+   "ticker": "HPQ",
+   "title": "HP INC"
+  },
+  {
+   "cik_str": 1803599,
+   "ticker": "CNXC",
+   "title": "Concentrix Corp"
+  }
+ ],
+ "filings": [
+  {
+   "file": "896429_2020.htm",
+   "cik": 896429,
+   "filer": "USAT",
+   "company": "USA Technologies",
+   "why": "the filing says who \"Compass\" is; Compass, Inc. (COMP) is somebody else",
+   "links": [],
+   "unresolved": [
+    "Compass Group USA Inc"
+   ],
+   "excerpt": [
+    "The agreement provides that First Data will provide certain incentive or other payments or credits to the Company during the term of the agreement. Compass/Foodbuy On June 30, 2009, we entered into a Master Purchase Agreement (“MPA”) with Foodbuy, LLC (“Foodbuy”), the procurement company for Compass Group USA, Inc. (“Compass”) and other customers.",
+    "The agreement automatically renews for successive one-year periods unless terminated by either party upon sixty days’ notice prior to the end of any such one-year renewal period. During the fiscal years ended June 30, 2020 and June 30, 2019, Compass represented approximately 16% and 17% of our total revenues, respectively."
+   ]
+  },
+  {
+   "file": "827054_2020.htm",
+   "cik": 827054,
+   "filer": "MCHP",
+   "company": "Microchip Technology",
+   "why": "\"Interface\" is a product line, not Interface, Inc. (TILE)",
+   "links": [],
+   "unresolved": [],
+   "excerpt": [
+    "The average selling price of our microcontroller products is affected by these trends; however, variations in our product and geographic mix of sales can cause wider fluctuations in the average selling price of our microcontroller products in any given period. Analog, Interface, Mixed Signal and Timing Products Sales of our analog, interface, mixed signal and timing products accounted for approximately 28.7% and 28.6% of our net sales in fiscal 2020 and 2019, respectively."
+   ]
+  },
+  {
+   "file": "1177394_2020.htm",
+   "cik": 1177394,
+   "filer": "SNX",
+   "company": "SYNNEX",
+   "why": "HP is a supplier, Concentrix a segment",
+   "links": [],
+   "unresolved": [],
+   "excerpt": [
+    "Our largest OEM supplier is HP. Revenue from the sale of products and services provided by HP represented approximately 12%, 12% and 13% of our consolidated revenue for fiscal years 2020, 2019 and 2018, respectively.",
+    "Concentrix. Our Concentrix segment represented 19%, 20% and 12% of our consolidated revenue in fiscal years 2020, 2019 and 2018, respectively."
+   ]
+  },
+  {
+   "file": "1406666_2020.htm",
+   "cik": 1406666,
+   "filer": "CALX",
+   "company": "Calix",
+   "why": "\"CSP customers\" are a kind of customer, not CSP Inc. (CSPI)",
+   "links": [],
+   "unresolved": null,
+   "excerpt": [
+    "Historically, Lumen has accounted for more than 10% of total revenue, representing 18% of total revenue in 2018 and 15% in 2019. Our efforts to grow our product platforms, add new CSP customers and shift away from low value deployment services have all contributed to Lumen representing 11% of our total revenue in 2020."
+   ]
+  },
+  {
+   "file": "8858_2020.htm",
+   "cik": 8858,
+   "filer": "AVT",
+   "company": "Avnet",
+   "why": "Texas Instruments is a supplier",
+   "links": [],
+   "unresolved": [],
+   "excerpt": [
+    "There were no suppliers from which sales of its products exceeded 10% of consolidated sales during fiscal 2020. During fiscal years 2019 and 2018, Texas Instruments (“TI”) products accounted for approximately 10% and 11% of the Company’s sales, respectively."
+   ]
+  },
+  {
+   "file": "1057060_2020.htm",
+   "cik": 1057060,
+   "filer": "HZO",
+   "company": "MarineMax",
+   "why": "Brunswick builds the boats",
+   "links": [],
+   "unresolved": [],
+   "excerpt": [
+    "We are the nation’s largest retailer of Sea Ray and Boston Whaler recreational boats and yachts which are manufactured by Brunswick Corporation (“Brunswick”). Sales of new Brunswick boats accounted for approximately 33% of our revenue in fiscal 2020."
+   ]
+  },
+  {
+   "file": "1651094_2020.htm",
+   "cik": 1651094,
+   "filer": "ELVT",
+   "company": "Elevate Credit",
+   "why": "\"Elastic\" is a credit product, not Elastic N.V. (ESTC)",
+   "links": [],
+   "unresolved": null,
+   "excerpt": [
+    "The failure of third parties to continue to provide certain key services to us in the current manner and at the current rates would adversely affect our revenues and results of operations. The Elastic line of credit product, which is originated by a third-party lender and contributed approximately 36.8% of our revenues for the year ended December 31, 2020, the Rise loans originated by third-party lenders, which contributed approximately 27.2% of our revenues for the year ended December 31, 2020, and the Today Card originated by a third-party lender, which contributed 0.7% of our revenues for the year ended December 31, 2020, depend in part on the willingness and ability of unaffiliated third-party lenders to make loans to customers."
+   ]
+  },
+  {
+   "file": "895447_2019.htm",
+   "cik": 895447,
+   "filer": "SCVL",
+   "company": "Shoe Carnival",
+   "why": "the sentence before says that Nike is a supplier",
+   "links": [],
+   "unresolved": [],
+   "excerpt": [
+    "We adjust future purchasing decisions based upon the results of this analysis. In fiscal 2018, two branded suppliers, Nike, Inc. and Skechers USA, Inc., collectively accounted for approximately 43% of our net sales. Nike, Inc. accounted for approximately 32% and Skechers USA, Inc. accounted for approximately 11% of our net sales, respectively."
+   ]
+  },
+  {
+   "file": "1652535_2020.htm",
+   "cik": 1652535,
+   "filer": "ICHR",
+   "company": "Ichor",
+   "why": "a list with one figure each",
+   "links": [
+    [
+     "LRCX",
+     0.52
+    ],
+    [
+     "AMAT",
+     0.35
+    ]
+   ],
+   "unresolved": [],
+   "excerpt": [
+    "We are dependent upon a small number of customers, as the semiconductor equipment manufacturer market is highly concentrated with five companies accounting for over 80% of all process tool revenues. For 2020, our two largest customers were Lam Research and Applied Materials, which accounted for 52% and 35% of sales, respectively."
+   ]
+  },
+  {
+   "file": "719274_2020.htm",
+   "cik": 719274,
+   "filer": "GIGA",
+   "company": "Giga-tronics",
+   "why": "one customer per sentence",
+   "links": [
+    [
+     "BA",
+     0.45
+    ],
+    [
+     "LMT",
+     0.19
+    ]
+   ],
+   "unresolved": [],
+   "excerpt": [
+    "defense agencies in fiscal 2020 and fiscal 2019, respectively. During fiscal 2020, the Boeing Company accounted for 45% of our consolidated revenues and was included in the Microsource reporting segment.",
+    "During fiscal 2020, the Boeing Company accounted for 45% of our consolidated revenues and was included in the Microsource reporting segment. A second customer, Lockheed Martin, accounted for 19% of our consolidated revenues during fiscal 2020 and was also included in the Microsource reporting segment."
+   ]
+  },
+  {
+   "file": "772406_2020.htm",
+   "cik": 772406,
+   "filer": "CRUS",
+   "company": "Cirrus Logic",
+   "why": "three years; the latest counts",
+   "links": [
+    [
+     "AAPL",
+     0.79
+    ]
+   ],
+   "unresolved": [],
+   "excerpt": [
+    "For fiscal years 2020, 2019, and 2018, our ten largest end customers, represented approximately 93 percent, 91 percent, and 92 percent, of our sales, respectively. For fiscal years 2020, 2019, and 2018, we had one end customer, Apple, Inc., who purchased through multiple contract manufacturers and represented approximately 79 percent, 78 percent, and 81 percent, of the Company’s total sales, respectively."
+   ]
+  },
+  {
+   "file": "1415684_2019.htm",
+   "cik": 1415684,
+   "filer": "MSLP",
+   "company": "MusclePharm",
+   "why": "short names the filing defines; iHerb is not listed",
+   "links": [
+    [
+     "COST",
+     0.33
+    ],
+    [
+     "AMZN",
+     0.13
+    ]
+   ],
+   "unresolved": [
+    "iHerb"
+   ],
+   "excerpt": [
+    "We rely on a limited number of customers for a substantial portion of our sales, and the loss of or material reduction in purchase volume by any of these customers would adversely affect our sales and operating results. During 2019, our largest customers, Costco, Amazon, and iHerb individually accounted for approximately 33%, 13% and 17%, respectively, of our net revenue.",
+    "Distribution Channels MusclePharm brands are marketed across major global retail distribution channels - Specialty, International and Food, Drug, and Mass (“FDM”). Our largest customers, Costco Wholesale Corporation (“Costco”), Amazon.com, Inc. (“Amazon”), and iHerb, LLC (“iHerb”) accounted for approximately 33%, 13% and 17% of our 2019 net revenue, respectively."
+   ]
+  },
+  {
+   "file": "1519751_2019.htm",
+   "cik": 1519751,
+   "filer": "FBHS",
+   "company": "Fortune Brands Home & Security",
+   "why": "a combined figure is nobody's share",
+   "links": [
+    [
+     "HD",
+     null
+    ],
+    [
+     "LOW",
+     null
+    ]
+   ],
+   "unresolved": [],
+   "excerpt": [
+    "This segment sells directly to kitchen and bath dealers, home centers, wholesalers and large builders. In aggregate, sales to The Home Depot and Lowe’s comprised approximately 36% of net sales of the Cabinets segment in 2019.",
+    "(“The Home Depot”) and Lowe’s Companies, Inc. (“Lowe’s”), each accounted for more than 14% of the Company’s net sales in 2019."
+   ]
+  },
+  {
+   "file": "1337553_2020.htm",
+   "cik": 1337553,
+   "filer": "AERI",
+   "company": "Aerie Pharmaceuticals",
+   "why": "AmerisourceBergen files as Cencora today: unresolved, not guessed",
+   "links": [
+    [
+     "MCK",
+     0.374
+    ],
+    [
+     "CAH",
+     0.324
+    ]
+   ],
+   "unresolved": [
+    "AmerisourceBergen Corporation"
+   ],
+   "excerpt": [
+    "Sales to McKesson Corporation, Cardinal Health, Inc. and AmerisourceBergen Corporation accounted for 37.4%, 32.4% and 28.8% of total revenues, respectively, for the year then ended."
+   ]
+  },
+  {
+   "file": "1668673_2020.htm",
+   "cik": 1668673,
+   "filer": "PETQ",
+   "company": "PetIQ",
+   "why": "",
+   "links": [
+    [
+     "WMT",
+     0.11
+    ]
+   ],
+   "unresolved": [
+    "Chewy.com"
+   ],
+   "excerpt": [
+    "We supply each of these customers on a national basis. Our largest retail customers in 2020 were Chewy.com and Walmart, which represented 31% and 11%, respectively, of our net sales."
+   ]
+  }
+ ]
+}
