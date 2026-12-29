@@ -4,7 +4,7 @@
 // Every number here is hypothetical: nobody held these positions, the exit is
 // a midpoint less half the spread seen at the decision, and the size is
 // ignored. It exists to judge gates, never to be added to a result.
-import { clusterBootstrap } from './backtest';
+import { eventDayBootstrap, utcDay } from './cluster';
 import type { Bar } from './reaction';
 import type { ReasonCode } from './reasons';
 
@@ -155,7 +155,7 @@ export interface GateRow {
   code: string;
   markets: number;
   events: number;
-  /** mean return per $, one observation per market; 95% interval over events */
+  /** mean return per $, one observation per market; widest 95% interval over markets, events and days */
   mean: number;
   low: number;
   high: number;
@@ -174,7 +174,7 @@ const NOT_GATES = new Set(['halt', 'session_not_running']);
  */
 export function gateAttribution(decisions: Iterable<GateDecision>, scores: Iterable<GateScore>, eventOf: (conditionId: string) => string | undefined, changedMs: Partial<Record<string, number>> = GATE_CHANGED_MS): GateRow[] {
   const scored = new Map([...scores].map(s => [s.decisionRef, s.returnPerUsd]));
-  const byCode = new Map<string, Map<string, number[]>>();
+  const byCode = new Map<string, Map<string, { day: number; xs: number[] }>>();
   for (const c of chains(decisions)) {
     // the first attempt is when the trade would have been made
     const d = c.find(x => x.verdict === 'approved') ?? c.find(x => scored.has(x.ref));
@@ -182,15 +182,18 @@ export function gateAttribution(decisions: Iterable<GateDecision>, scores: Itera
     if (!d || value === undefined) continue;
     const code = d.verdict === 'approved' ? 'approved' : d.codes.length === 1 ? d.codes[0] : undefined;
     if (!code || NOT_GATES.has(code)) continue;
-    if (Number(d.createdAt.microsSinceUnixEpoch / 1000n) < (changedMs[code] ?? 0)) continue;
-    const markets = byCode.get(code) ?? new Map<string, number[]>();
-    markets.set(d.conditionId, [...(markets.get(d.conditionId) ?? []), value]);
+    const atMs = Number(d.createdAt.microsSinceUnixEpoch / 1000n);
+    if (atMs < (changedMs[code] ?? 0)) continue;
+    const markets = byCode.get(code) ?? new Map<string, { day: number; xs: number[] }>();
+    // a market refused on several days is filed under the first
+    const m = markets.get(d.conditionId);
+    markets.set(d.conditionId, { day: Math.min(m?.day ?? Infinity, utcDay(atMs)), xs: [...(m?.xs ?? []), value] });
     byCode.set(code, markets);
   }
   return [...byCode]
     .map(([code, markets]) => {
-      const i = clusterBootstrap([...markets].map(([id, xs]) => ({ cluster: eventOf(id) || id, value: xs.reduce((a, b) => a + b, 0) / xs.length })));
-      const row = { code, markets: i.n, events: i.clusters, mean: i.mean, low: i.low, high: i.high };
+      const i = eventDayBootstrap([...markets].map(([id, m]) => ({ market: id, event: eventOf(id) || id, day: m.day, value: m.xs.reduce((a, b) => a + b, 0) / m.xs.length })));
+      const row = { code, markets: i.markets, events: i.events, mean: i.mean, low: i.low, high: i.high };
       return code === 'approved' ? row : { ...row, verdict: gateVerdict(row) };
     })
     .sort((a, b) => Number(b.code === 'approved') - Number(a.code === 'approved') || b.markets - a.markets || (a.code < b.code ? -1 : 1));

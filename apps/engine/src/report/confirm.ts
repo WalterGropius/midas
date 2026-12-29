@@ -29,13 +29,13 @@ export const reflexSection: ExtraSection<ReflexRecord> = {
   title: 'REFLEX TRADES ON PAPER, the record live ones wait for',
   build: conn => ({
     kind: 'result',
-    basis: 'net of fees, open positions at their mark, one observation per event; positions both paths bought are left out',
+    basis: 'net of fees, open positions at their mark, widest interval over markets, events and days; positions both paths bought are left out',
     rows: [reflexRecord(conn.db.position.iter())],
   }),
   render: s =>
     s.rows.flatMap(r => [
       `  ${r.proven ? 'PROVEN: live reflex buys pass this gate' : 'paper-only: live reflex buys are refused'}`,
-      ...(r.events > 0 ? [`  closed ${r.closed}, open ${r.open}, ${usd(r.pnlUsd)} on ${r.events} events: ${usd(r.meanUsd)} per event [${usd(r.lowUsd)}, ${usd(r.highUsd)}]`] : []),
+      ...(r.events > 0 ? [`  closed ${r.closed}, open ${r.open}, ${usd(r.pnlUsd)} on ${r.events} events: ${usd(r.meanUsd)} per position [${usd(r.lowUsd)}, ${usd(r.highUsd)}]`] : []),
       ...r.reasons.map(why => `  - ${why}`),
     ]),
 };

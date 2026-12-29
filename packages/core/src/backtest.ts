@@ -9,7 +9,9 @@
 //
 // Pure functions only; fetching lives in apps/engine/src/backtest.
 import { carryCostPerShare, DEFAULT_CARRY_LIMITS, screenCarry, type CarryLimits } from './carry';
-import { mulberry32 } from './rng';
+import { eventDayBootstrap, utcDay, type BootstrapOptions } from './cluster';
+
+export { clusterBootstrap, type BootstrapOptions, type ClusterValue, type Interval } from './cluster';
 
 const DAY_MS = 86_400_000;
 const EPS = 1e-9;
@@ -71,61 +73,6 @@ export function preNewsMedian(tape: PriceTape, newsMs: number): number | undefin
 }
 
 // ───────────────────────────── intervals ─────────────────────────────
-
-export interface ClusterValue {
-  /** observations that share an outcome share a cluster */
-  cluster: string;
-  value: number;
-}
-
-export interface Interval {
-  mean: number;
-  low: number;
-  high: number;
-  /** observations */
-  n: number;
-  clusters: number;
-}
-
-export interface BootstrapOptions {
-  resamples?: number;
-  /** two-sided coverage, default 0.95 */
-  confidence?: number;
-  seed?: number;
-}
-
-/** Mean with a percentile interval from resampling whole clusters. */
-export function clusterBootstrap(rows: ClusterValue[], opts: BootstrapOptions = {}): Interval {
-  const byCluster = new Map<string, { sum: number; n: number }>();
-  for (const r of rows) {
-    if (!Number.isFinite(r.value)) continue;
-    const c = byCluster.get(r.cluster) ?? { sum: 0, n: 0 };
-    c.sum += r.value;
-    c.n++;
-    byCluster.set(r.cluster, c);
-  }
-  const cs = [...byCluster.values()];
-  const n = cs.reduce((s, c) => s + c.n, 0);
-  if (n === 0) return { mean: 0, low: 0, high: 0, n: 0, clusters: 0 };
-  const mean = cs.reduce((s, c) => s + c.sum, 0) / n;
-  const B = opts.resamples ?? 2000;
-  const tail = (1 - (opts.confidence ?? 0.95)) / 2;
-  const rng = mulberry32(opts.seed ?? 42);
-  const means: number[] = [];
-  for (let b = 0; b < B; b++) {
-    let sum = 0;
-    let m = 0;
-    for (let i = 0; i < cs.length; i++) {
-      const c = cs[Math.floor(rng() * cs.length)];
-      sum += c.sum;
-      m += c.n;
-    }
-    means.push(sum / m);
-  }
-  means.sort((a, b) => a - b);
-  const q = (p: number) => means[Math.min(B - 1, Math.max(0, Math.floor(p * B)))];
-  return { mean, low: q(tail), high: q(1 - tail), n, clusters: cs.length };
-}
 
 /** Wilson score interval for a rate seen in `n` independent trials. */
 export function wilson(rate: number, n: number, z = 1.959964): { low: number; high: number } {
@@ -281,6 +228,8 @@ export function carryReturn(e: CarryEntry, feeRate = e.feeRate): number {
 export interface EdgeRow {
   n: number;
   events: number;
+  /** distinct UTC days of entry */
+  days: number;
   /** entries whose favourite did not pay in full */
   losses: number;
   winRate: number;
@@ -299,7 +248,8 @@ export interface EdgeRow {
 }
 
 /**
- * Win rate against price. Losses are rare here, and a bootstrap over a sample
+ * Win rate against price, with the widest of the intervals that resample
+ * markets, events and entry days. Losses are rare here, and a bootstrap over a sample
  * with none of them reports certainty, so the interval is widened to the
  * Wilson interval with one trial per event whenever that is the wider one.
  */
@@ -308,14 +258,16 @@ export function edgeRow(entries: CarryEntry[], opts: BootstrapOptions = {}): Edg
   const mean = (f: (e: CarryEntry) => number) => (n ? entries.reduce((s, e) => s + f(e), 0) / n : 0);
   const winRate = mean(e => e.payout);
   const meanAsk = mean(e => e.ask);
-  const boot = clusterBootstrap(entries.map(e => ({ cluster: e.event, value: e.payout - e.ask })), opts);
-  const w = wilson(winRate, boot.clusters);
-  const net = clusterBootstrap(entries.map(e => ({ cluster: e.event, value: carryReturn(e) })), opts);
+  const interval = (value: (e: CarryEntry) => number) => eventDayBootstrap(entries.map(e => ({ market: e.market, event: e.event, day: utcDay(e.tMs), value: value(e) })), opts);
+  const boot = interval(e => e.payout - e.ask);
+  const w = wilson(winRate, boot.events);
+  const net = interval(e => carryReturn(e));
   // the same widening, carried into returns: a point of win rate is worth 1/cost of return
   const perPoint = mean(e => 1 / Math.max(EPS, carryCostPerShare(e.ask, e.feeRate)));
   return {
     n,
-    events: boot.clusters,
+    events: boot.events,
+    days: boot.days,
     losses: entries.filter(e => e.payout < 1 - EPS).length,
     winRate,
     meanAsk,

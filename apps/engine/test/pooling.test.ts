@@ -35,7 +35,7 @@ const market: Row = {
   active: true, resolved: false, liquidity: 250_000, endDate: new Date(Date.now() + 30 * DAY).toISOString(),
 };
 
-function swarmWorld(fitted: Row[] = []) {
+function swarmWorld(fitted: Row[] = [], quote = { bid: 0.41, ask: 0.43 }) {
   const written: { signals: Row[]; samples: Row[] } = { signals: [], samples: [] };
   const agents = Array.from({ length: 6 }, (_, i) => ({ id: BigInt(i + 1), name: `a${i}`, persona: 'p', instructions: `style ${i}`, status: 'active', tier: 'flash', niche: 'general', weight: 1 }));
   const ctx: any = {
@@ -54,7 +54,7 @@ function swarmWorld(fitted: Row[] = []) {
       },
     },
     graph: { node: () => undefined, context: () => ({ text: '', lessons: [], lessonKeys: [], prior: { effN: 0, n: 0, mean: 0 } }) },
-    hub: { market: () => market, bars1m: () => [], price: () => ({ mid: 0.42 }), fresh: () => true },
+    hub: { market: () => market, bars1m: () => [], price: () => ({ mid: 0.42, ...quote }), fresh: () => true },
   };
   return { ctx, written };
 }
@@ -107,6 +107,13 @@ describe('a second model family in the swarm', () => {
     const state = JSON.parse(written.samples.find(s => s.component === 'market:resolution')!.state);
     expect(state).toMatchObject({ liquidityUsd: 250_000, weights: { 1: 1, 6: 1 } });
     expect(state.hoursLeft).toBeCloseTo(720, 0);
+  });
+
+  it('gives the live gate no benchmark from a book nobody quotes', async () => {
+    gateway(() => 0.6);
+    const { ctx, written } = swarmWorld([], { bid: 0.02, ask: 0.98 });
+    await run(ctx);
+    expect(written.samples.map(s => s.component)).toEqual(['consensus:resolution']);
   });
 
   it('is weighted as fitted only while the row is in use and the same models answered', async () => {

@@ -97,7 +97,7 @@ describe('live reflex buys', () => {
     vi.restoreAllMocks();
   });
   const record = Array.from({ length: 60 }, (_, i) => ({
-    mode: 'paper', strategy: 'reaction', origin: 'reflex', conditionId: `m${i}`, eventId: `e${i % 30}`, outcome: 'YES', closed: true, realizedPnlUsd: 1 + (i % 3), shares: 0, markPrice: 0.5, costUsd: 0,
+    mode: 'paper', strategy: 'reaction', origin: 'reflex', conditionId: `m${i}`, eventId: `e${i % 30}`, outcome: 'YES', closed: true, realizedPnlUsd: 1 + (i % 3), shares: 0, markPrice: 0.5, costUsd: 0, openedAt: { microsSinceUnixEpoch: BigInt(20_000 + (i % 12)) * 86_400_000_000n },
   }));
   const opened = { session: { mode: 'live', liveApproved: true, bankrollUsd: 100 }, signal: { layer: 'reflex' } };
   // every other live gate open
@@ -135,6 +135,6 @@ describe('live reflex buys', () => {
   it('show their state in the report', () => {
     const text = (positions: any[]) => reflexSection.render(reflexSection.build(decideCtx({ positions }).ctx.conn, 0)).join('\n');
     expect(text([])).toContain('0/50 closed paper reflex trades');
-    expect(text(record)).toMatch(/PROVEN[\s\S]*closed 60, open 0, \$120\.00 on 30 events: \$4\.00 per event \[/);
+    expect(text(record)).toMatch(/PROVEN[\s\S]*closed 60, open 0, \$120\.00 on 30 events: \$2\.00 per position \[/);
   });
 });

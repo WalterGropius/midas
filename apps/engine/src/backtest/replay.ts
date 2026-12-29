@@ -7,17 +7,18 @@
 // the memory its forecasters saw, and re-asking today would need `asOfMs` on
 // every retrieval and a model that has not read the news since.
 import {
-  clusterBootstrap,
   DEFAULT_READINESS_RULES,
   DEFAULT_RISK,
+  eventDayBootstrap,
   preNewsMedian,
   PriceTape,
   reason,
   replayExit,
-  type Interval,
+  type EventDayInterval,
   type ReplayExit,
   type RiskLimits,
   type TapePoint,
+  utcDay,
 } from '@midas/core';
 import type { Market, Signal } from '@midas/stdb-bindings/types';
 import { logger } from '../log';
@@ -31,8 +32,8 @@ import type { BacktestRun } from './store';
 
 const log = logger('backtest');
 const STAKE_USD = 100;
-/** Resampling a handful of trades returns those trades, however lucky they were: below this many events no interval is given. */
-const MIN_EVENTS = DEFAULT_READINESS_RULES.minTradedMarkets;
+/** Resampling a handful of trades returns those trades, however lucky they were: below this many events or days no interval is given. */
+const { minEvents: MIN_EVENTS, minDays: MIN_DAYS } = DEFAULT_READINESS_RULES;
 /** A price older than this is not where the market was. */
 const MAX_PRICE_AGE_MS = 60 * 60_000;
 
@@ -122,8 +123,8 @@ export interface ReplayDetail {
   /** how often each gate was the reason, digits removed */
   blockedBy: Record<string, number>;
   exits: Record<string, number>;
-  /** low and high are absent below MIN_EVENTS */
-  perTrade: Omit<Interval, 'low' | 'high'> & Partial<Pick<Interval, 'low' | 'high'>>;
+  /** low and high are absent below MIN_EVENTS and MIN_DAYS */
+  perTrade: Omit<EventDayInterval, 'low' | 'high'> & Partial<Pick<EventDayInterval, 'low' | 'high'>>;
   halfSpread: number;
   stakeUsd: number;
   notReconstructed: string[];
@@ -147,8 +148,8 @@ export function summarize(strategy: string, outcomes: ReplayOutcome[], halfSprea
     for (const x of xs) m[x] = (m[x] ?? 0) + 1;
     return m;
   };
-  const { low, high, ...point } = clusterBootstrap(trades.map(t => ({ cluster: t.event, value: t.pnlUsd })));
-  const perTrade: ReplayDetail['perTrade'] = point.clusters >= MIN_EVENTS ? { ...point, low, high } : point;
+  const { low, high, ...point } = eventDayBootstrap(trades.map(t => ({ market: t.market, event: t.event, day: utcDay(t.entryMs), value: t.pnlUsd })));
+  const perTrade: ReplayDetail['perTrade'] = point.events >= MIN_EVENTS && point.days >= MIN_DAYS ? { ...point, low, high } : point;
   const detail: ReplayDetail = {
     signals: outcomes.length,
     replayed: outcomes.length - count('no-price'),
@@ -169,7 +170,8 @@ export function summarize(strategy: string, outcomes: ReplayOutcome[], halfSprea
       fromMs,
       toMs,
       trades: trades.length,
-      markets: new Set(trades.map(t => t.market)).size,
+      markets: point.markets,
+      events: point.events,
       pnlUsd: perTrade.mean * trades.length,
       pnlLowUsd: perTrade.low === undefined ? undefined : perTrade.low * trades.length,
       pnlHighUsd: perTrade.high === undefined ? undefined : perTrade.high * trades.length,
@@ -245,10 +247,10 @@ export function replayTable(strategy: string, r: { detail: ReplayDetail; trades:
   for (const [why, n] of Object.entries(d.blockedBy).sort((a, b) => b[1] - a[1]).slice(0, 8)) out.push(`    ${String(n).padStart(5)} × ${why}`);
   if (r.trades.length === 0) out.push('  No trades: there is nothing to say about an edge.');
   else {
-    const { mean, low, high, n, clusters } = d.perTrade;
+    const { mean, low, high, n, events, days } = d.perTrade;
     const interval = low === undefined || high === undefined ? '' : ` [${usd(low)}, ${usd(high)}]`;
-    out.push(`  per trade ${usd(mean)}${interval} after fees, n=${n} trades on ${clusters} events; exits ${JSON.stringify(d.exits)}`);
-    out.push(`  ${low === undefined ? `Too few events for an interval (${clusters}/${MIN_EVENTS}): no edge can be claimed.` : low > 0 ? 'The interval lies above zero.' : 'No edge shown: the interval includes zero or lies below it.'}`);
+    out.push(`  per trade ${usd(mean)}${interval} after fees, n=${n} trades on ${events} events and ${days} days; exits ${JSON.stringify(d.exits)}`);
+    out.push(`  ${low === undefined ? `Too few events or days for an interval (${events}/${MIN_EVENTS} events, ${days}/${MIN_DAYS} days): no edge can be claimed.` : low > 0 ? 'The interval lies above zero.' : 'No edge shown: the interval includes zero or lies below it.'}`);
   }
   out.push('Not reconstructed:', ...d.notReconstructed.map(x => `  - ${x}`));
   return out.join('\n');

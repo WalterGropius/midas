@@ -29,6 +29,7 @@ export function intelCtx(o: { news?: Row; market?: Row; nodes?: Row[]; edges?: R
   const samples: Row[] = o.samples ?? [];
   const forecasts: Row[] = [];
   const params: Row[] = o.params ?? [];
+  const trials: Row[] = [];
   const nodes: Row[] = o.nodes ?? [];
   const edges: Row[] = o.edges ?? [];
   const triaged: Row[] = [];
@@ -46,6 +47,7 @@ export function intelCtx(o: { news?: Row; market?: Row; nodes?: Row[]; edges?: R
       calibrationSample: table(samples, ['component']),
       calibrator: table([], ['component']),
       fittedParam: table(params, ['key', 'kind']),
+      strategyTrial: table(trials, ['id']),
       memNode: table(nodes, ['id', 'key']),
       memEdge: table(edges, ['id']),
     },
@@ -66,6 +68,7 @@ export function intelCtx(o: { news?: Row; market?: Row; nodes?: Row[]; edges?: R
         for (const e of x.edges) if (id(e.srcKey) && id(e.dstKey)) edges.push({ id: BigInt(edges.length + 1), src: id(e.srcKey), dst: id(e.dstKey), createdAt: tsFromMs(Date.now()), ...e });
       },
       recordTrial: async () => {},
+      recordStrategyTrials: async (x: { trials: Row[] }) => void trials.push(...x.trials.map(t => ({ createdAt: tsFromMs(Date.now()), ...t }))),
     },
   } as unknown as Conn;
   const reflex = { prob: 0.9, fire: true, answer: { probs: { up: 0.9, down: 0.05 } } };
@@ -76,7 +79,7 @@ export function intelCtx(o: { news?: Row; market?: Row; nodes?: Row[]; edges?: R
       market: (id: string) => (id === '0xm' ? market : undefined),
       watched: () => new Set(['0xm']),
       bars1m: () => [],
-      price: () => ({ mid: 0.5 }),
+      price: () => ({ mid: 0.5, bid: 0.49, ask: 0.51 }),
       fresh: () => true,
     },
     graph: new GraphMemory(conn),
@@ -84,5 +87,5 @@ export function intelCtx(o: { news?: Row; market?: Row; nodes?: Row[]; edges?: R
     alerts: { send: async () => 0 },
     activity: (a: Row) => void activity.push(a),
   } as unknown as EngineCtx;
-  return { ctx, news, market, signals, samples, params, nodes, edges, triaged, activity };
+  return { ctx, news, market, signals, samples, params, trials, nodes, edges, triaged, activity };
 }

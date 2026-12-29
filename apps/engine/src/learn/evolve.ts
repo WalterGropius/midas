@@ -4,8 +4,10 @@
 //     per-market log scores against the market's own price, let Gemini Pro
 //     rewrite its STYLE from its worst and best markets (reflective mutation),
 //     replay parent and child on held-out markets with point-in-time memory,
-//     keep the child only if a paired bootstrap over markets says it is
-//     better. The held-out split is time-based and never shown to the mutator.
+//     keep the child only if a paired bootstrap over markets, events and days
+//     says it is better, at a bar that rises with every rewrite tried
+//     (learn/trials.ts). The held-out split is time-based and never shown to
+//     the mutator.
 //
 //   coachReflexes — the skateboarder loop: System 1 reacts in milliseconds;
 //     System 2 (Pro) studies its misfires and rewrites the reflex's question.
@@ -24,8 +26,10 @@ import {
   sampleParent,
   thresholdUtility,
   tuneThreshold,
+  utcDay,
   type Candidate,
   type EvidenceRule,
+  type RatchetResult,
   type Utility,
 } from '@midas/core';
 import type { Agent, CalibrationSample, Signal } from '@midas/stdb-bindings/types';
@@ -54,6 +58,7 @@ import { limiter } from '../util/async';
 import { msFromTs } from '../util/time';
 import { UsageSum, type Handler } from '../ledger/types';
 import { agentFitness, groundTruth, pricesAtForecast } from './score';
+import { priorTrials, recordTrials } from './trials';
 
 const log = logger('evolve');
 
@@ -70,8 +75,32 @@ const MAX_CASES = 90;
 export const MAX_HELD_OUT = 30;
 /** the reflex coach's ratchet: 95% confidence on at least 20 held-out cases */
 export const MIN_HELD_OUT = 20;
+/**
+ * Every rewrite of a forecaster is one more try at the same question, whichever
+ * parent it came from: a family per parent would start counting afresh with
+ * each child that is kept.
+ */
+export const AGENT_FAMILY = 'evolution:forecaster';
+/** A reflex keeps its key through every rewrite, so its own count is the whole search. */
+export const reflexFamily = (key: string) => `evolution:reflex:${key}`;
+const AGENT_METRIC = 'log loss vs market';
+const REFLEX_METRIC = 'Brier (replayed)';
+
 /** nats per market: what knowing 55% is worth when the market says 50% */
 export const MIN_GAIN = 0.005;
+
+const eventOf = (ctx: EngineCtx, conditionId: string) => ctx.hub.market(conditionId)?.eventId || conditionId;
+
+/** A ratchet verdict as a ledger row. The ratchet has already counted the family; the ledger repeats the sum. */
+const trialOf = (v: RatchetResult, variant: string, detail: unknown) => ({
+  variant,
+  n: v.n,
+  clusters: v.clusters,
+  effect: v.meanImprovement,
+  pValue: v.pValue,
+  passedRaw: v.keepRaw,
+  detail,
+});
 
 /** One case per market — its latest scorable signal — oldest first. */
 export function skillCases(ctx: EngineCtx, n = MAX_CASES): Case[] {
@@ -93,7 +122,7 @@ export function skillCases(ctx: EngineCtx, n = MAX_CASES): Case[] {
  * event settle together, so an event the mutator has seen is not held out.
  */
 export function splitCases(ctx: EngineCtx, cases: Case[]): { train: Case[]; heldOut: Case[] } {
-  const event = (c: Case) => ctx.hub.market(c.signal.conditionId)?.eventId || c.signal.conditionId;
+  const event = (c: Case) => eventOf(ctx, c.signal.conditionId);
   const cut = Math.floor(cases.length * 0.66);
   const train = cases.slice(0, cut);
   const seen = new Set(train.map(event));
@@ -206,20 +235,23 @@ export const evolveAgents: Handler = async ctx => {
             replay(ctx, parent.persona, parent.instructions, c, usage),
             replay(ctx, mut.data.persona, mut.data.instructions, c, usage),
           ]);
-          return pl !== undefined && cl !== undefined ? { pl, cl } : undefined;
+          return pl !== undefined && cl !== undefined ? { pl, cl, event: eventOf(ctx, c.signal.conditionId), day: utcDay(msFromTs(c.signal.createdAt)) } : undefined;
         } catch {
           return undefined;
         }
       })
     )
   );
-  const ok = pairs.filter((x): x is { pl: number; cl: number } => Boolean(x));
+  const ok = pairs.filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const legacy = [...ctx.conn.db.evolutionTrial.iter()].filter(t => t.metric === AGENT_METRIC && t.nEval >= MIN_HELD_OUT);
   const verdict = ratchetAccept(
     ok.map(x => x.pl),
     ok.map(x => x.cl),
     rng,
-    { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT }
+    { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT, priorTrials: priorTrials(ctx.conn, AGENT_FAMILY, legacy), events: ok.map(x => x.event), days: ok.map(x => x.day) }
   );
+  // counted before it is acted on; a replay that mostly failed judged nothing and is no trial
+  if (verdict.n >= MIN_HELD_OUT) await recordTrials(ctx.conn, AGENT_FAMILY, 'evolution', [trialOf(verdict, `agent:${parent.id} ${mut.data.persona}`, { metric: AGENT_METRIC, reason: verdict.reason })], { legacy });
   const baseline = meanOf(ok.map(x => x.pl));
   const candidate = meanOf(ok.map(x => x.cl));
 
@@ -271,8 +303,8 @@ export const evolveAgents: Handler = async ctx => {
       candidateScore: candidate,
       nEval: ok.length,
       decision: verdict.keep ? 'kept' : 'reverted',
-      mutation: `${mut.data.persona}: ${mut.data.instructions}\n\nwhy: ${mut.data.rationale}\n\nverdict: ${verdict.reason} (p=${verdict.pBetter.toFixed(2)})`,
-      metric: 'log loss vs market',
+      mutation: `${mut.data.persona}: ${mut.data.instructions}\n\nwhy: ${mut.data.rationale}\n\nverdict: ${verdict.reason} (alone: ${verdict.keepRaw ? 'pass' : 'fail'}, better with p=${verdict.pBetter.toFixed(2)}; ${verdict.clusters} events)`,
+      metric: AGENT_METRIC,
     },
   });
   if (verdict.keep) await ctx.alerts.send('evolution', `Evolution kept a new forecaster from ${parent.name}: log score vs the market ${(-baseline).toFixed(4)} → ${(-candidate).toFixed(4)} nats on ${ok.length} held-out markets`);
@@ -488,7 +520,7 @@ export const coachReflexes: Handler = async ctx => {
             });
             const pNow = reflexProb(def, answers.current);
             const pNew = reflexProb(def, answers.candidate);
-            return { y: s.outcome, pNow, pNew, base: brier(clampProb(pNow, 1e-4), s.outcome), cand: brier(clampProb(pNew, 1e-4), s.outcome) };
+            return { event: s.eventId || eventOf(ctx, s.refId.slice(s.refId.indexOf('|') + 1)), day: utcDay(msFromTs(s.createdAt)), y: s.outcome, pNow, pNew, base: brier(clampProb(pNow, 1e-4), s.outcome), cand: brier(clampProb(pNew, 1e-4), s.outcome) };
           } catch {
             return undefined;
           }
@@ -496,12 +528,14 @@ export const coachReflexes: Handler = async ctx => {
       )
     );
     const ok = pairs.filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const legacy = [...ctx.conn.db.evolutionTrial.iter()].filter(t => t.subject === `reflex:${r.key}` && t.metric === REFLEX_METRIC && t.nEval >= MIN_HELD_OUT);
     const verdict = ratchetAccept(
       ok.map(x => x.base),
       ok.map(x => x.cand),
       mulberry32(Date.now() & 0xffffffff),
-      { minImprovement: 0.005, confidence: 0.95, minN: 20 }
+      { minImprovement: 0.005, confidence: 0.95, minN: MIN_HELD_OUT, priorTrials: priorTrials(ctx.conn, reflexFamily(r.key), legacy), events: ok.map(x => x.event), days: ok.map(x => x.day) }
     );
+    if (verdict.n >= MIN_HELD_OUT) await recordTrials(ctx.conn, reflexFamily(r.key), 'evolution', [trialOf(verdict, candidate.instructions, { metric: REFLEX_METRIC, reason: verdict.reason })], { legacy });
     nEval = ok.length;
     baselineScore = ok.reduce((a, x) => a + x.base, 0) / Math.max(1, ok.length);
     candidateScore = ok.reduce((a, x) => a + x.cand, 0) / Math.max(1, ok.length);
@@ -552,7 +586,7 @@ export const coachReflexes: Handler = async ctx => {
       nEval,
       decision: decision === 'threshold-only' ? (thresholdImproved ? 'kept' : 'reverted') : decision,
       mutation: candidate ? `${candidate.instructions}\n\nwhy: ${candidate.rationale}` : `threshold → ${tuned.threshold.toFixed(2)}`,
-      metric: 'Brier (replayed)',
+      metric: REFLEX_METRIC,
     },
   });
   if (heldOutUtility && candidate) {

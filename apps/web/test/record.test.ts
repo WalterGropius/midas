@@ -13,6 +13,7 @@ import {
   equityRows,
   equitySignalLists,
   equityTripRows,
+  eventIndex,
   gateRules,
   liveGate,
   opportunityRows,
@@ -41,10 +42,10 @@ function fakeConn(tables: Record<string, Any[]>): Any {
 }
 
 const position = (o: Any = {}): Any => ({
-  sessionId: 1n, conditionId: '0xa', outcome: 'YES', mode: 'paper', strategy: 'value', closed: true,
+  sessionId: 1n, conditionId: '0xa', eventId: '', outcome: 'YES', mode: 'paper', strategy: 'value', closed: true,
   shares: 0, markPrice: 0.5, costUsd: 0, realizedPnlUsd: 0, openedAt: at(9000), updatedAt: at(3000), ...o,
 });
-const sample = (component: string, refId: string, prob: number, outcome?: number): Any => ({ component, refId, prob, outcome });
+const sample = (component: string, refId: string, prob: number, outcome?: number, o: Any = {}): Any => ({ component, refId, prob, outcome, eventId: '', createdAt: at(3000), ...o });
 
 /** A record with every shape in it: both modes, all strategies, open and closed, resolved and not. */
 function bigRecord() {
@@ -56,16 +57,20 @@ function bigRecord() {
     const y = i % 90 < 45 ? 1 : 0;
     const ref = `sig${i}|${market}`;
     const outcome = i % 7 === 0 ? undefined : y;
-    calibrationSample.push(sample('fair:resolution', ref, 0.3 + 0.4 * rng(), outcome));
-    if (i % 11) calibrationSample.push(sample('market:resolution', ref, 0.3 + 0.4 * rng(), outcome));
+    // half the rows carry their event, the rest are older and take it from the market
+    const eventId = i % 2 ? `ev${(i % 90) >> 1}` : '';
+    const stamp = { eventId, createdAt: at(1440 * (i % 12)) };
+    calibrationSample.push(sample('fair:resolution', ref, 0.3 + 0.4 * rng(), outcome, stamp));
+    if (i % 11) calibrationSample.push(sample('market:resolution', ref, 0.3 + 0.4 * rng(), outcome, stamp));
     calibrationSample.push(sample('reflex:news.relevance', ref, rng(), y));
     const closed = i % 3 !== 0;
     positions.push(position({
-      conditionId: market, closed, mode: i % 13 === 0 ? 'live' : 'paper', strategy: ['reaction', 'value', 'arb', 'carry'][i % 4], sessionId: BigInt(1 + (i % 2)),
+      conditionId: market, eventId, openedAt: at(1440 * (i % 9)), closed, mode: i % 13 === 0 ? 'live' : 'paper', strategy: ['reaction', 'value', 'arb', 'carry'][i % 4], sessionId: BigInt(1 + (i % 2)),
       shares: closed ? 0 : 100 * rng(), markPrice: rng(), costUsd: closed ? 0 : 50 * rng(), realizedPnlUsd: 4 * rng() - 1.8,
     }));
   }
-  return { calibrationSample, position: positions };
+  const market = Array.from({ length: 90 }, (_, i) => ({ conditionId: `0x${i}`, eventId: `ev${i >> 1}` }));
+  return { calibrationSample, position: positions, market };
 }
 
 describe('the live gate', () => {
@@ -75,8 +80,11 @@ describe('the live gate', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 86_400_000 });
     const engine = buildReportData(fakeConn(t), NOW).readiness;
     vi.useRealTimers();
-    const gate = liveGate(t.calibrationSample, t.position);
+    const gate = liveGate(t.calibrationSample, t.position, eventIndex(t.market));
     expect(gate.report).toEqual(engine);
+    expect(gate.report).toMatchObject({ forecastEvents: 45, tradedEvents: 45 });
+    // without the market table the older rows would stand alone
+    expect(liveGate(t.calibrationSample, t.position).report.forecastEvents).toBeGreaterThan(45);
     expect(gate.report.resolved).toBeGreaterThan(50);
     expect(gate.report.tradedMarkets).toBeGreaterThan(20);
     expect(gate.unresolved).toBe(58);
@@ -88,11 +96,11 @@ describe('the live gate', () => {
     for (let round = 0; round < 60; round++) {
       const skill = rng();
       const drift = 2 * rng() - 0.6;
-      const forecasts: ForecastObs[] = Array.from({ length: Math.floor(rng() * 700) }, (_, i) => {
+      const forecasts: ForecastObs[] = Array.from({ length: Math.floor(rng() * 1200) }, (_, i) => {
         const p = i % 2 ? 0.9 : 0.1;
-        return { market: `m${i}`, y: rng() < p ? 1 : 0, model: skill * p + (1 - skill) * 0.5, benchmark: 0.5 };
+        return { market: `m${i}`, day: i % 12, y: rng() < p ? 1 : 0, model: skill * p + (1 - skill) * 0.5, benchmark: 0.5 };
       });
-      const trades: TradeObs[] = Array.from({ length: Math.floor(rng() * 120) }, (_, i) => ({ market: `m${i % 40}`, pnlUsd: drift + rng() - 0.5, closed: rng() < 0.8 }));
+      const trades: TradeObs[] = Array.from({ length: Math.floor(rng() * 120) }, (_, i) => ({ market: `m${i % 40}`, day: i % 12, pnlUsd: drift + rng() - 0.5, closed: rng() < 0.8 }));
       const r = evaluateReadiness(forecasts, trades, { ...DEFAULT_READINESS_RULES, bootstraps: 100 });
       const rules = gateRules(r);
       expect(rules.every(x => x.state === 'met')).toBe(r.ready);
@@ -109,9 +117,9 @@ describe('the live gate', () => {
   it('calls an empty sample no data, not a pass', () => {
     const gate = liveGate([], []);
     expect(gate.report.ready).toBe(false);
-    // ECE of nothing is 0, which would satisfy "at most 0.05"
+    // the error of nothing is 0, which would satisfy the cap
     expect(gate.rules.filter(x => x.state === 'met')).toEqual([]);
-    expect(gate.rules.find(x => x.id === 'ece')).toMatchObject({ state: 'none', value: '—' });
+    for (const id of ['calibration-bias', 'calibration-slope', 'calibration-error']) expect(gate.rules.find(x => x.id === id)).toMatchObject({ state: 'none', value: '—' });
     expect(JSON.stringify(gate.rules)).not.toMatch(/NaN|Infinity/);
   });
 
@@ -126,7 +134,7 @@ describe('the live gate', () => {
     expect(gate.totalPnlUsd).toBe(-21);
     expect(gate.openPositions).toBe(1);
     // one closed market gives a "bound" of exactly its own profit
-    expect(gate.rules.find(x => x.id === 'pnl')).toMatchObject({ state: 'met', provisional: true, note: 'provisional: 1 of 20 markets' });
+    expect(gate.rules.find(x => x.id === 'pnl')).toMatchObject({ state: 'met', provisional: true, note: expect.stringContaining('provisional: 1 of 20 markets') });
   });
 });
 
@@ -190,10 +198,12 @@ describe('agreement with the results report', () => {
 });
 
 describe('strategy record', () => {
-  it('gives an interval only for as many markets as the gate asks for', () => {
-    const rows = (n: number) => strategyRows(Array.from({ length: n }, (_, i) => position({ conditionId: `m${i}`, realizedPnlUsd: 1 + (i % 2) })));
+  it('gives an interval only for as many markets, events and days as the gate asks for', () => {
+    const rows = (n: number, o: Any = {}) => strategyRows(Array.from({ length: n }, (_, i) => position({ conditionId: `m${i}`, openedAt: at(1440 * (i % 5)), realizedPnlUsd: 1 + (i % 2), ...o })));
     expect(rows(19)[0].pnlLowPerMarket).toBeUndefined();
     expect(rows(20)[0].pnlLowPerMarket).toBeGreaterThan(1);
+    expect(rows(20, { eventId: 'one' })[0].pnlLowPerMarket).toBeUndefined();
+    expect(rows(20, { openedAt: at(0) })[0].pnlLowPerMarket).toBeUndefined();
   });
 });
 

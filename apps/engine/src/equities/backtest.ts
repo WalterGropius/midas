@@ -729,9 +729,12 @@ export async function runEquityBacktest(kind: EquityBacktest, o: EquityBacktestO
       toMs,
       trades: m.trades,
       markets: universe,
+      events: m.months,
       pnlUsd: m.pnlUsd,
       pnlLowUsd: m.intervals ? m.pnl.low * m.trades : undefined,
       pnlHighUsd: m.intervals ? m.pnl.high * m.trades : undefined,
+      // money made in a rising market is not the claim; beating the benchmark is
+      claim: { effect: m.excess.mean, low: m.intervals ? m.excess.low : undefined, high: m.intervals ? m.excess.high : undefined },
       detail,
     },
     detail,

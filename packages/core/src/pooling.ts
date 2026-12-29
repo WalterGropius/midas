@@ -277,10 +277,10 @@ const RESAMPLES = 4000;
 export function testFit(heldOut: PoolCase[], dflt: Predict, fitted: Predict, tries: number): HeldOutTest {
   const a = eventLosses(heldOut, dflt);
   const b = eventLosses(heldOut, fitted);
-  const accept = (confidence: number) => ratchetAccept(a.map(x => x.loss), b.map(x => x.loss), mulberry32(42), { confidence, minN: FIT_RULES.minHeldOut, resamples: RESAMPLES });
-  const alone = accept(0.975);
+  // held-out questions are one per event already
+  const verdict = ratchetAccept(a.map(x => x.loss), b.map(x => x.loss), mulberry32(42), { confidence: 0.975, minN: FIT_RULES.minHeldOut, resamples: RESAMPLES, priorTrials: Math.max(0, tries - 1) });
   const i = clusterBootstrap(a.map((x, k) => ({ cluster: x.event, value: x.loss - b[k].loss })), { resamples: RESAMPLES });
-  const passed = alone.keep && i.low > 0;
+  const passed = verdict.keepRaw && i.low > 0;
   return {
     events: a.length,
     defaultBrier: meanLoss(a),
@@ -288,9 +288,9 @@ export function testFit(heldOut: PoolCase[], dflt: Predict, fitted: Predict, tri
     gain: i.mean,
     low: i.low,
     high: i.high,
-    pValue: Math.min(1, 2 * Math.max(1 / RESAMPLES, Math.min(alone.pBetter, 1 - alone.pBetter))),
+    pValue: verdict.pValue,
     passed,
-    passedAll: passed && accept(1 - 0.025 / Math.max(1, tries)).keep,
+    passedAll: passed && verdict.keep,
   };
 }
 

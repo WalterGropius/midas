@@ -8,6 +8,7 @@ import { Stat, cx } from '@/components/ui';
 import { int, pnlClass, signedUsd } from '@/lib/format';
 import { GATE_MARKET, GATE_MODEL, liveGate, type Gate, type GateRule } from './data';
 import { DataTable, MemberNote, RecordCard, Subscribing } from './parts';
+import { useEventIndex } from './use-event-index';
 
 const samplesQuery = tables.calibrationSample.where(r => r.component.eq(GATE_MODEL).or(r.component.eq(GATE_MARKET)));
 
@@ -27,10 +28,11 @@ export function ReadinessCard() {
 function GateView() {
   const [samples, samplesReady] = useTable(samplesQuery);
   const [positions, positionsReady] = useTable(tables.position);
+  const { eventOf, ready: eventsReady } = useEventIndex();
   // marks move every few seconds; the bootstrap must not hold up the page
   const rows = useDeferredValue(positions);
-  const gate = useMemo(() => liveGate(samples, rows), [samples, rows]);
-  if (!samplesReady || !positionsReady) return <Subscribing />;
+  const gate = useMemo(() => liveGate(samples, rows, eventOf), [samples, rows, eventOf]);
+  if (!samplesReady || !positionsReady || !eventsReady) return <Subscribing />;
   return <GateDetails gate={gate} />;
 }
 
@@ -53,11 +55,11 @@ function GateDetails({ gate }: { gate: Gate }) {
         <Stat
           label="Observations"
           value={`${int(r.resolved)} / ${DEFAULT_READINESS_RULES.minResolved}`}
-          sub={`${int(r.forecastRows)} forecasts, ${int(gate.unresolved)} unresolved`}
-          title="Forecasts on one market share one outcome, so a market counts once"
+          sub={`${int(r.forecastEvents)} events, ${int(r.forecastRows)} forecasts, ${int(gate.unresolved)} unresolved`}
+          title="Forecasts on one market share one outcome, so a market counts once; markets of one event are resampled together"
         />
         <Stat label="Paper PnL, open at mark" value={<span className={pnlClass(gate.totalPnlUsd)}>{signedUsd(gate.totalPnlUsd)}</span>} sub={`${int(gate.openPositions)} open, reaction and value`} />
-        <Stat label="Closed trades only" value={<span className={pnlClass(gate.closedPnlUsd)}>{signedUsd(gate.closedPnlUsd)}</span>} sub={`${int(r.tradeCount)} trades, ${int(r.tradedMarkets)} markets`} />
+        <Stat label="Closed trades only" value={<span className={pnlClass(gate.closedPnlUsd)}>{signedUsd(gate.closedPnlUsd)}</span>} sub={`${int(r.tradeCount)} trades, ${int(r.tradedMarkets)} markets, ${int(r.tradedEvents)} events`} />
       </div>
       <DataTable<GateRule>
         caption="Readiness rules with their current value and threshold"

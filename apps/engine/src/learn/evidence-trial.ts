@@ -8,7 +8,7 @@
 // both answers are the same draw and the difference is noise. Every question
 // is judged at most once per rule, so running this daily is not a daily chance
 // to get lucky on the same cases.
-import { clusterBootstrap, EVIDENCE_RULES, mulberry32, ratchetAccept, type EvidenceRule } from '@midas/core';
+import { EVIDENCE_RULES, eventDayBootstrap, mulberry32, ratchetAccept, utcDay, type EvidenceRule } from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { UsageSum, type Handler } from '../ledger/types';
 import { geminiAvailable } from '../llm/gemini';
@@ -17,8 +17,12 @@ import { evidenceRuleKey } from '../memory/graph';
 import { limiter, safeJson } from '../util/async';
 import { msFromTs } from '../util/time';
 import { MAX_HELD_OUT, MIN_GAIN, MIN_HELD_OUT, replay, replayPrefix, skillCases, type Case } from './evolve';
+import { priorTrials, recordTrials } from './trials';
 
 const log = logger('evidence');
+
+/** Every rule about what forecasters are shown is one more try at the same question. */
+const FAMILY = 'evolution:evidence';
 
 export interface TrialCase {
   c: Case;
@@ -66,7 +70,7 @@ export const evidenceTrial: Handler = async ctx => {
         gate(async () => {
           try {
             const [base, cand] = await Promise.all([x.without, x.withRule].map(prefix => replay(ctx, agent.persona, agent.instructions, x.c, usage, prefix)));
-            return base !== undefined && cand !== undefined ? { event: x.event, base, cand } : undefined;
+            return base !== undefined && cand !== undefined ? { event: x.event, atMs: msFromTs(x.c.signal.createdAt), base, cand } : undefined;
           } catch {
             return undefined;
           }
@@ -79,13 +83,17 @@ export const evidenceTrial: Handler = async ctx => {
       report[rule] = `only ${ok.length} replays answered; will retry`;
       continue;
     }
+    const at = ok.map(x => utcDay(x.atMs));
     const verdict = ratchetAccept(
       ok.map(x => x.base),
       ok.map(x => x.cand),
       mulberry32(Number(cases[0].c.signal.id)),
-      { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT }
+      { minImprovement: MIN_GAIN, confidence: 0.95, minN: MIN_HELD_OUT, priorTrials: priorTrials(ctx.conn, FAMILY), events: ok.map(x => x.event), days: at }
     );
-    const gain = clusterBootstrap(ok.map(x => ({ cluster: x.event, value: x.base - x.cand })));
+    const gain = eventDayBootstrap(ok.map((x, i) => ({ market: x.event, event: x.event, day: at[i], value: x.base - x.cand })));
+    await recordTrials(ctx.conn, FAMILY, 'evolution', [
+      { variant: rule, n: verdict.n, clusters: verdict.clusters, effect: verdict.meanImprovement, low: gain.low, high: gain.high, pValue: verdict.pValue, passedRaw: verdict.keepRaw, detail: { metric: 'log loss vs market', reason: verdict.reason } },
+    ]);
     const mean = (f: (x: (typeof ok)[number]) => number) => ok.reduce((s, x) => s + f(x), 0) / ok.length;
     await ctx.conn.reducers.upsertFittedParams({
       rows: [
@@ -94,7 +102,7 @@ export const evidenceTrial: Handler = async ctx => {
           kind: 'evidence',
           value: JSON.stringify({ on: verdict.keep }),
           n: ok.length,
-          clusters: gain.clusters,
+          clusters: verdict.clusters,
           low: gain.low,
           high: gain.high,
           inUse: verdict.keep,

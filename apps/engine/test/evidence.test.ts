@@ -169,6 +169,7 @@ describe('the ratchet on evidence rules', () => {
     model.prob = () => 0.6;
     await evidenceTrial(w.ctx, task, {});
     expect(row(w)).toMatchObject({ inUse: false });
+    expect(w.trials).toContainEqual(expect.objectContaining({ family: 'evolution:evidence', variant: 'speculation-filter', passedDeflated: false }));
     model.prefixes = [];
     model.prob = p => (p.includes('could fail') ? 0.1 : 0.9);
     const again = await evidenceTrial(w.ctx, task, {});

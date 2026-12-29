@@ -9,6 +9,7 @@ import {
   clampProb,
   deltaFromShift,
   DEFAULT_INTEL,
+  DEFAULT_RISK,
   poolLearned,
   priceAt,
   type ForecastSnapshot,
@@ -249,11 +250,15 @@ export const swarm: Handler = async (ctx, _task, p: SwarmPayload) => {
     hoursLeft: hrs,
     weights: Object.fromEntries(ok.map(x => [x.agent.id.toString(), Number(x.agent.weight.toFixed(4))])),
   };
-  const nowMid = ctx.hub.fresh(market.conditionId) ? ctx.hub.price(market.conditionId)?.mid : undefined;
+  const quote = ctx.hub.fresh(market.conditionId) ? ctx.hub.price(market.conditionId) : undefined;
+  const nowMid = quote?.mid;
+  // The middle of a book nobody quotes is not a price (many such sit at 50%), and
+  // beating it proves nothing: the live gate only sees markets that could be traded.
+  const benchmark = quote && Number.isFinite(quote.mid) && quote.ask - quote.bid <= DEFAULT_RISK.maxSpread ? quote.mid : undefined;
   await ctx.conn.reducers.addCalibrationSamples({
     samples: [
       sample('consensus:resolution', pool),
-      ...(nowMid !== undefined && Number.isFinite(nowMid) ? [sample(READINESS_MODEL, fair), sample(READINESS_MARKET, nowMid, JSON.stringify(snapshot))] : []),
+      ...(benchmark !== undefined ? [sample(READINESS_MODEL, fair), sample(READINESS_MARKET, benchmark, JSON.stringify(snapshot))] : []),
     ],
   });
 
