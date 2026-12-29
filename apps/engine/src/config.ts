@@ -126,6 +126,8 @@ export const config = {
     timeoutMs: num('MIDAS_MODAL_TIMEOUT_MS', 30_000),
     // candidate band = the model's width around the last price (modal/eval/PREREG-leads.md); the gate default is unchanged
     bandHybrid: bool('MIDAS_BAND_HYBRID', false),
+    // a second forecaster whose bands are recorded beside TimesFM's and never set the gate, e.g. amazon/chronos-3-base; '' = none
+    challenger: str('MIDAS_FORECAST_CHALLENGER'),
   },
 
   polymarket: {

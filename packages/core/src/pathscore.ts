@@ -22,6 +22,10 @@ export interface ScoredBand extends PathQuantiles {
   horizonMin: number;
   model: string;
   realized: number;
+  /** the market's event; markets of one event move together. `acceptBand` clusters by it */
+  event?: string;
+  /** the price the band was drawn around; `acceptBand` needs it to tell which prices moved */
+  last?: number;
 }
 
 /** Mean pinball loss over the three quantiles; lower is better, wide and narrow bands both pay. */
@@ -56,7 +60,7 @@ export interface BandComparison {
   naiveLoss: number;
   /** mean of (model loss − naive loss); negative = the model is better */
   diff: number;
-  /** 95% interval of `diff`: the wider of resampling markets and resampling days */
+  /** 95% interval of `diff`: the wider of resampling markets (events in `acceptBand`) and resampling days */
   low: number;
   high: number;
   /** enough evidence, and the whole interval is below zero */
@@ -67,17 +71,28 @@ const DAY_MIN = 1440;
 
 /** Compares two forecasters on the cases both of them forecast. Every case is out of sample: it was stored first. */
 export function compareBands(rows: ScoredBand[], model: string, naive: string, rules: BandRules = DEFAULT_BAND_RULES, seed = 11): BandComparison {
+  return comparePairs(pairBands(rows, model, naive), model, naive, r => r.market, rules, seed);
+}
+
+interface BandPair {
+  m: ScoredBand;
+  b: ScoredBand;
+}
+
+function pairBands(rows: ScoredBand[], model: string, naive: string): BandPair[] {
   const key = (r: ScoredBand) => `${r.market}|${r.madeAtMin}|${r.horizonMin}`;
   const base = new Map(rows.filter(r => r.model === naive).map(r => [key(r), r]));
-  const pairs = rows.filter(r => r.model === model && base.has(key(r))).map(m => ({ m, b: base.get(key(m))! }));
+  return rows.filter(r => r.model === model && base.has(key(r))).map(m => ({ m, b: base.get(key(m))! }));
+}
+
+function comparePairs(pairs: BandPair[], model: string, naive: string, clusterOf: (r: ScoredBand) => string, rules: BandRules, seed: number): BandComparison {
   const n = pairs.length;
   const diffs = pairs.map(({ m, b }) => bandLoss(m, m.realized) - bandLoss(b, b.realized));
-  const byMarket = pairs.map(p => p.m.market);
   const byDay = pairs.map(p => String(Math.floor(p.m.madeAtMin / DAY_MIN)));
-  const mean = (f: (p: (typeof pairs)[number]) => number) => (n ? pairs.reduce((s, p) => s + f(p), 0) / n : 0);
-  const a = clusterInterval(diffs, byMarket, rules.resamples, seed);
+  const mean = (f: (p: BandPair) => number) => (n ? pairs.reduce((s, p) => s + f(p), 0) / n : 0);
+  const a = clusterInterval(diffs, pairs.map(p => clusterOf(p.m)), rules.resamples, seed);
   const d = clusterInterval(diffs, byDay, rules.resamples, seed + 1);
-  const markets = new Set(byMarket).size;
+  const markets = new Set(pairs.map(p => p.m.market)).size;
   const days = new Set(byDay).size;
   const low = Math.min(a.low, d.low);
   const high = Math.max(a.high, d.high);
@@ -96,6 +111,76 @@ export function compareBands(rows: ScoredBand[], model: string, naive: string, r
     high,
     beats: n >= rules.minPairs && markets >= rules.minMarkets && days >= rules.minDays && high < 0,
   };
+}
+
+/** What a recalibrated walk must show before the gate may use its band (scripts/sota/PREREG-adaptive-band.md). */
+export const BAND_ACCEPTANCE = {
+  minEvents: 8,
+  /** pooled coverage, both horizons together */
+  coverage: [0.78, 0.82],
+  /** a pooled number can hide a horizon that misses too often: one narrower walk did (2026-12-21, 76.3% at 2 h) */
+  minHorizonCoverage: 0.77,
+  /**
+   * How far coverage may fall behind the raw walk's among prices that moved.
+   * Most prices do not move in half an hour, and those sit inside any band,
+   * so a band of almost no width can still "cover 80%". A band that holds the
+   * nominal 80% of the moves is right, however many more the raw one holds.
+   */
+  maxMovedDrop: 0.1,
+  nominal: 0.8,
+} as const;
+
+export interface HorizonCoverage {
+  horizonMin: number;
+  n: number;
+  coverage: number;
+  naiveCoverage: number;
+  /** cases in which the price moved at all */
+  moved: number;
+  movedCoverage: number;
+  naiveMovedCoverage: number;
+}
+
+export interface BandAcceptance extends BandComparison {
+  events: number;
+  horizons: HorizonCoverage[];
+  /** 'collecting', 'passed', or 'failed: …' with every rule that is not met */
+  verdict: string;
+  accepted: boolean;
+}
+
+/** May the gate use `model`, a narrower or wider version of `naive`? Loss intervals resample events and days. */
+export function acceptBand(rows: ScoredBand[], model: string, naive: string, rules: BandRules = DEFAULT_BAND_RULES, seed = 11): BandAcceptance {
+  const pairs = pairBands(rows, model, naive);
+  const eventOf = (r: ScoredBand) => r.event || r.market;
+  const c = comparePairs(pairs, model, naive, eventOf, rules, seed);
+  const events = new Set(pairs.map(p => eventOf(p.m))).size;
+  const share = (ps: BandPair[], of: (p: BandPair) => ScoredBand) => ps.filter(p => bandCovers(of(p), of(p).realized)).length / ps.length;
+  const horizons = [...new Set(pairs.map(p => p.m.horizonMin))]
+    .sort((a, b) => a - b)
+    .map((horizonMin): HorizonCoverage => {
+      const at = pairs.filter(p => p.m.horizonMin === horizonMin);
+      const moved = at.filter(p => Math.abs(p.m.realized - (p.m.last ?? p.b.q50)) > 1e-9);
+      const [movedCoverage, naiveMovedCoverage] = moved.length ? [share(moved, p => p.m), share(moved, p => p.b)] : [0, 0];
+      return { horizonMin, n: at.length, coverage: share(at, p => p.m), naiveCoverage: share(at, p => p.b), moved: moved.length, movedCoverage, naiveMovedCoverage };
+    });
+  const verdict = (): string => {
+    if (c.n < rules.minPairs || events < BAND_ACCEPTANCE.minEvents || c.days < rules.minDays) return 'collecting';
+    const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
+    const [low, high] = BAND_ACCEPTANCE.coverage;
+    const failed: string[] = [];
+    if (c.coverage < low || c.coverage > high) failed.push(`pooled coverage ${pct(c.coverage)} outside ${pct(low)} to ${pct(high)}`);
+    for (const h of horizons) {
+      if (h.coverage < BAND_ACCEPTANCE.minHorizonCoverage) failed.push(`coverage ${pct(h.coverage)} at ${h.horizonMin} min`);
+      if (h.movedCoverage < Math.min(BAND_ACCEPTANCE.nominal, h.naiveMovedCoverage - BAND_ACCEPTANCE.maxMovedDrop)) {
+        failed.push(`covers ${pct(h.movedCoverage)} of the prices that moved in ${h.horizonMin} min, the raw band ${pct(h.naiveMovedCoverage)}`);
+      }
+    }
+    if (!(c.high <= 0)) failed.push('pinball loss not shown to be as good as the raw band');
+    return failed.length ? `failed: ${failed.join('; ')}` : 'passed';
+  };
+  const v = verdict();
+  return { ...c, events, horizons, verdict: v, accepted: v === 'passed' };
 }
 
 /** Coverage and loss of one forecaster on its own, per horizon. */

@@ -21,6 +21,11 @@ same cases as the raw walk (the 14 days `path_band` keeps), all of these hold:
 
 Rule 4 is an addition to what the issue asks. It can only keep the gate wider.
 
+*Amended 2026-12-29, after part A was run:* rule 4 does not apply to a band that covers at least 80% of
+the moved prices. A band that is simply right would otherwise fail against a raw band that is far too
+wide (a synthetic case in the tests showed it). It changes no verdict measured in part A, where the
+recalibrated band covered 46% and 63% of the moved prices.
+
 ## A. The adaptive rule, replayed (`scripts/sota/adaptive-band.ts`)
 
 - Rule under test: exactly what `scorePathBands` does. One scale per horizon, shared by all markets,

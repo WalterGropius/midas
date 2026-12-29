@@ -16,6 +16,9 @@ Verified APIs (read from the installed wheels, then exercised on CPU):
                  timesfm3.TimesFM3Forecaster.from_pretrained(repo_id, device=, **cfg)
                  .predict_batch(contexts, horizon, return_quantiles=True, ...) ->
                  ForecastOutput(forecast (h,), quantiles (h, 9) = q10..q90).
+  chronos-forecasting 3.0.0 (challenger, off by default)
+                 Chronos3Pipeline.from_pretrained(repo_id, device_map=, dtype=)
+                 .predict(list of (t,), prediction_length=, ...) -> [(1, 103, h)] at .quantiles.
   laya 0.3.20    Router(preload=True, device=None).predict_batch(
                      [{"state", "questions", "model"?}], batch_size=None) -> [result]
                  result = {"model", "answers", "usage", "routing": {"model", "repo", "reason", ...}}
@@ -50,6 +53,7 @@ CONFIG_ENV_VARS = (
     "MIDAS_TIMESFM_BATCH",
     "MIDAS_TIMESFM_TORCH_COMPILE",
     "MIDAS_TIMESFM_DEVICE",
+    "MIDAS_FORECAST_CHALLENGER",
     "MIDAS_LAYA_DEVICE",
     "MIDAS_LAYA_PRELOAD",
     "MIDAS_LAYA_BATCH",
@@ -109,7 +113,7 @@ class TimesFMConfig:
     max_horizon: int = 256  # 2.5 compiles to a multiple of 128; quantile head <= 1024
     batch_size: int = 32  # per_core_batch_size
     torch_compile: bool = False  # inductor needs a C toolchain; off by default
-    device: str | None = None  # 3.x only; 2.5 always picks cuda:0 when visible
+    device: str | None = None  # 3.x and Chronos only; 2.5 always picks cuda:0 when visible
 
     @classmethod
     def from_env(cls) -> "TimesFMConfig":
@@ -127,8 +131,23 @@ class TimesFMConfig:
         return "timesfm-3" in self.checkpoint.lower()
 
     @property
+    def is_chronos(self) -> bool:
+        return "chronos-3" in self.checkpoint.lower()
+
+    @property
     def family(self) -> str:
-        return "timesfm-3" if self.is_v3 else "timesfm-2.5"
+        return "chronos-3" if self.is_chronos else "timesfm-3" if self.is_v3 else "timesfm-2.5"
+
+
+def challenger_config() -> TimesFMConfig | None:
+    """The second forecaster whose bands are recorded beside TimesFM's, or None (the default)."""
+    checkpoint = os.environ.get("MIDAS_FORECAST_CHALLENGER", "").strip()
+    if not checkpoint:
+        return None
+    cfg = dataclasses.replace(TimesFMConfig.from_env(), checkpoint=checkpoint)
+    if not cfg.is_chronos:
+        raise ValueError(f"MIDAS_FORECAST_CHALLENGER must be a Chronos-3 checkpoint, got {checkpoint!r}")
+    return cfg
 
 
 class _TimesFM25:
@@ -180,13 +199,41 @@ class _TimesFM3:
         return np.stack([o.forecast for o in outs]), np.stack([o.quantiles for o in outs])  # q10..q90 sorted
 
 
+class _Chronos3:
+    """Chronos-3 (Apache-2.0 weights) via ``chronos-forecasting`` -- verified by a CPU run."""
+
+    def __init__(self, cfg: TimesFMConfig) -> None:
+        import torch
+        from chronos import Chronos3Pipeline
+
+        device = cfg.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.model = Chronos3Pipeline.from_pretrained(cfg.checkpoint, device_map=device, dtype=torch.float32)
+        self.batch_size = cfg.batch_size
+        self.max_context = min(cfg.max_context, self.model.model_context_length)
+        self.max_horizon = min(cfg.max_horizon, self.model.model_prediction_length)
+        self.device = device
+        self.deciles = cm.decile_indices(self.model.quantiles)
+
+    def forecast(self, contexts: list[np.ndarray], horizon: int) -> tuple[np.ndarray, np.ndarray]:
+        outs = self.model.predict(
+            list(contexts),
+            prediction_length=horizon,
+            batch_size=self.batch_size,
+            cross_learning=False,  # a market's band must not depend on which others share its batch
+            clip_nonnegative=False,  # would clamp logits >= 0, i.e. p >= 0.5
+            snap_integers=False,  # a flat history at 50c is the integer 0 in log-odds
+        )
+        q = np.stack([np.asarray(o[0].cpu(), dtype=np.float64)[self.deciles].T for o in outs])  # (n, h, 9)
+        return q[..., 4], q
+
+
 class TimesFMRuntime:
-    """Lazily loaded TimesFM with the MIDAS request/response contract. Thread-safe."""
+    """Lazily loaded TimesFM (or its challenger) with the MIDAS request/response contract. Thread-safe."""
 
     def __init__(self, cfg: TimesFMConfig | None = None) -> None:
         self.cfg = cfg or TimesFMConfig.from_env()
         self._lock = threading.Lock()  # guards loading and serialises inference
-        self._model: _TimesFM25 | _TimesFM3 | None = None
+        self._model: _TimesFM25 | _TimesFM3 | _Chronos3 | None = None
         self._error: ServiceError | None = None
         self._failed_at = 0.0
         self._load_seconds: float | None = None
@@ -203,11 +250,12 @@ class TimesFMRuntime:
             raise err
         t0 = time.perf_counter()
         try:
-            self._model = (_TimesFM3 if self.cfg.is_v3 else _TimesFM25)(self.cfg)
+            self._model = (_Chronos3 if self.cfg.is_chronos else _TimesFM3 if self.cfg.is_v3 else _TimesFM25)(self.cfg)
         except ImportError as e:  # package missing in this image/venv
-            self._error = ServiceError(501, f"timesfm is not installed ({e}); pip install 'timesfm[torch]'")
+            package = "chronos-forecasting" if self.cfg.is_chronos else "timesfm[torch]"
+            self._error = ServiceError(501, f"{self.cfg.family} is not installed ({e}); pip install '{package}'")
         except Exception as e:  # download / checkpoint / CUDA failure: retry later
-            log.exception("TimesFM load failed")
+            log.exception("forecaster load failed")
             self._error = ServiceError(503, f"failed to load {self.cfg.checkpoint}: {e!r}")
         if self._model is None:
             self._failed_at = time.monotonic()
@@ -215,7 +263,7 @@ class TimesFMRuntime:
             raise self._error
         self._error = None
         self._load_seconds = round(time.perf_counter() - t0, 2)
-        log.info("TimesFM %s loaded on %s in %.1fs", self.cfg.checkpoint, self._model.device, self._load_seconds)
+        log.info("%s loaded on %s in %.1fs", self.cfg.checkpoint, self._model.device, self._load_seconds)
 
     def info(self) -> dict[str, Any]:
         """Cheap status snapshot; never blocks on a load in progress."""
@@ -455,8 +503,11 @@ def create_app(
     allow_no_auth: bool = False,
     deployment: str = "local",
     backtest_chunk: int | None = None,
+    challenger: ForecasterBackend | None = None,
 ) -> Any:
     """Build the FastAPI app. ``None`` backends answer 501 on their routes.
+
+    ``challenger`` answers a POST /forecast that names it in ``model``; everything else is TimesFM.
 
     Auth: every POST needs ``Authorization: Bearer <token>`` where the token defaults to
     env MIDAS_MODAL_TOKEN (read per request). With no token configured every POST is
@@ -511,7 +562,14 @@ def create_app(
             log.exception("unhandled error on %s", request.url.path)
             return error(500, "internal error")
 
-    def need_forecaster() -> ForecasterBackend:
+    def need_forecaster(model: str | None = None) -> ForecasterBackend:
+        served = [f for f in (forecaster, challenger) if f is not None]
+        if model is not None:
+            # answering with another model would file its bands under the wrong name
+            named = next((f for f in served if f.model_name == model), None)
+            if named is None:
+                raise ServiceError(501, f"{model} is not served here")
+            return named
         if forecaster is None:
             raise ServiceError(501, "timesfm is not enabled on this server")
         return forecaster
@@ -526,12 +584,13 @@ def create_app(
         models = {
             "timesfm": forecaster.info() if forecaster else {"enabled": False},
             "laya": decider.info() if decider else {"enabled": False},
+            "challenger": challenger.info() if challenger else {"enabled": False},
         }
         ok = not any(m.get("error") for m in models.values())
         return {"ok": ok, "deployment": deployment, "fallback": cm.RW_MODEL, "models": models}
 
     async def do_forecast(body: Any) -> dict[str, Any]:
-        f = need_forecaster()
+        f = need_forecaster(cm.requested_model(body))
         req = cm.validate_forecast_request(body, max_horizon=f.max_horizon)
         if not cm.needs_model(req):  # every series < MIN_CONTEXT: no GPU round-trip
             return cm.fallback_forecasts(req)

@@ -69,5 +69,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install numpy pytest
-      - run: python -m py_compile modal/*.py
-      - run: python -m pytest modal/test_core_math.py -q
+      - run: python -m py_compile modal/*.py modal/eval/*.py
+      - run: python -m pytest modal -q
