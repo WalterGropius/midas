@@ -64,7 +64,7 @@ describe('the hourly task', () => {
     ctx = {
       conn: {
         db: {
-          pathBand: { conditionId: { filter: (id: string) => bands.filter(b => b.conditionId === id) } },
+          pathBand: { iter: () => bands.values() },
           fittedParam: { key: { find: (k: string) => params.find(p => p.key === k) }, kind: { filter: (k: string) => params.filter(p => p.kind === k) } },
           strategyTrial: { id: { find: (id: string) => trials.find(t => t.id === id) } },
         },

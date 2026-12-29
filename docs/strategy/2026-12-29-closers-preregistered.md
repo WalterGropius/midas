@@ -72,6 +72,8 @@ written before the first observation; changing one means a new trial id.
 | Check | When (UTC) | Found |
 | - | - | - |
 | Violations, one scan | 2026-12-29 20:53 | 4,776 structures (1,239 ladders with 15,883 pairs, 3,203 NO and 334 YES baskets, 43,168 tokens): 15 violated, $4.74 in total at full depth, $2.95 of it one ladder at 0.1¢ |
+| Violations, engine on a throwaway database | 2026-12-29 21:05–21:20 | 3 scans in a row: 12, 16 and 13 violated structures, $4.61, $4.77 and $4.69; nearly all of them the same ones each time |
+| Carry candidates, first scan, no decision model | 2026-12-29 21:06 | 89 favourites recorded, all `unsure` |
 | Options, one moment | 2026-12-29 20:55 | 182 markets listed, 49 compared in 14 events: mean gap +0.04 points, mean absolute gap 0.61, median 0.51, largest 3.2 (ETH, 20 hours left) |
 
 The first live scan reported $146.65, of which $141.87 was one false ladder:

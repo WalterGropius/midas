@@ -77,7 +77,8 @@ export function violationReport(rows: Iterable<ViolationRow>, window: ScanWindow
         persisted: persisted.length,
         medianMinutes: minutes[Math.floor(minutes.length / 2)],
         usd,
-        usdPerDay: coveredDays > 0 ? usd / coveredDays : 0,
+        // over at least a day: what stood in the book at the first scan is not a rate
+        usdPerDay: usd / Math.max(1, coveredDays),
       };
     });
   const usdPerDay = groups.reduce((s, g) => s + g.usdPerDay, 0);

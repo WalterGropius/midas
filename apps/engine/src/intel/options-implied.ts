@@ -15,7 +15,7 @@
 // settle on Binance BTC/USDT at noon New York time, Deribit's options on its
 // own USD index at 08:00 UTC, between whose expiries variance is interpolated.
 import { digitalBand, impliedAbove, optionsReport, randomWalkForecast, summarizeOptionsEvent, thresholdQuestion, type OptionSlice, type OptionsEventSummary, type OptionsLabels, type PriceQuantiles } from '@midas/core';
-import type { FittedParam, FittedParamInput, PathBandInput, StrategyTrialInput } from '@midas/stdb-bindings/types';
+import type { FittedParam, FittedParamInput, PathBand, PathBandInput, StrategyTrialInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
@@ -116,45 +116,57 @@ export function optionsSummaries(rows: Iterable<{ value: string }>): OptionsEven
   return [...rows].map(r => safeJson<OptionsEventSummary | null>(r.value, null)).filter((s): s is OptionsEventSummary => s !== null && s.n > 0);
 }
 
+/** Our bands by market. One pass: an index lookup in the client cache is a full scan each time. */
+function bandsByMarket(conn: Conn): Map<string, PathBand[]> {
+  const out = new Map<string, PathBand[]>();
+  for (const b of conn.db.pathBand.iter()) if (b.horizonMin === HORIZON_MIN) out.set(b.conditionId, [...(out.get(b.conditionId) ?? []), b]);
+  return out;
+}
+
 /** Scores our bands whose four hours are over, and brings the sums of their events up to date. */
 async function settle(ctx: Pick<EngineCtx, 'conn'>, nowMs: number): Promise<number> {
-  const gate = limiter(4);
   const nowMin = nowMs / MIN;
-  let scored = 0;
-  for (const row of eventRows(ctx.conn)) {
+  const rows = eventRows(ctx.conn);
+  const tokens = new Map(rows.flatMap(r => Object.entries(detailOf(r).markets)));
+  // a few minutes' grace: the venue's history lags
+  const isDue = (b: PathBand) => b.realized === undefined && b.madeAtMin + HORIZON_MIN + 3 <= nowMin && b.madeAtMin + HORIZON_MIN >= nowMin - SCORE_WITHIN_MIN;
+  const gate = limiter(4);
+  const scores: { key: string; realized: number }[] = [];
+  await Promise.all(
+    [...bandsByMarket(ctx.conn)].map(([id, bands]) =>
+      gate(async () => {
+        const token = tokens.get(id);
+        const due = bands.filter(isDue);
+        if (!token || due.length === 0) return;
+        const from = Math.min(...due.map(b => b.madeAtMin + HORIZON_MIN));
+        try {
+          const points = await polymarket.priceHistory!({ yesTokenId: token } as VenueMarket, { minutes: Math.ceil(nowMin - from) + 15, fidelityMin: 1 });
+          // a point is the price AT its stamp; realizedAt expects the minute a bar opened
+          const bars = points.map(p => ({ tsMs: p.tMs - MIN, close: p.p }));
+          for (const b of due) {
+            const realized = realizedAt(bars, (b.madeAtMin + HORIZON_MIN) * MIN);
+            if (realized !== undefined) scores.push({ key: b.key, realized });
+          }
+        } catch (err) {
+          log.warn('price history failed; the next run tries again', { market: id, err: String(err) });
+        }
+      })
+    )
+  );
+  if (scores.length) await ctx.conn.reducers.scorePathBands({ scores });
+
+  // a watched market is also scored by intel/forecast.ts, so look at every event, not only at what was scored here
+  const after = bandsByMarket(ctx.conn);
+  const updates: FittedParamInput[] = [];
+  for (const row of rows) {
     const { asset, expiryMs, markets } = detailOf(row);
-    const mine = Object.entries(markets);
-    const bandsOf = (id: string) => [...ctx.conn.db.pathBand.conditionId.filter(id)].filter(b => b.horizonMin === HORIZON_MIN);
-    const scores = (
-      await Promise.all(
-        mine.map(([id, token]) =>
-          gate(async () => {
-            // a few minutes' grace: the venue's history lags
-            const due = bandsOf(id).filter(b => b.realized === undefined && b.madeAtMin + HORIZON_MIN + 3 <= nowMin && b.madeAtMin + HORIZON_MIN >= nowMin - SCORE_WITHIN_MIN);
-            if (due.length === 0) return [];
-            const from = Math.min(...due.map(b => b.madeAtMin + HORIZON_MIN));
-            try {
-              const points = await polymarket.priceHistory!({ yesTokenId: token } as VenueMarket, { minutes: Math.ceil(nowMin - from) + 15, fidelityMin: 1 });
-              // a point is the price AT its stamp; realizedAt expects the minute a bar opened
-              const bars = points.map(p => ({ tsMs: p.tMs - MIN, close: p.p }));
-              return due.map(b => ({ key: b.key, realized: realizedAt(bars, (b.madeAtMin + HORIZON_MIN) * MIN) })).filter((s): s is { key: string; realized: number } => s.realized !== undefined);
-            } catch (err) {
-              log.warn('price history failed; the next run tries again', { market: id, err: String(err) });
-              return [];
-            }
-          })
-        )
-      )
-    ).flat();
-    if (scores.length === 0) continue;
-    await ctx.conn.reducers.scorePathBands({ scores });
-    scored += scores.length;
-    const bands = mine.flatMap(([id]) => bandsOf(id)).flatMap(b => (b.realized === undefined ? [] : [{ ...b, market: b.conditionId, realized: b.realized }]));
+    const bands = Object.keys(markets).flatMap(id => after.get(id) ?? []).flatMap(b => (b.realized === undefined ? [] : [{ ...b, market: b.conditionId, realized: b.realized }]));
     const summary = summarizeOptionsEvent(asset, expiryMs, bands, LABELS);
     // bands already deleted must not shrink what they once proved
-    if (summary && summary.n >= row.n) await ctx.conn.reducers.upsertFittedParams({ rows: [input<FittedParamInput>({ key: row.key, kind: OPTIONS, value: JSON.stringify(summary), n: summary.n, clusters: summary.markets, inUse: false, detail: row.detail })] });
+    if (summary && summary.n > row.n) updates.push(input<FittedParamInput>({ key: row.key, kind: OPTIONS, value: JSON.stringify(summary), n: summary.n, clusters: summary.markets, inUse: false, detail: row.detail }));
   }
-  return scored;
+  if (updates.length) await ctx.conn.reducers.upsertFittedParams({ rows: updates });
+  return scores.length;
 }
 
 /** Remembers which markets belong to an event before anything is stored for them. */

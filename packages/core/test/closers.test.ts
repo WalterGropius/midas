@@ -80,6 +80,8 @@ describe('violation verdict', () => {
     const half = violationReport([row(2, 80)], week({ scans: 1152 }));
     expect(half.coveredDays).toBe(4);
     expect(half.usdPerDay).toBeCloseTo(20, 9);
+    // three scans in, what already stood in the book is not a daily income
+    expect(violationReport([row(2, 5)], week({ scans: 3, closedMs: undefined })).usdPerDay).toBe(5);
     expect(violationReport([], week({ scans: 900 })).verdict).toMatch(/^inconclusive/);
     expect(violationReport([], week({ closedMs: undefined })).verdict).toMatch(/^collecting/);
   });
