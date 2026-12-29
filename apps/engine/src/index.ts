@@ -12,6 +12,7 @@ import { Alerts } from './connectors/alerts';
 import { startHttp } from './connectors/http';
 import { startTelegram } from './connectors/telegram';
 import { scanArb } from './intel/arb';
+import { scanCatalysts } from './intel/catalysts';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
 import { scanStructural } from './intel/structural';
@@ -57,6 +58,7 @@ const HANDLERS: Record<string, Handler> = {
   calibrate: calibrateAll,
   forecast: forecastPaths,
   structural: scanStructural,
+  catalysts: scanCatalysts,
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,

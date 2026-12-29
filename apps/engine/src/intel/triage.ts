@@ -7,7 +7,7 @@
 //   3. Per relevant market: a swarm task, and — if the reflexes are confident
 //      and fast money is on the table — a reflex quick-trade decision that
 //      does not wait for the swarm.
-import { deltaFromShift, regexUrgency } from '@midas/core';
+import { deltaFromShift, parseEventTime, regexUrgency } from '@midas/core';
 import type { Market, NewsItem, NewsTriageInput, SignalInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -98,7 +98,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         tier: 'flash',
         system: TRIAGE_SYSTEM,
         prefix: `CANDIDATE MARKETS:\n${relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n')}`,
-        suffix: `NEWS ITEMS:\n[0] ${news.title}\n${news.summary.slice(0, 1200)}`,
+        suffix: `NEWS ITEMS:\n[0] (published ${new Date(msFromTs(news.publishedAt)).toISOString()}) ${news.title}\n${news.summary.slice(0, 1200)}`,
         schema: TRIAGE_SCHEMA,
         thinking: 'low',
       });
@@ -162,6 +162,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         entities: entities.map(e => e.name),
         marketIds: relevant.map(x => x.m.conditionId),
         triageNote: extraction?.summary ?? '',
+        eventMs: parseEventTime(extraction?.eventTime ?? '', msFromTs(news.publishedAt)),
       }),
     ],
   });

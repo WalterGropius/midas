@@ -206,6 +206,15 @@ describe('the fresh book decides', () => {
   });
 });
 
+describe('the price a carry trade is screened on', () => {
+  it('may not be two minutes old', async () => {
+    const f = carryCtx();
+    vi.spyOn(polymarket, 'getBook').mockImplementation(async () => ({ ...quote(0.965, 0.97), tsMs: Date.now() - 120_000, minOrderSize: 5 }));
+    expect(await f.trade(row('a'))).toBe('stale price (120s old)');
+    expect(f.orders).toHaveLength(0);
+  });
+});
+
 describe('one bet at a time', () => {
   it('holds one position per market and per event', async () => {
     const f = carryCtx();

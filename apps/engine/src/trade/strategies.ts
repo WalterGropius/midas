@@ -43,7 +43,14 @@ export interface StrategyInput {
   newsMs: number;
   /** YES mid well before publication (median of the hour before), when bars exist: RSS is late, so the move often precedes the article */
   preNewsMid?: number;
+  /** start of the next scheduled event that decides this market, when one is known */
+  nextCatalystMs?: number;
   nowMs: number;
+}
+
+/** Minutes after the news at which a reaction trade is too late. */
+export function staleAfterMin(halfLifeMin: number): number {
+  return Math.min(4 * halfLifeMin + 30, Math.max(15, 2 * halfLifeMin));
 }
 
 export interface Strategy {
@@ -54,7 +61,7 @@ export interface Strategy {
 
 const reaction: Strategy = {
   id: 'reaction',
-  propose({ market: m, signal, risk: r, mid, spread, newsMs, preNewsMid, nowMs }) {
+  propose({ market: m, signal, risk: r, mid, spread, newsMs, preNewsMid, nextCatalystMs, nowMs }) {
     if (Math.abs(signal.expectedDelta) < 0.015) return undefined;
     const reasons: Reason[] = [];
     const dir = Math.sign(signal.expectedDelta);
@@ -64,8 +71,12 @@ const reaction: Strategy = {
     const moved = Math.max(dir * (mid - signal.probMarket), preNewsMid === undefined ? -Infinity : dir * (mid - preNewsMid));
     if (moved >= 0.5 * size) reasons.push(reason('already_priced', `already priced: ${(100 * moved).toFixed(1)} of ${(100 * size).toFixed(1)} pts moved`));
     const elapsedMin = (nowMs - newsMs) / 60_000;
-    const staleAfter = Math.min(4 * signal.halfLifeMin + 30, Math.max(15, 2 * signal.halfLifeMin));
+    const staleAfter = staleAfterMin(signal.halfLifeMin);
     if (elapsedMin > staleAfter) reasons.push(reason('news_stale', `stale: ${elapsedMin.toFixed(0)} min after news (limit ${staleAfter.toFixed(0)})`));
+    const timeStopMs = nowMs + Math.max(10, 3 * signal.halfLifeMin) * 60_000;
+    if (nextCatalystMs !== undefined && nowMs < nextCatalystMs && nextCatalystMs < timeStopMs) {
+      reasons.push(reason('catalyst_in_window', `a scheduled event starts in ${((nextCatalystMs - nowMs) / 60_000).toFixed(0)} min, before the time stop (${((timeStopMs - nowMs) / 60_000).toFixed(0)} min)`));
+    }
     if (spread > 0.3 * size) reasons.push(reason('spread_vs_move', `spread ${(100 * spread).toFixed(1)} pts is more than 30% of the predicted move`));
     const target = clampProb(signal.probMarket + signal.expectedDelta, 0.01);
     const outcome: 'YES' | 'NO' = dir > 0 ? 'YES' : 'NO';
@@ -96,7 +107,7 @@ const reaction: Strategy = {
         strategy: 'reaction',
         targetPrice,
         stopPrice,
-        timeStopMs: nowMs + Math.max(10, 3 * signal.halfLifeMin) * 60_000,
+        timeStopMs,
       },
       reasons,
     };

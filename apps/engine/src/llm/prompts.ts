@@ -214,6 +214,10 @@ For each item return:
 - links: for each candidate market whose resolution this item could affect,
   the market id, relevance 0..1 and direction for YES (-1, 0, +1)
 - summary: one factual sentence, no adjectives
+- eventTime: when the reported thing happened, not when it was published, as
+  ISO 8601 in UTC (a date alone if the text gives no time of day). Resolve
+  "yesterday" or "on Monday" against the item's publication time. Return "" when
+  the text does not say or the thing has not happened yet; never guess.
 
 Output JSON only.`;
 
@@ -238,6 +242,7 @@ export const TRIAGE_SCHEMA = {
           sentiment: { type: 'number' },
           novelty: { type: 'number' },
           summary: { type: 'string' },
+          eventTime: { type: 'string' },
           links: {
             type: 'array',
             items: {
@@ -251,7 +256,7 @@ export const TRIAGE_SCHEMA = {
             },
           },
         },
-        required: ['index', 'eventType', 'entities', 'sentiment', 'novelty', 'summary', 'links'],
+        required: ['index', 'eventType', 'entities', 'sentiment', 'novelty', 'summary', 'eventTime', 'links'],
       },
     },
   },
@@ -266,6 +271,8 @@ export interface TriageOut {
     sentiment: number;
     novelty: number;
     summary: string;
+    /** ISO 8601, '' when the text does not say */
+    eventTime?: string;
     links: { marketId: string; relevance: number; direction: number }[];
   }[];
 }
