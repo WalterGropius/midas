@@ -28,7 +28,7 @@ import {
   type TapePoint,
 } from '@midas/core';
 import { feesNow } from './carry';
-import { listResolved, listUnsettled, withTapes, type Resolved, type TapeCache } from './history';
+import { listOpen, listResolved, listUnsettled, withTapes, type Resolved, type TapeCache } from './history';
 import type { BacktestRun } from './store';
 
 const DAY_MS = 86_400_000;
@@ -231,11 +231,14 @@ export async function runPremium(o: PremiumOptions): Promise<{ run: BacktestRun;
   const cached = <T>(name: string, load: () => Promise<T>) => (cache ? cache.listing(`${name}-${o.fromMs}-${o.toMs}-${o.minVolume}`, load) : load());
   const opts = { minVolume: o.minVolume, minDays: MIN_LIFE_DAYS };
   const listed = await cached('resolved', () => listResolved(o.fromMs, o.toMs, opts));
-  const open = await cached('unsettled', () => listUnsettled(o.fromMs, o.toMs, { ...opts, minVolume: Math.max(o.minVolume, PREMIUM_RULE.minVolumeUsd) }, Date.now()));
+  const open = await cached('unsettled', () => listUnsettled(o.fromMs, o.toMs, { ...opts, minVolume: Math.max(o.minVolume, PREMIUM_RULE.minVolumeUsd) }));
+  // most markets of the past were free of fees; what a category charges now is read from markets open now
+  const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  const openNow = await cached('open-now', () => listOpen(today, today + 60 * DAY_MS, { minVolume: PREMIUM_RULE.minVolumeUsd, minDays: 0 }));
   const usable = (r: Resolved) => r.yesNo && !r.sports;
   const { markets, noHistory, failed } = await withTapes(listed.rows.filter(usable), cache);
   const unsettled = await withTapes(open.filter(r => usable(r) && !r.negRisk), cache);
-  const { entries, dropped, ...measured } = measurePremium(markets, { fromMs: o.fromMs, toMs: o.toMs, unsettled: unsettled.markets, fees: feesNow(listed.rows) });
+  const { entries, dropped, ...measured } = measurePremium(markets, { fromMs: o.fromMs, toMs: o.toMs, unsettled: unsettled.markets, fees: feesNow(openNow) });
   const detail: PremiumDetail = { universe: { seen: listed.seen, eligible: listed.rows.length, noHistory, failed, replayed: markets.length, dropped }, ...measured };
   const d = detail.net1c;
   const tokens = new Map(markets.map(m => [m.id, m.yesTokenId]));

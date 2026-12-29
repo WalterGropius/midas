@@ -14,8 +14,10 @@ import { startTelegram } from './connectors/telegram';
 import { scanArb } from './intel/arb';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
+import { premiumBids, premiumScan } from './intel/premium';
 import { scanStructural } from './intel/structural';
 import { ShadowBook } from './intel/shadowbook';
+import { scoreCandidates } from './intel/shadow-candidates';
 import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
@@ -57,6 +59,9 @@ const HANDLERS: Record<string, Handler> = {
   calibrate: calibrateAll,
   forecast: forecastPaths,
   structural: scanStructural,
+  'shadow-score': scoreCandidates,
+  'premium-scan': premiumScan,
+  'premium-bids': premiumBids,
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,

@@ -23,3 +23,4 @@ export * from './carry';
 export * from './equity';
 export * from './backtest';
 export * from './premium';
+export * from './premium-forward';

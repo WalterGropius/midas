@@ -89,7 +89,7 @@ function isSports(raw: Record<string, any>): boolean {
   return Boolean(raw.sportsMarketType || raw.gameStartTime || raw.gameId) || marketCategory(raw) === 'sports' || /sports/i.test(String(raw.feeType ?? raw.category ?? ''));
 }
 
-function isDisputed(raw: Record<string, any>): boolean {
+export function isDisputed(raw: Record<string, any>): boolean {
   return /disput|challeng/i.test(`${raw.umaResolutionStatus ?? ''} ${raw.umaResolutionStatuses ?? ''}`);
 }
 

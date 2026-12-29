@@ -345,6 +345,16 @@ describe('ShadowBook', () => {
     expect([...s.db.quotes.values()].some(q => q.status === 'open')).toBe(false);
   });
 
+  it("leaves another strategy's held bid alone, on its own markets and on others", async () => {
+    const { db, book, minute } = setup();
+    for (const conditionId of [ID, '0xelsewhere']) {
+      db.quotes.set(`premium-no:${conditionId}`, { ref: `premium-no:${conditionId}`, policy: 'premium-no', conditionId, outcome: 'NO', side: 'BUY', price: 0.3, size: 10, queueAhead: 5, filledShares: 0, status: 'open', placedAt: tsFromMs(db.now - MIN), updatedAt: tsFromMs(db.now - MIN) });
+    }
+    await book.tick();
+    await minute();
+    expect(db.list('premium-no').map(q => q.status)).toEqual(['open', 'open']);
+  });
+
   it('writes to the shadow tables and nowhere else', async () => {
     const s = setup();
     await s.book.tick();

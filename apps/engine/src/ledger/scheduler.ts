@@ -3,6 +3,7 @@
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { equitiesEnabled, equityOrdersDue } from '../equities/run';
+import { awaitingPayout } from '../intel/shadow-candidates';
 import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
 
@@ -25,6 +26,11 @@ export async function schedule(ctx: EngineCtx) {
   if (config.structural.pages > 0) {
     tasks.push(task('structural', `structural:${bucket(Math.max(5, config.structural.everyMin))}`, {}, { priority: 4, maxAttempts: 1 }));
   }
+  if (config.premium.perScan > 0) {
+    tasks.push(task('premium-scan', `premium-scan:${bucket(Math.max(5, config.premium.everyMin))}`, {}, { priority: 3, maxAttempts: 1 }));
+    tasks.push(task('premium-bids', `premium-bids:${bucket(60)}`, {}, { priority: 3, maxAttempts: 1 }));
+  }
+  if (awaitingPayout(ctx.conn).length > 0) tasks.push(task('shadow-score', `shadow-score:${bucket(60)}`, {}, { priority: 3, maxAttempts: 1 }));
   // equities move once a day: read filings daily, scan and score a few times so a late close is caught
   if (equitiesEnabled()) {
     tasks.push(task('equity-links', `equity-links:${bucket(24 * 60)}`, {}, { priority: 2, maxAttempts: 1 }));

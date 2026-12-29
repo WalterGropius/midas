@@ -173,6 +173,14 @@ export const config = {
     carryEdge: num('MIDAS_CARRY_EDGE', 0.005),
   },
 
+  // Forward record of the long-dated YES premium (intel/premium.ts). Shadow
+  // only: it writes down what NO cost and rests one hypothetical bid.
+  premium: {
+    everyMin: num('MIDAS_PREMIUM_EVERY_MIN', 30),
+    // new markets written down per scan, one book and one price history each (0 = off)
+    perScan: num('MIDAS_PREMIUM_PER_SCAN', 40),
+  },
+
   // Equities research plane (equities/run.ts): supplier → customer links from
   // SEC filings, a rules-based IPO playbook, every signal recorded before the
   // fact and scored against realized prices. Orders go to the broker's PAPER

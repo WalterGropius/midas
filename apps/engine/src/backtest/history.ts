@@ -123,8 +123,10 @@ async function listWindow(fromMs: number, toMs: number, minVolume: number, close
   let seen = 0;
   let cursor = '';
   for (;;) {
+    await listPace();
     const res = await retry(() => fetchJson<{ markets?: Raw[]; next_cursor?: string }>(cursor ? `${base}&after_cursor=${encodeURIComponent(cursor)}` : base, { timeoutMs: 45_000 }), {
       label: 'gamma.keyset',
+      attempts: 8, // a 429 in one of hundreds of windows must not cost the run
     });
     const page = res.markets ?? [];
     seen += page.length;
@@ -163,11 +165,16 @@ export function sampleEvents<T extends { event: string }>(rows: T[], maxRows: nu
  */
 export const listResolved = (fromMs: number, toMs: number, opts: ListOptions) => listMarkets(fromMs, toMs, opts, true, toResolved);
 
+export async function listOpen(fromMs: number, toMs: number, opts: ListOptions): Promise<Resolved[]> {
+  const nowMs = Date.now();
+  return (await listMarkets(fromMs, toMs, opts, false, raw => toUnsettled(raw, nowMs))).rows;
+}
+
 /** Markets of the same window that have no payout yet, still open or closed and undecided. */
-export async function listUnsettled(fromMs: number, toMs: number, opts: ListOptions, nowMs: number): Promise<Resolved[]> {
-  const read = (raw: Raw) => toUnsettled(raw, nowMs);
-  const [open, closed] = [await listMarkets(fromMs, toMs, opts, false, read), await listMarkets(fromMs, toMs, opts, true, read)];
-  return [...open.rows, ...closed.rows];
+export async function listUnsettled(fromMs: number, toMs: number, opts: ListOptions): Promise<Resolved[]> {
+  const nowMs = Date.now();
+  const undecided = await listMarkets(fromMs, toMs, opts, true, raw => toUnsettled(raw, nowMs));
+  return [...(await listOpen(fromMs, toMs, opts)), ...undecided.rows];
 }
 
 interface ListOptions {
@@ -204,6 +211,8 @@ function pacer(perSec: number) {
     if (at > now) await sleep(at - now);
   };
 }
+// near-empty windows answer at once and would run into the listing limit
+const listPace = pacer(12);
 
 interface HistoryPage {
   data?: { timestamp?: number; price?: number | string }[];
@@ -215,7 +224,7 @@ async function historyPages(query: string): Promise<TapePoint[]> {
   const out: TapePoint[] = [];
   let cursor = '';
   for (let page = 0; page < 10; page++) {
-    const res = await retry(() => fetchJson<HistoryPage>(cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base, { timeoutMs: 30_000 }), { label: 'data.history' });
+    const res = await retry(() => fetchJson<HistoryPage>(cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base, { timeoutMs: 30_000 }), { label: 'data.history', attempts: 8 });
     out.push(...parsePriceHistory(res));
     cursor = res.pagination?.has_more && res.pagination.next_cursor ? String(res.pagination.next_cursor) : '';
     if (!cursor) break;
