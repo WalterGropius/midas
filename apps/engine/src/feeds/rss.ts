@@ -76,6 +76,8 @@ export interface FeedItem {
   publishedMs: number;
   /** the feed gave a publication date; otherwise publishedMs is only the arrival time */
   dated?: boolean;
+  /** https address of the item's picture, when the feed names one */
+  imageUrl?: string;
 }
 
 /** Name under which a feed's health is kept. A custom URL loses its query, which may hold a token. */
@@ -116,6 +118,26 @@ function asArray<T>(v: T | T[] | undefined): T[] {
   return v === undefined ? [] : Array.isArray(v) ? v : [v];
 }
 
+/** What the reducer keeps of an address; a longer one would be cut into a different one. */
+const MAX_IMAGE_URL = 1000;
+
+/** The first picture an item names: Media RSS content, an enclosure, then the thumbnail. */
+function imageOf(it: Record<string, any>): string | undefined {
+  const attr = (v: Record<string, unknown>, name: string) => String(v?.[`@${name}`] ?? '');
+  const media = [it, ...asArray(it['media:group'])];
+  const isImage = (v: Record<string, unknown>, url: string) => {
+    const kind = attr(v, 'type') || attr(v, 'medium');
+    return kind ? /^image\b/i.test(kind) : /\.(jpe?g|png)$/i.test(url.split('?')[0]);
+  };
+  const named = [
+    ...media.flatMap(g => asArray(g['media:content'])).map(v => [v, attr(v, 'url')] as const),
+    ...asArray(it.enclosure).map(v => [v, attr(v, 'url')] as const),
+    ...asArray(it.link).filter(v => attr(v, 'rel') === 'enclosure').map(v => [v, attr(v, 'href')] as const),
+  ].filter(([v, url]) => isImage(v, url));
+  const urls = [...named.map(([, url]) => url), ...media.flatMap(g => asArray(g['media:thumbnail'])).map(v => attr(v, 'url'))];
+  return urls.map(u => u.trim()).find(u => /^https:\/\/[^\s]+$/i.test(u) && u.length <= MAX_IMAGE_URL);
+}
+
 export function parseFeed(xml: string, feedId: string): FeedItem[] {
   const doc = parser.parse(xml) as Record<string, any>;
   const source = feedId.split(':')[0];
@@ -134,6 +156,7 @@ export function parseFeed(xml: string, feedId: string): FeedItem[] {
       url: link,
       publishedMs: Number.isFinite(date) ? date : Date.now(),
       dated: Number.isFinite(date),
+      imageUrl: imageOf(it),
     });
   }
   for (const e of asArray(doc?.feed?.entry)) {
@@ -150,6 +173,7 @@ export function parseFeed(xml: string, feedId: string): FeedItem[] {
       url: link,
       publishedMs: Number.isFinite(date) ? date : Date.now(),
       dated: Number.isFinite(date),
+      imageUrl: imageOf(e),
     });
   }
   return out;

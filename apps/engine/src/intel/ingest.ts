@@ -114,6 +114,7 @@ export class Ingest {
           url: f.url,
           publishedAt: tsFromMs(Math.min(f.publishedMs, Date.now())),
           urgency: f.urgency,
+          imageUrl: f.imageUrl,
         })),
       });
     } catch (err) {
