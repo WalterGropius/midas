@@ -62,6 +62,7 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
         agentForecast: { signalId: none },
         calibrationSample: { component: none },
         fittedParam: { key: unique(k => o.fitted?.find(f => f.key === k)) },
+        catalyst: { iter: () => [] },
       },
       reducers: {
         recordDecision: async ({ decision }: any) => void decisions.push(decision),
@@ -82,7 +83,7 @@ export function decideCtx(o: { risk?: Partial<RiskLimits>; session?: Record<stri
     activity: () => {},
     alerts: { send: async () => {} },
   };
-  return { ctx, session, positions, orders, decisions };
+  return { ctx, session, signal, positions, orders, decisions };
 }
 
 export const task = {} as AgentTask;

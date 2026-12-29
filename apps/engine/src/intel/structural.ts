@@ -357,7 +357,7 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
     acct.exposureUsd += resting.usd;
     const risk = s.risk as RiskLimits;
     const budget = { strategy: CARRY, caps: s.strategyCaps, openByStrategy: openByStrategy(ctx, s.id) };
-    const blocked = preTradeReasons(acct, risk, { marketActive: m.active && !m.resolved, priceAgeSec: 0, spread: Math.max(0, best - bid), haltAll: haltAll(ctx.conn), sessionRunning: true, isNewPosition: true, budget });
+    const blocked = preTradeReasons(acct, risk, { marketActive: m.active && !m.resolved, priceAgeSec: (Date.now() - book.tsMs) / 1000, spread: Math.max(0, best - bid), haltAll: haltAll(ctx.conn), sessionRunning: true, isNewPosition: true, budget });
     if (blocked.length) return blocked.map(r => r.text).join('; ');
     const sizing = sizeCarry({ bankrollUsd: acct.equityUsd, openStakesUsd: held.map(p => p.costUsd), cashUsd: acct.cashUsd, maxLossPct: Math.min(0.01, risk.maxPositionPct), maxTotalPct: risk.maxGrossExposurePct });
     if (!(sizing.stakeUsd > 0)) return `sizing: ${sizing.reason}`;

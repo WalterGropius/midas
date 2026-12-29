@@ -2,6 +2,7 @@
 // dedupe keys, so any number of leaders can run without double-scheduling.
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
+import { catalystKey } from '../intel/catalysts';
 import { equitiesEnabled, equityOrdersDue } from '../equities/run';
 import { digestDay } from '../report';
 import { task, type TaskInput } from './types';
@@ -24,6 +25,9 @@ export async function schedule(ctx: EngineCtx) {
   }
   if (config.structural.pages > 0) {
     tasks.push(task('structural', `structural:${bucket(Math.max(5, config.structural.everyMin))}`, {}, { priority: 4, maxAttempts: 1 }));
+  }
+  if (watched > 0 && config.catalysts.everyMin > 0) {
+    tasks.push(task('catalysts', catalystKey(ctx.hub.watched(), bucket(Math.max(5, config.catalysts.everyMin))), {}, { priority: 25, maxAttempts: 2 }));
   }
   // equities move once a day: read filings daily, scan and score a few times so a late close is caught
   if (equitiesEnabled()) {

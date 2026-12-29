@@ -114,7 +114,8 @@ async function locked(ctx: EngineCtx, sessionId: bigint, { group, kind }: Basket
   reasons.push(
     ...preTradeReasons(acct, risk, {
       marketActive: group.markets.every(m => m.active),
-      priceAgeSec: 0,
+      // the oldest leg; a leg without a book is refused above
+      priceAgeSec: Math.max(0, ...books.map(b => (b ? (Date.now() - b.tsMs) / 1000 : 0))),
       spread: 0,
       haltAll: haltAll(ctx.conn),
       sessionRunning: s.status === 'running',

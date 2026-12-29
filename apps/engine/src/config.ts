@@ -325,6 +325,23 @@ export const config = {
     newsPauseMin: num('MIDAS_SHADOW_NEWS_PAUSE_MIN', 30),
     movePauseMin: num('MIDAS_SHADOW_MOVE_PAUSE_MIN', 10),
   },
+
+  // Order books at the moment of a decision (trade/decide.ts).
+  books: {
+    // a book read longer ago than this is not what the order would meet
+    maxAgeMs: num('MIDAS_MAX_BOOK_AGE_MS', 5000),
+  },
+
+  // Decisions that wait for a condition to pass are made again (core/recheck.ts).
+  rechecks: {
+    waitMax: num('MIDAS_WAIT_MAX_RECHECKS', 2),
+  },
+
+  // Calendar of scheduled decisive events (intel/catalysts.ts).
+  catalysts: {
+    // 0 = off: reaction trades are then not checked against known events
+    everyMin: num('MIDAS_CATALYSTS_EVERY_MIN', 360),
+  },
 };
 
 export type Config = typeof config;

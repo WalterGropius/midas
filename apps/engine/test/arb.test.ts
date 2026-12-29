@@ -257,6 +257,17 @@ describe('basket execution', () => {
     spy.mockRestore();
   });
 
+  it('refuses a basket when one leg was priced two minutes ago', async () => {
+    const g = yesGroup();
+    const fresh = stubVenue(g).getBook;
+    const spy = vi.spyOn(polymarket, 'getBook').mockImplementation(async (m, o) => ({ ...(await fresh(m, o)), tsMs: Date.now() - (m.conditionId === '0x1' ? 120_000 : 0) }));
+    const { ctx, orders } = fakeCtx(paperSession());
+    const r = await executeBasket(ctx, 1n, { group: g, kind: 'yes' });
+    spy.mockRestore();
+    expect(r).toMatchObject({ verdict: 'rejected', reasons: ['stale price (120s old)'] });
+    expect(orders).toHaveLength(0);
+  });
+
   it('re-prices on fresh books: a basket that has closed is not bought', async () => {
     const g = yesGroup();
     // the scanner saw 0.95; by execution time the books have moved to 1.02
