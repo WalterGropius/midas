@@ -96,31 +96,37 @@ export interface BootstrapOptions {
 
 /** Mean with a percentile interval from resampling whole clusters. */
 export function clusterBootstrap(rows: ClusterValue[], opts: BootstrapOptions = {}): Interval {
-  const byCluster = new Map<string, { sum: number; n: number }>();
+  return clusterRatio(rows.map(r => ({ cluster: r.cluster, num: r.value, den: 1 })), opts);
+}
+
+/** Σ num ÷ Σ den, e.g. profit per dollar staked, with the same whole-cluster resampling. */
+export function clusterRatio(rows: { cluster: string; num: number; den: number }[], opts: BootstrapOptions = {}): Interval {
+  const byCluster = new Map<string, { num: number; den: number }>();
+  let n = 0;
   for (const r of rows) {
-    if (!Number.isFinite(r.value)) continue;
-    const c = byCluster.get(r.cluster) ?? { sum: 0, n: 0 };
-    c.sum += r.value;
-    c.n++;
+    if (!Number.isFinite(r.num) || !Number.isFinite(r.den)) continue;
+    const c = byCluster.get(r.cluster) ?? { num: 0, den: 0 };
+    c.num += r.num;
+    c.den += r.den;
+    n++;
     byCluster.set(r.cluster, c);
   }
   const cs = [...byCluster.values()];
-  const n = cs.reduce((s, c) => s + c.n, 0);
   if (n === 0) return { mean: 0, low: 0, high: 0, n: 0, clusters: 0 };
-  const mean = cs.reduce((s, c) => s + c.sum, 0) / n;
+  const mean = cs.reduce((s, c) => s + c.num, 0) / cs.reduce((s, c) => s + c.den, 0);
   const B = opts.resamples ?? 2000;
   const tail = (1 - (opts.confidence ?? 0.95)) / 2;
   const rng = mulberry32(opts.seed ?? 42);
   const means: number[] = [];
   for (let b = 0; b < B; b++) {
-    let sum = 0;
-    let m = 0;
+    let num = 0;
+    let den = 0;
     for (let i = 0; i < cs.length; i++) {
       const c = cs[Math.floor(rng() * cs.length)];
-      sum += c.sum;
-      m += c.n;
+      num += c.num;
+      den += c.den;
     }
-    means.push(sum / m);
+    means.push(num / den);
   }
   means.sort((a, b) => a - b);
   const q = (p: number) => means[Math.min(B - 1, Math.max(0, Math.floor(p * B)))];

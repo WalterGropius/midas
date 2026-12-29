@@ -1,7 +1,8 @@
 // Resolved markets and their price history, straight from the venue.
 //
-// Nothing is cached: a run holds its sample in memory and keeps only the
-// result (hard rule: no state outside SpacetimeDB). Facts this relies on, all
+// A run holds its sample in memory and keeps only the result (hard rule: no
+// state outside SpacetimeDB); a caller may pass a throwaway tape cache so that
+// an interrupted run need not ask the venue twice. Facts this relies on, all
 // checked against the live services on 2026-12-21:
 //   • Gamma refuses offsets past a few thousand; /markets/keyset pages on
 //     `next_cursor` → `after_cursor`, 100 rows at a time.
@@ -15,8 +16,9 @@
 import { PriceTape, type ResolvedMarket, type TapePoint } from '@midas/core';
 import { config } from '../config';
 import { logger } from '../log';
-import { fetchJson, limiter, retry, sleep } from '../util/async';
+import { fetchJson, limiter, retry, safeJson, sleep } from '../util/async';
 import { fromGamma, parsePriceHistory } from '../venues/polymarket';
+import type { VenueMarket } from '../venues/types';
 
 const log = logger('backtest');
 const DAY_MS = 86_400_000;
@@ -29,6 +31,9 @@ export interface Resolved extends Omit<ResolvedMarket, 'tape'> {
   yesTokenId: string;
   startMs: number;
   volumeUsd: number;
+  negRisk: boolean;
+  /** outcomes are literally Yes and No */
+  yesNo: boolean;
 }
 
 const TAG_CATEGORIES: [RegExp, string][] = [
@@ -71,11 +76,26 @@ export function toResolved(raw: Raw): Resolved | undefined {
   if (isGame(raw)) return undefined;
   const m = fromGamma(raw);
   if (!m || !m.closed || m.resolvedYes === undefined || !m.yesTokenId) return undefined;
+  const closedMs = parseMs(raw.closedTime);
+  return Number.isFinite(closedMs) ? toRow(raw, m, closedMs, m.resolvedYes) : undefined;
+}
+
+/**
+ * A market the venue has not paid out yet, written as if YES had won today:
+ * the worst case for whoever holds NO.
+ */
+export function toUnsettled(raw: Raw, nowMs: number): Resolved | undefined {
+  if (isGame(raw)) return undefined;
+  const m = fromGamma(raw);
+  return m && m.resolvedYes === undefined && m.yesTokenId ? toRow(raw, m, nowMs, 1) : undefined;
+}
+
+function toRow(raw: Raw, m: VenueMarket, closedMs: number, payoutYes: number): Resolved | undefined {
   const startMs = parseMs(raw.startDate ?? raw.createdAt);
   const endMs = parseMs(m.endDate);
-  const closedMs = parseMs(raw.closedTime);
-  if (![startMs, endMs, closedMs].every(Number.isFinite)) return undefined;
+  if (![startMs, endMs].every(Number.isFinite)) return undefined;
   const category = marketCategory(raw);
+  const outcomes: string[] = Array.isArray(raw.outcomes) ? raw.outcomes : safeJson(raw.outcomes, []);
   return {
     id: m.conditionId,
     event: m.eventId || m.conditionId,
@@ -85,16 +105,20 @@ export function toResolved(raw: Raw): Resolved | undefined {
     startMs,
     endMs,
     closedMs,
-    payoutYes: m.resolvedYes,
+    payoutYes,
     feeRate: m.feeRate,
     sports: category === 'sports' || /sports/i.test(String(raw.feeType ?? '')),
     volumeUsd: Number(raw.volumeNum ?? raw.volume ?? 0) || 0,
+    negRisk: m.negRisk,
+    yesNo: outcomes.some(o => /^yes$/i.test(o)),
   };
 }
 
-async function listWindow(fromMs: number, toMs: number, minVolume: number): Promise<{ rows: Resolved[]; seen: number }> {
+type ReadRow = (raw: Raw) => Resolved | undefined;
+
+async function listWindow(fromMs: number, toMs: number, minVolume: number, closed: boolean, read: ReadRow): Promise<{ rows: Resolved[]; seen: number }> {
   const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
-  const base = `${config.polymarket.gammaUrl}/markets/keyset?closed=true&limit=100&include_tag=true&end_date_min=${iso(fromMs)}&end_date_max=${iso(toMs - 1000)}&volume_num_min=${minVolume}`;
+  const base = `${config.polymarket.gammaUrl}/markets/keyset?closed=${closed}&limit=100&include_tag=true&end_date_min=${iso(fromMs)}&end_date_max=${iso(toMs - 1000)}&volume_num_min=${minVolume}`;
   const rows: Resolved[] = [];
   let seen = 0;
   let cursor = '';
@@ -105,7 +129,7 @@ async function listWindow(fromMs: number, toMs: number, minVolume: number): Prom
     const page = res.markets ?? [];
     seen += page.length;
     for (const raw of page) {
-      const m = toResolved(raw);
+      const m = read(raw);
       if (m) rows.push(m);
     }
     if (page.length < 100 || !res.next_cursor || res.next_cursor === cursor) return { rows, seen };
@@ -137,7 +161,21 @@ export function sampleEvents<T extends { event: string }>(rows: T[], maxRows: nu
  * the sample would favour markets that resolved early, which are mostly the
  * ones where something happened.
  */
-export async function listResolved(fromMs: number, toMs: number, opts: { minVolume: number; minDays: number }): Promise<{ rows: Resolved[]; seen: number }> {
+export const listResolved = (fromMs: number, toMs: number, opts: ListOptions) => listMarkets(fromMs, toMs, opts, true, toResolved);
+
+/** Markets of the same window that have no payout yet, still open or closed and undecided. */
+export async function listUnsettled(fromMs: number, toMs: number, opts: ListOptions, nowMs: number): Promise<Resolved[]> {
+  const read = (raw: Raw) => toUnsettled(raw, nowMs);
+  const [open, closed] = [await listMarkets(fromMs, toMs, opts, false, read), await listMarkets(fromMs, toMs, opts, true, read)];
+  return [...open.rows, ...closed.rows];
+}
+
+interface ListOptions {
+  minVolume: number;
+  minDays: number;
+}
+
+async function listMarkets(fromMs: number, toMs: number, opts: ListOptions, closed: boolean, read: ReadRow): Promise<{ rows: Resolved[]; seen: number }> {
   const gate = limiter(8);
   const windows: [number, number][] = [];
   for (let t = fromMs; t < toMs; t += 3 * DAY_MS) windows.push([t, Math.min(toMs, t + 3 * DAY_MS)]);
@@ -145,7 +183,7 @@ export async function listResolved(fromMs: number, toMs: number, opts: { minVolu
   const parts = await Promise.all(
     windows.map(([a, b]) =>
       gate(async () => {
-        const r = await listWindow(a, b, opts.minVolume);
+        const r = await listWindow(a, b, opts.minVolume, closed, read);
         if (++done % 20 === 0) log.info('listing', { windows: `${done}/${windows.length}` });
         return r;
       })
@@ -201,8 +239,14 @@ export async function windowHistory(tokenId: string, fromMs: number, toMs: numbe
   return { points: [], bucketSec: 0 };
 }
 
+/** Price lives already fetched, so an interrupted run can pick up where it stopped. */
+export interface TapeCache {
+  get(tokenId: string): TapePoint[] | undefined;
+  put(tokenId: string, points: TapePoint[]): void;
+}
+
 /** Attach price tapes. Markets with no history are dropped and counted. */
-export async function withTapes(rows: Resolved[]): Promise<{ markets: (Resolved & ResolvedMarket)[]; noHistory: number; failed: number }> {
+export async function withTapes(rows: Resolved[], cache?: TapeCache): Promise<{ markets: (Resolved & ResolvedMarket)[]; noHistory: number; failed: number }> {
   const gate = limiter(12);
   const pace = pacer(18);
   let done = 0;
@@ -211,9 +255,14 @@ export async function withTapes(rows: Resolved[]): Promise<{ markets: (Resolved 
   const out = await Promise.all(
     rows.map(r =>
       gate(async () => {
-        await pace();
         try {
-          const tape = new PriceTape(await lifeHistory(r.yesTokenId));
+          let points = cache?.get(r.yesTokenId);
+          if (!points) {
+            await pace();
+            points = await lifeHistory(r.yesTokenId);
+            cache?.put(r.yesTokenId, points);
+          }
+          const tape = new PriceTape(points);
           if (++done % 1000 === 0) log.info('history', { markets: `${done}/${rows.length}` });
           if (tape.size === 0) {
             noHistory++;

@@ -12,6 +12,8 @@ export interface BacktestRun {
   toMs: number;
   trades: number;
   markets: number;
+  /** distinct events behind the trades */
+  events?: number;
   pnlUsd: number;
   /** 95% interval; absent when there are too few trades to give one */
   pnlLowUsd?: number;
@@ -32,6 +34,7 @@ export async function saveRun(conn: Conn, r: BacktestRun, now = new Date()): Pro
       toMs: BigInt(Math.round(r.toMs)),
       trades: r.trades,
       markets: r.markets,
+      events: r.events,
       pnlUsd: r.pnlUsd,
       pnlLowUsd: finite(r.pnlLowUsd),
       pnlHighUsd: finite(r.pnlHighUsd),

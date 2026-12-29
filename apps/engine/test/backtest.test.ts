@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RISK, PriceTape, type ResolvedMarket } from '@midas/core';
+import { DEFAULT_RISK, PriceTape, type PremiumMarket, type ResolvedMarket } from '@midas/core';
 import type { Market, Signal } from '@midas/stdb-bindings/types';
 import { measureCarry, measuredCarryEdge } from '../src/backtest/carry';
-import { marketCategory, sampleEvents, toResolved } from '../src/backtest/history';
+import { marketCategory, sampleEvents, toResolved, toUnsettled } from '../src/backtest/history';
 import { parseArgs } from '../src/backtest/index';
+import { measurePremium, premiumTable } from '../src/backtest/premium';
 import { decideAsOf, replayCase, replayTable, summarize, type ReplayCase, type ReplayOutcome } from '../src/backtest/replay';
 import { saveRun } from '../src/backtest/store';
 import type { Conn } from '../src/stdb';
@@ -87,6 +88,65 @@ describe('carry measurement', () => {
     expect(measuredCarryEdge(conn, 'all')!.edge).toBeCloseTo(0.04, 9);
     expect(measuredCarryEdge(conn, 'weather')).toBeUndefined();
     expect(measuredCarryEdge({ db: { backtestRun: { iter: () => [] } } } as unknown as Conn, 'politics')).toBeUndefined();
+  });
+});
+
+describe('long-dated premium measurement', () => {
+  const FROM = Date.UTC(2024, 0, 1);
+  /** `yes` of every ten markets resolve YES at a constant 40¢ */
+  const sample = (yes: number, o: Partial<PremiumMarket> = {}): PremiumMarket[] =>
+    Array.from({ length: 300 }, (_, i) => {
+      const startMs = FROM + i * DAY;
+      return {
+        id: `m${i}`,
+        event: `e${i}`,
+        category: 'politics',
+        startMs,
+        endMs: startMs + 90 * DAY,
+        closedMs: startMs + 80 * DAY,
+        payoutYes: i % 10 < yes ? 1 : 0,
+        feeRate: 0,
+        sports: false,
+        volumeUsd: 20_000,
+        negRisk: false,
+        yesNo: true,
+        tape: new PriceTape([0.41, 0.42, 0.43, 0.41, 0.4, 0.4, 0.4].map((p, k) => ({ tMs: startMs + (k * DAY) / 2, p }))),
+        ...o,
+      };
+    });
+  const measure = (ms: PremiumMarket[], unsettled: PremiumMarket[] = []) => measurePremium(ms, { fromMs: FROM, toMs: FROM + 700 * DAY, unsettled, runs: 20 });
+
+  it('finds a premium that is there and none that is not', () => {
+    const rich = measure(sample(1));
+    expect(rich.net1c.mean).toBeCloseTo(0.4 - 0.1 - 0.01, 9);
+    expect(rich.verdict.replicated).toBe(true);
+    const fair = measure(sample(4));
+    expect(fair.net1c.mean).toBeCloseTo(-0.01, 9);
+    expect(fair.verdict.text).toContain('did not replicate');
+  });
+
+  it('counts unsettled markets as lost in the worst case only', () => {
+    const open = sample(10).slice(0, 100).map(m => ({ ...m, id: `u${m.id}`, event: `u${m.event}` }));
+    const d = measure(sample(1), open);
+    expect(d.net1c.n).toBe(300);
+    expect(d.secondary['unsettled markets as lost']).toMatchObject({ n: 400 });
+    expect(d.secondary['unsettled markets as lost'].mean).toBeLessThan(d.net1c.mean);
+  });
+
+  it('keeps the neg-risk control apart and splits it by what the group sums to', () => {
+    // three 40¢ outcomes of one event sum to 1.2
+    const group = sample(3, { negRisk: true }).slice(0, 3).map(m => ({ ...m, event: 'g' }));
+    const d = measure([...sample(1), ...group, ...sample(3, { negRisk: true }).slice(10, 11)]);
+    expect(d.net1c.n).toBe(300);
+    expect(d.negRiskByMidSum['Σ mids > 1.05'].n).toBe(3);
+    expect(d.negRiskByMidSum['Σ mids ≤ 1.05'].n).toBe(1);
+    expect(premiumTable({ ...d, universe: { seen: 0, eligible: 0, noHistory: 0, failed: 0, replayed: 0, dropped: d.dropped } })).toContain('neg-risk 4');
+  });
+
+  it('reads an undecided market as a full loss, and a decided one not at all', () => {
+    expect(toUnsettled(raw({ closed: false, outcomePrices: '["0.3","0.7"]' }), T0)).toMatchObject({ payoutYes: 1, closedMs: T0, yesNo: true, negRisk: false });
+    expect(toUnsettled(raw(), T0)).toBeUndefined();
+    expect(toResolved(raw({ outcomes: '["Up","Down"]' }))!.yesNo).toBe(false);
   });
 });
 
