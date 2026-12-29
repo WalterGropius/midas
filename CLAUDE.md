@@ -21,7 +21,9 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
    live-trading triple gate (`MIDAS_LIVE_TRADING`, per-session admin approval,
    readiness gate) and hard caps live in `packages/core/src/risk.ts`,
    `apps/engine/src/trade/*`. Never let an LLM output bypass them. Never
-   weaken a gate to make a test pass.
+   weaken a gate to make a test pass. A decision's refusals carry a code
+   (`packages/core/src/reasons.ts`): `hard` → skip, `data` → blocked,
+   `transient` → wait. A new gate needs a code and a class.
 4. **Memory is a hint.** Anything read from memory or the cache is re-verified
    before acting: every order is sized against a book fetched from the venue
    moments before (`hub.freshBook`).
@@ -83,6 +85,13 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   a new last column on `session` with a default (as `strategyCaps` is).
 - Inserting an explicit id into an auto-inc column does not advance the
   counter (a later insert fails with `UniqueAlreadyExists`).
+- A browser page never subscribes to all of `price_bar`: fetch the minutes it
+  needs (`barWindows`; one flat `or(a, b, ...rest)` of 100 conditions worked on
+  2.10.1, 2026-12-29).
+- An optional reducer field is still required by the generated types: wrap the
+  literal in `input<T>({…})` (`apps/engine/src/util/inputs.ts`). A column added
+  to a record table also goes into `ADDED_COLUMNS` in `record-import.ts`, or
+  older record files stop importing.
 - **Access (F2).** Every client-callable reducer starts with a `require…`
   check and is listed in `apps/engine/test/access.test.ts`. A new table is
   readable by anyone until `spacetimedb/src/access.ts` has a rule for it; give
@@ -108,6 +117,23 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   Shared context goes first in the user turn, agent-specific text last, so
   swarm members share one implicitly cached prefix (≥4,096 tokens to qualify on
   3.x). Watch the `[cache]` log line and the `llm_usage` table.
+- **Outside text is untrusted.** Text from a source, or written by a model that
+  read one, enters a prompt only through `untrusted()` (`<<<SOURCE …
+  SOURCE>>>`), and that system prompt ends with `UNTRUSTED_INPUT`. Operator
+  notes and theses stay unwrapped; the wording of a market is outside text too. A
+  forecast that sets `injectionSuspected` is
+  dropped; if at least half do, no signal is written.
+- Search results (docs read 2026-12-29, not tried live): Gemini grounding
+  returns a redirect link and the publisher's domain, no page address and no
+  date; `webSearchQueries` undercounts what is billed ($14 per 1,000 after
+  5,000 free a month). `signal.primarySource` needs the exact page, so it is
+  never true yet; a contradiction needs only the site, because it can only
+  refuse a trade.
+- Gemini API terms (read 2026-12-29) forbid storing, analysing or learning from
+  grounded results and collecting their links. Redirect links are not followed
+  and no supervisor note is kept from a Google-grounded answer. The search
+  experiment (`MIDAS_EVIDENCE_EXPERIMENT`, off) needs the owner's decision on
+  these terms first.
 
 ## Vercel AI Gateway (verified 2026-09)
 
@@ -124,6 +150,14 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   `tool_choice:'required'`). Billed cost: `provider_metadata.gateway.cost`.
 - Embeddings: `POST /v1/embeddings` with `dimensions` (mapped to Gemini's
   `outputDimensionality`). Model list: `GET /v1/models` (no auth).
+- `/v1/chat/completions` returns no raw search results, only
+  `provider_metadata.gateway.gatewayToolCalls` and the cost (docs, 2026-12-29).
+- Second model family: one swarm seat on `openai/gpt-6.1-terra` ($1 / $5 per 1M
+  tokens, listed 2026-12-29) when a gateway key is set; `MIDAS_ALT_MODELS=none`
+  turns it off. Not yet called live from here.
+- Jev models listed 2026-12-29: `typesafe-ai/jev` (text), `jev-1.13.0`,
+  `1.14.0`, `1.16.0` (vision). News images are fetched only by `s1/image.ts`,
+  which must stay limited to public addresses.
 
 ## Polymarket (verified 2026-09)
 
@@ -162,6 +196,28 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   `data-api.polymarket.com/v2/prices-history?token_id=&start=&end=&bucket_seconds=`
   (cursor-paged; `parsePriceHistory`). Gamma `/markets` serves at most 100 rows
   a page whatever `limit` says.
+- Verified 2026-12-29: `/book` `timestamp` (ms) is the last change to that book,
+  not the time of the answer (320 tokens, 640 poll pairs: it changed exactly
+  when `hash` did; p90 88 s old). Never refuse a book for it: `Book.tsMs` is
+  when we read it, `Book.venueTsMs` when the venue changed it.
+- Verified 2026-12-29: a market's `gameStartTime` is the game start; an event's
+  `startTime` is not. `/events` with `limit` above 50 needs
+  `Accept-Encoding: gzip`. `/v2/trades` ignores `start`/`end` when queried by
+  `condition`. A closed market shows liquidity 0. Closed markets with an
+  end-date window seven weeks back answered 500 (recent windows work).
+  `/v2/prices-history` at 60 s runs under a minute behind and ends about a
+  minute before `closedTime`.
+- A 50% midpoint is often not a price: of 1,856 resolved markets priced 5–95% a
+  week before their end, 25% sat at 49–51% and the largest group (49.5¢)
+  resolved YES about 22% of the time (measured 2026-12-29). The live gate takes
+  its benchmark only from a book no wider than `maxSpread`.
+- Gamma returns a closed market by `condition_ids` only with `closed=true`;
+  `umaResolutionStatuses` keeps the history, so a past dispute stays visible.
+  Unpaced listing can answer 429 (we pace at 12 requests/s). 12-hour price history
+  reaches markets opened from about January 2023 (2026-12-29).
+- GTD (docs 2026-12-29, not tested live): pulled one minute before its stated
+  expiration; refused when it ends less than 3 minutes ahead. `size_matched` is
+  in shares. A cancel can answer 200 with the order under `not_canceled`.
 - Liquidity rewards: order score `((v − s)/v)² · size` inside the market's band
   `v`, two-sided minimum with `c = 3` for mids in [0.10, 0.90], sampled each
   minute (`packages/core/src/rewards.ts`). Gamma's band is in cents. Maker
@@ -177,6 +233,20 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   `fee_multiplier` × p(1−p). `mutually_exclusive` never implies exhaustive.
 - **Manifold**: binary markets are cpmm-1; `resolutionProbability` is present
   on every resolution, so only `MKT` may use it.
+- Kalshi's order book has no timestamp; Manifold's `lastBetTime` is the last
+  trade against the pool (2026-12-29).
+- CLOB `POST /prices` and `POST /books` need no key (2026-12-29): `/prices`
+  answered 500 entries and refused 1,000; BUY is the best bid, SELL the best ask,
+  "0" an empty side. Ladder wording: a bare "hit X" does not say which way it
+  nests; "hit (low) X" nests downwards.
+- **Deribit** (2026-12-29): `public/get_book_summary_by_currency?currency=BTC&kind=option`
+  returns the whole chain without a key; `mark_iv` is in percent and
+  `underlying_price` is that expiry's forward. Its policy asks clients to avoid
+  redundant calls; we make 2 an hour.
+- Calendar sources (`intel/catalyst-sources.ts`): FOMC page (statement 2 p.m.
+  New York time on the last day), New York Fed calendar (current month only) and
+  the OMB release schedule, copied once a year (the engine warns 45 days before
+  it runs out). Do not fetch bls.gov: it refuses bots without contact details.
 - Behind a proxy Node's `fetch` needs `NODE_USE_ENV_PROXY=1` (Node ≥ 22.21).
 
 ## Forecasting method (research-backed; see docs/RESEARCH.md)
@@ -190,6 +260,26 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   (a reaction trade pays the fee on entry *and* exit — count both);
   skip if ≥50% of the predicted move already happened; value trades only for
   prices in [0.15, 0.85], ≥72 h from resolution, never buy under 10¢.
+- A reaction trade measures staleness from the earlier of event time and
+  publication time, and "already priced" from both, whichever shows more: a time
+  a model read can only add a refusal. It is refused when a linked scheduled event
+  starts before its time stop (`catalyst_in_window`). Value trades hold through.
+- **Confirmations have an origin** (`packages/core/src/confirm.ts`). Everything
+  that read the headline (Pro, swarm, System-1) counts once, at the strongest;
+  a signal trade needs ≥2 and at least 1 from outside it (analogs, momentum,
+  an independent outlet, a primary source). Weights are learned from the price
+  *at the decision*, never at the news, or momentum is right by definition; a
+  measured weight applies from 50 markets with a Wilson lower bound > 0.5, and
+  is that bound. One measured as no better than a coin keeps its hand-set weight
+  (the rule of #38); the report shows it, a person decides. Two that are right together (phi > 0.5) count as one.
+- A `wait` is decided again up to twice and a `blocked` once, under refs
+  `…:w<n>`, through every gate; `approved` and `skip` are final. A recheck is
+  refused as `superseded` once a newer signal exists for the market. Count one
+  decision per signal and session: the last attempt.
+- Pool weights, slope and the model's weight against the price are fitted from
+  resolved questions (`pool-fit`, `learn/pooling.ts`), tested only at 100, 200,
+  400… events; live code reads only `fitted_param` rows with `inUse`. A fitted
+  weight can only lower `modelTrust`; use `marketTrust()`, not the raw value.
 - **Nothing on the trade path calls a forecaster.** The `forecast` task stores
   bands; `noiseHalfWidth` reads them and ignores one older than
   `MIDAS_BAND_MAX_AGE_MIN` (30), saying so in the decision. The gate uses the
@@ -211,6 +301,17 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   120 min 76.3% under the 77% guard (4,396 moments, 80 events;
   `modal/eval/results/RESULTS-rw-calibration.md`). Prices unchanged after 30
   min in 80% of moments make coverage a near-empty fitting target there.
+- **Always report coverage of prices that moved, too.** The walk is too wide
+  overall and too narrow for prices that move (61% / 63% at 30 / 120 min).
+  `walk-adaptive` learns a width per horizon in `scorePathBands`; the gate uses
+  it only when `acceptBand` passes. Replayed 2026-12-29 (n = 33,512, 94
+  events): coverage 79.8%, pinball −3.4% [−5.0%, −1.9%], but 45% of moved
+  prices at 30 min against the walk's 70% — not accepted. Chronos-3 is an
+  optional challenger that never sets the gate (screen: −5.5% [−15.4%, +0.3%],
+  n = 1,166, null). Numbers: `docs/research/2026-12-29-bands.md`.
+- **Due once, from 2027-01-13 04:30 UTC** (before 2027-02-27): `python
+  modal/eval/rw_horizon.py evaluate`, the pre-registered per-horizon walk test
+  (#97). Do not change `fit.json`; if it passes, wire it behind an off flag.
 - **Agent fitness** is the mean log-score improvement over the market price at
   forecast time, in nats, one observation per market, shrunk by `n / (n + k)`
   (`packages/core/src/fitness.ts`). A child replaces its parent only with
@@ -243,9 +344,42 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   sampled at forecast time, with a cluster-bootstrap interval that excludes
   zero, and paper PnL must stay positive with open positions marked. Position
   `mode` is stamped by the reducer; only paper reaction/value trades count.
-- Live sessions never rest orders (no postOnly/GTC) until venue fills are
-  reconciled, and a SELL is never blocked by the entry gates — exits must
-  always be possible.
+- Every interval in the gate is the widest of resampling markets, events and UTC
+  days (`eventDayBootstrap`); forecasts and closed trades each need ≥20 events
+  and ≥5 days. Calibration is an equivalence test, not ECE (owner's decision,
+  #30): the whole 90% interval of the bias within ±6 points and of the slope
+  within 0.65–1.54, noise-corrected error ≤ 0.04 (`calibtest.ts`). Too little
+  data fails. After changing a threshold rerun `scripts/gate/calibration-sim.ts`.
+- **Live reflex BUYs are refused** (`reflex_unproven`, in `decide` and in
+  `execute`) until paper reflex positions show ≥50 closed trades on ≥20 events
+  and ≥5 days with that interval above zero (#49). No setting turns this off.
+- Live orders rest on the book only when `restingBlock` (`trade/resting.ts`)
+  returns nothing (#32): the owner's `MIDAS_LIVE_RESTING_ORDERS`, the readiness
+  gate, ≥14 clean reconciliation days with ≥60 venue fills since the last
+  mismatch in any session, and a shadow-book policy whose interval is above
+  zero counting every policy tried. Asked in decide, in `execute()` and on every
+  reconcile pass; missing data refuses. They go out post-only GTD. Exits stay
+  taker orders and never ask; a SELL is never blocked by the entry gates.
+- **Every variant tried is a row in `strategy_trial`**, written through
+  `recordTrials` before anyone acts on it, `--dry` backtests included. Act only
+  on `passedDeflated`: trial k of a family needs one-sided p ≤ 0.05/(k(k+1)). A
+  new family name for a new variant resets the count; do not. Because every try
+  raises the bar, evolution and the coach only try again on ≥20 held-out cases no
+  earlier try has judged.
+- Refused trades are scored too (`learn/decision-score.ts`): hypothetical, an
+  estimate, never added to a result. **What those numbers may be used for (owner,
+  #50, before any existed):** a gate may only be *reconsidered* when the trades
+  it alone refused show a positive return net of fees with a 95% interval above
+  zero over ≥100 markets (and ≥20 events), on data the gate did not help choose.
+  A change then runs on paper only, as a separate session, until its own record
+  meets the same bar. A gate whose refusals lose money is evidence for keeping
+  it. No automated process ever edits a gate; after such a change enter the date
+  in `GATE_CHANGED_MS`.
+- A value position is sold (`invalidated`) when the newest forecasts, at least
+  two in a row and 30 minutes apart, put blended fair value under the bid net of
+  the fee by more than `minEdge`. `closePosition` takes a typed `ExitReason`;
+  `trade_order.refPrice` is the price an order was decided against. Whether this
+  exit helps is unmeasured.
 - Paper resting orders fill from the trade tape with a queue position
   (`makerfill.ts`), never from a touch of the quote.
 - Carry (`risk.strategy: 'carry'`, `intel/structural.ts`) is opt-in and
@@ -282,6 +416,27 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   new results mix. It gives no rate or verdict below 250 market-days, 20
   events and 20 days. Net = rewards + fill PnL + last inventory mark; never
   add `markoutUsd`.
+- **The long-dated YES premium is the one effect that replicated** (`PREMIUM_RULE`,
+  `packages/core/src/premium.ts`): buying NO in standalone non-sports markets ≥45
+  days from their end returned +7.48 points [+4.46, +10.42] net of the fee and 1¢
+  on data never looked at before (998 markets, 743 events, 2026-12-29;
+  pre-registered). It is not a strategy yet: at 1% a position the 15% drawdown
+  switch ends 25.1% of simulated years (0.5% is the largest tested size that
+  passes, 1.7%), entries of 2025 H2 were flat (+0.24 [−9.16, +8.27]), and how much
+  NO can be bought is unknown. It is absent in neg-risk groups whose midpoints add
+  up: never extend the rule to them. Shadow only (`intel/premium.ts`:
+  `shadow_candidate` kind `premium`, `shadow_quote` policy `premium-no`; kill
+  criteria in `premium-forward.ts`, first verdict after 60 days). Paper trading it
+  is a separate owner decision. A changed number needs a new pre-registration.
+- All shadow candidates are scored by `resolveShadowCandidates` from the venue's
+  payout; no scanner scores its own.
+- Shadow recorders judge themselves by rules fixed on 2026-12-29
+  (`docs/strategy/2026-12-29-closers-preregistered.md`): `intel/carry-shadow.ts`,
+  `intel/violations.ts`, `intel/options-implied.ts`. None trades. Each writes its
+  verdict once to `strategy_trial` and stops; a changed rule needs a new trial id.
+  Candidates live in `shadow_candidate` as they were found, because `opportunity`
+  is replaced on every scan. A heuristic reflex answer is never a verdict
+  (`isModelVerdict`).
 - Reflex coaching and agent evolution accept a change only when it wins on
   held-out, ground-truth cases at 95% confidence. `news.relevance` and
   `news.urgency` are selection-biased and never calibrated or retuned from
@@ -291,7 +446,11 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   and every card on the web `/record` page is labelled `result` or `estimate`
   with a one-line basis; the two are never summed. The web page recomputes
   the report in the browser (`apps/web/src/features/record/data.ts`) and a
-  test compares the two — change them together.
+  test compares the two — change them together. Sections whose rows come from a
+  core function are called through `apps/web/src/features/record/sections.ts`,
+  never repeated. Every section in `EXTRA_SECTIONS` needs a card there with the
+  report's kind in `SECTION_KIND`, or an entry in `REPORT_ONLY`; the test fails
+  otherwise.
 - News lag is measured only on dated items that appear while watching, never
   on the backlog after a start. Feed requests carry no contact or repository
   address.
@@ -317,6 +476,13 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   open position that can't be priced blocks new entries, never exits. A paper
   sell never exceeds what the account holds. Do not pick a winner between two
   workers by row timestamps: write, re-check the caps, stand down.
+- No keyless daily-price source allows our use (checked 2026-12-29: Stooq,
+  api.nasdaq.com, Yahoo, MarketWatch, Twelve Data, Cboe, Stocklake; Alpha Vantage
+  and OHLC.io need a key). Alpaca's free plan serves `feed=sip` history when
+  `end` is ≥15 minutes old. New listings are sized by `sizingRisk`, never by a
+  plain standard deviation of a few days.
+- Customer → ticker resolution, 2,591 held-out 2019 filings: 117 resolved, 0
+  wrong companies (95% upper bound about 2.6%).
 - No equity rule has a measured result yet: the backtests
   (`npm run backtest -- equity-supply | equity-ipo`) need Alpaca keys and
   have not run on real data. Costs (5 bp slippage, 1 bp fee per side) are
@@ -326,7 +492,7 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
 
 ## Workflow
 
-- `npm test` (core, engine and web: 640+ tests) and `npm run typecheck` must
+- `npm test` (core, engine and web: 1,000+ tests) and `npm run typecheck` must
   pass. Reducers are also tested against a real server:
   `cd apps/engine && npx vitest run --config test/stdb/vitest.config.ts`
   (needs `spacetime` 2.10.x and `faketime`); `scripts/smoke.sh` runs the
@@ -336,5 +502,10 @@ target: **Vercel** (static UI) + **Modal** (engine + GPU models) +
   written down with the date; evidence is reported as measured, with n and an
   interval, and a null result is reported as null.
 - Keep `packages/core` pure (no I/O) and tested; put I/O in `apps/engine`.
+- `npm run keys:check` says which providers are configured and makes one free
+  read each; `docs/KEYS.md` says which key unlocks which unverified part.
+- A new report section is one file in `apps/engine/src/report/`, registered in
+  `extra.ts`; its rows come from a pure function in `packages/core` that the web
+  page calls too.
 - Match the surrounding style: small modules, a header comment saying why the
   module exists, comments only where the reason is not obvious.

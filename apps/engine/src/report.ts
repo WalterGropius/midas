@@ -4,10 +4,12 @@
 // ledger alone: realized PnL is net of fees on both sides and open positions
 // are shown at their mark. Every section says whether its numbers are results
 // or estimates, and an estimate is never added to a result.
+import { calibrationChecks } from '@midas/core';
 import { config } from './config';
 import type { Handler } from './ledger/types';
+import { EXTRA_SECTIONS } from './report/extra';
 import { connectStdb, haltAll, type Conn } from './stdb';
-import { readiness, type Readiness } from './trade/readiness';
+import { readiness, READINESS_RULES, type Readiness } from './trade/readiness';
 
 /**
  * 'result': booked in the ledger, or measured against what really happened.
@@ -105,6 +107,8 @@ export interface BacktestRow {
   to: string;
   trades: number;
   markets: number;
+  /** what the interval was resampled over: events, or months for equities; 0 = a run from before this was stored */
+  events: number;
   pnlUsd: number;
   /** interval of the PnL, when the run computed one */
   pnlLowUsd?: number;
@@ -171,6 +175,8 @@ export interface ReportData {
   reflexes?: Section<ReflexRow>;
   feeds?: Section<FeedRow>;
   equityOrders?: Section<EquityOrderRow>;
+  /** sections from report/extra.ts, by id; those without rows are left out */
+  extra: Record<string, Section<unknown>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -278,6 +284,7 @@ function backtestRows(conn: Conn): BacktestRow[] {
       to: new Date(Number(r.toMs)).toISOString(),
       trades: r.trades,
       markets: r.markets,
+      events: r.events,
       pnlUsd: r.pnlUsd,
       pnlLowUsd: r.pnlLowUsd,
       pnlHighUsd: r.pnlHighUsd,
@@ -420,6 +427,7 @@ export function buildReportData(conn: Conn, nowMs = Date.now()): ReportData {
     reflexes: optional('result', 'fast yes/no judgements against realized outcomes; lower Brier is better', reflexRows(conn)),
     feeds: optional('result', 'measured while polling; lag is publication to arrival', feedRows(conn)),
     equityOrders: optional('result', "'paper' = fills on the broker's paper account; 'sim' = an estimate, filled from daily bars", equityOrderRows(conn)),
+    extra: Object.fromEntries(EXTRA_SECTIONS.map(x => [x.id, x.build(conn, nowMs)] as const).filter(([, s]) => s.rows.length > 0)),
   };
 }
 
@@ -451,16 +459,18 @@ export function renderReport(d: ReportData): string {
   const r = d.readiness;
   out.push('', `LIVE READINESS [result] ${r.ready ? 'READY' : 'not ready'}`);
   if (r.resolved > 0) {
-    out.push(`  resolved markets ${r.resolved} (${r.forecastRows} forecasts)  Brier model ${r.brierModel.toFixed(4)} vs market ${r.brierMarket.toFixed(4)} (95% bound of the difference ${r.brierDiffHigh.toFixed(4)}, must be below 0)  ECE ${r.ece.toFixed(3)}`);
+    out.push(`  resolved markets ${r.resolved} in ${r.forecastEvents} events on ${r.forecastDays} days (${r.forecastRows} forecasts)  Brier model ${r.brierModel.toFixed(4)} vs market ${r.brierMarket.toFixed(4)} (95% bound of the difference ${r.brierDiffHigh.toFixed(4)}, must be below 0)`);
+    const calibration = calibrationChecks(r.calibration, READINESS_RULES.calibration).map(c => `${c.id} ${c.value}`);
+    out.push(`  calibration: ${calibration.join(', ')}; raw ECE ${r.ece.toFixed(3)} (for information)`);
   }
-  if (r.tradedMarkets > 0) out.push(`  closed trades ${r.tradeCount} on ${r.tradedMarkets} markets  mean PnL per market, 5% bound: ${usd(r.pnlLow)} closed, ${usd(r.pnlLowWithOpen)} with open positions`);
+  if (r.tradedMarkets > 0) out.push(`  closed trades ${r.tradeCount} on ${r.tradedMarkets} markets in ${r.tradedEvents} events  mean PnL per market, 5% bound: ${usd(r.pnlLow)} closed, ${usd(r.pnlLowWithOpen)} with open positions`);
   for (const why of r.reasons) out.push(`  - ${why}`);
 
   if (d.backtests) {
     head('BACKTESTS', d.backtests);
     for (const b of d.backtests.rows) {
       const interval = b.pnlLowUsd !== undefined && b.pnlHighUsd !== undefined ? `interval ${usd(b.pnlLowUsd)} to ${usd(b.pnlHighUsd)}` : 'no interval computed';
-      out.push(`  ${b.strategy.padEnd(9)} PnL ${usd(b.pnlUsd).padStart(10)} (${interval})  ${b.trades} trades on ${b.markets} markets, ${b.from.slice(0, 10)} to ${b.to.slice(0, 10)}`);
+      out.push(`  ${b.strategy.padEnd(9)} PnL ${usd(b.pnlUsd).padStart(10)} (${interval})  ${b.trades} trades on ${b.markets} markets, ${b.events ? `${b.events} clusters, ` : ''}${b.from.slice(0, 10)} to ${b.to.slice(0, 10)}`);
     }
   }
 
@@ -496,6 +506,12 @@ export function renderReport(d: ReportData): string {
   if (d.feeds) {
     head('NEWS FEEDS', d.feeds);
     for (const f of d.feeds.rows) out.push(`  ${f.feed.slice(0, 40).padEnd(40)} ${String(f.itemsDay).padStart(4)} items/day  median lag ${f.medianLagSec === undefined ? 'n/a' : duration(f.medianLagSec)}${f.failingSince ? `  FAILING since ${f.failingSince} (${f.consecutiveFailures} polls)` : ''}`);
+  }
+  for (const x of EXTRA_SECTIONS) {
+    const s = d.extra[x.id];
+    if (!s) continue;
+    head(x.title, s);
+    out.push(...x.render(s));
   }
   out.push('', 'A strategy has shown an edge only when its record is long enough for the interval to exclude zero.');
   return out.join('\n');

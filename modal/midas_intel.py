@@ -9,6 +9,7 @@ so the same FastAPI app also runs locally via serve_local.py. Layout on Modal:
   api                 CPU, @modal.asgi_app  -> FastAPI (auth, validation, fallbacks)
   TimesFMForecaster   GPU L4                -> forecast() / backtest() (fan-out with .map)
   LayaDecider         GPU T4 (or CPU)       -> decide() / systemone()
+  ChallengerForecaster  GPU L4              -> forecast(); only with MIDAS_FORECAST_CHALLENGER set
 
 Verified against modal 1.5.5: App.cls(gpu, image, volumes, secrets, env, memory, timeout,
 startup_timeout, scaledown_window, min/max_containers), App.function, modal.enter/method/
@@ -61,6 +62,8 @@ TIMESFM_MAX_CONTAINERS = ia.env_int("MIDAS_TIMESFM_MAX_CONTAINERS", 4)  # caps b
 LAYA_MIN_CONTAINERS = ia.env_int("MIDAS_LAYA_MIN_CONTAINERS", 0)
 LAYA_MAX_CONTAINERS = ia.env_int("MIDAS_LAYA_MAX_CONTAINERS", 2)
 TIMESFM_CFG = ia.TimesFMConfig.from_env()
+# A second forecaster (amazon/chronos-3-base) whose bands the engine records beside TimesFM's. Off by default.
+CHALLENGER_CFG = ia.challenger_config()
 
 HF_CACHE = "/cache"
 hf_cache = modal.Volume.from_name("midas-hf-cache", create_if_missing=True)
@@ -75,6 +78,14 @@ gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
     .uv_pip_install("torch==2.14.0", index_url="https://download.pytorch.org/whl/cu126")
     .uv_pip_install("timesfm[torch]==3.0.2", "laya==0.3.20", "numpy>=1.26")
+    .env({"HF_HOME": HF_CACHE, "HF_HUB_DISABLE_PROGRESS_BARS": "1", "TOKENIZERS_PARALLELISM": "false"})
+    .add_local_python_source(*LOCAL_MODULES)
+)
+# its own image: chronos needs transformers 5, which laya and timesfm have not been tested with
+challenger_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .uv_pip_install("torch==2.14.0", index_url="https://download.pytorch.org/whl/cu126")
+    .uv_pip_install("chronos-forecasting==3.0.0")
     .env({"HF_HOME": HF_CACHE, "HF_HUB_DISABLE_PROGRESS_BARS": "1", "TOKENIZERS_PARALLELISM": "false"})
     .add_local_python_source(*LOCAL_MODULES)
 )
@@ -128,6 +139,31 @@ class TimesFMForecaster:
     @modal.method()
     def backtest(self, series: list[dict], horizon: int, folds: int, space: str = "logit") -> Any:
         return ia.call_enveloped(self.runtime.backtest, series, horizon, folds, space)
+
+
+if CHALLENGER_CFG:
+
+    @app.cls(
+        image=challenger_image,
+        gpu=TIMESFM_GPU,
+        volumes={HF_CACHE: hf_cache},
+        secrets=[secret],
+        env=FORWARDED_ENV or None,
+        memory=4096,
+        timeout=600,
+        startup_timeout=1200,  # first container downloads ~0.95 GB of weights
+        scaledown_window=TIMESFM_SCALEDOWN,
+        max_containers=1,  # one request per sampling round (2 h), and nothing waits for it
+    )
+    class ChallengerForecaster:
+        @modal.enter()
+        def load(self) -> None:
+            self.runtime = ia.TimesFMRuntime(CHALLENGER_CFG)
+            _load_and_persist(self.runtime)
+
+        @modal.method()
+        def forecast(self, req: dict) -> dict:
+            return ia.call_enveloped(self.runtime.forecast, req)
 
 
 @app.cls(
@@ -186,6 +222,24 @@ class ModalForecaster:
         return out
 
 
+class ModalChallenger:
+    """ForecasterBackend for the challenger; it is scored from path_band, so it has no /backtest."""
+
+    def __init__(self, cfg: ia.TimesFMConfig) -> None:
+        self.cfg = cfg
+        self.model_name = cfg.checkpoint
+        self.max_horizon = cfg.max_horizon
+
+    def info(self) -> dict[str, Any]:
+        return {"enabled": True, "checkpoint": self.cfg.checkpoint, "family": self.cfg.family, "gpu": TIMESFM_GPU or "cpu"}
+
+    async def forecast(self, req: dict[str, Any]) -> dict[str, Any]:
+        return ia.unwrap(await ChallengerForecaster().forecast.remote.aio(req))
+
+    async def backtest(self, *_: Any) -> list[dict[str, Any]]:
+        raise ia.ServiceError(501, "the challenger has no backtest route")
+
+
 class ModalDecider:
     def info(self) -> dict[str, Any]:
         return {"enabled": True, "checkpoints": sorted(cm.LAYA_CHECKPOINTS.values()), "gpu": LAYA_GPU or "cpu"}
@@ -201,7 +255,8 @@ class ModalDecider:
 @modal.concurrent(max_inputs=64)
 @modal.asgi_app()
 def api() -> Any:
-    return ia.create_app(ModalForecaster(), ModalDecider(), deployment="modal")
+    challenger = ModalChallenger(CHALLENGER_CFG) if CHALLENGER_CFG else None
+    return ia.create_app(ModalForecaster(), ModalDecider(), deployment="modal", challenger=challenger)
 
 
 @app.local_entrypoint()

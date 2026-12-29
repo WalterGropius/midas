@@ -21,4 +21,5 @@ export default __t.row({
   outcome: __t.option(__t.f64()),
   createdAt: __t.timestamp().name("created_at"),
   resolvedAt: __t.option(__t.timestamp()).name("resolved_at"),
+  eventId: __t.string().name("event_id"),
 });

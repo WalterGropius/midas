@@ -81,7 +81,7 @@ the Vercel dashboard) the engine reaches everything through
 | Swarm, triage, critic, wiki | `google/gemini-3.8-flash` · `google/gemini-3.5-flash-lite` (exact `thinkingLevel` passed through) |
 | Pro supervisor, evolution, coach | `google/gemini-3.1-pro-preview`; the supervisor gets a server-side web search tool (`MIDAS_GATEWAY_SEARCH`, default Perplexity) in place of Google Search grounding |
 | Embeddings | `google/gemini-embedding-2` at 768 dimensions |
-| Second model family | any gateway id in `MIDAS_ALT_MODELS`, e.g. `anthropic/claude-sonnet-5` |
+| Second model family | one swarm member on `openai/gpt-6.1-terra`; name other gateway ids in `MIDAS_ALT_MODELS` to give them every other seat, or `none` for Gemini only |
 
 Spend and traces show up in the Vercel dashboard, and the engine records the
 gateway's billed cost per call in `llm_usage`. When `GEMINI_API_KEY` is also
@@ -184,9 +184,13 @@ from it.
    and ledger. The live wallet must hold nothing but MIDAS positions.
 1. Run paper sessions until the readiness card (`/record`) is green: ≥300
    resolved markets on which the model beats the market price sampled at
-   forecast time (one observation per market, cluster-bootstrap interval
-   excluding zero), ECE < 0.05, paper PnL 95% interval above zero. (The
-   engine enforces this unless `MIDAS_LIVE_REQUIRE_READINESS=false`.)
+   forecast time, a calibration test (the whole interval of the bias within
+   ±6 points and of the slope within 0.65–1.54, error beyond noise ≤ 0.04;
+   `docs/research/2026-12-29-calibration-gate.md`), and paper PnL whose 95%
+   interval lies above zero. Forecasts and trades must each come from ≥20
+   events and ≥5 days, and every interval is the widest of resampling
+   markets, events and days. Expect 600–1,000 markets, not 300, before a
+   well-calibrated forecaster passes reliably. (The engine enforces this unless `MIDAS_LIVE_REQUIRE_READINESS=false`.)
 2. Add to the `midas-engine` secret: `MIDAS_LIVE_TRADING=true`,
    `POLYMARKET_PRIVATE_KEY`, `POLYMARKET_FUNDER`,
    `POLYMARKET_SIGNATURE_TYPE` (3 for deposit wallets created since

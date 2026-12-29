@@ -38,6 +38,12 @@ import {
   ShadowQuoteDay,
   BacktestRun,
   PathBand,
+  BandScale,
+  DecisionScore,
+  ShadowCandidate,
+  StrategyTrial,
+  FittedParam,
+  ReconcileDay,
 } from "./types";
 
 export default {
@@ -121,5 +127,23 @@ export default {
   },
   get pathBand() {
     return __t.array(PathBand);
+  },
+  get bandScale() {
+    return __t.array(BandScale);
+  },
+  get decisionScore() {
+    return __t.array(DecisionScore);
+  },
+  get shadowCandidate() {
+    return __t.array(ShadowCandidate);
+  },
+  get strategyTrial() {
+    return __t.array(StrategyTrial);
+  },
+  get fittedParam() {
+    return __t.array(FittedParam);
+  },
+  get reconcileDay() {
+    return __t.array(ReconcileDay);
   },
 };

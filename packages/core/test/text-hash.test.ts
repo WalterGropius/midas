@@ -49,7 +49,8 @@ describe('text hashes in WebAssembly', () => {
       expect(simhash64(a)).toBe(simhashRef(a));
       expect(hamming64(simhash64(a), simhash64(b))).toBe(hammingRef(simhashRef(a), simhashRef(b)));
     }
-  });
+    // the BigInt reference is slow on a busy machine; the time limit is not what is tested
+  }, 30_000);
 
   it('compares the extreme bit patterns', () => {
     expect(hamming64(0n, MASK)).toBe(64);

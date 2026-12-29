@@ -1,7 +1,7 @@
 // The forecast task and what the trade path does with its result: bands are
 // stored before the fact and scored once, the gate reads the band that has
 // earned it, and a forecaster that never answers holds up no decision.
-import { DEFAULT_RISK } from '@midas/core';
+import { ADAPTIVE_BAND, DEFAULT_RISK, logit } from '@midas/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config';
 import type { EngineCtx } from '../src/ctx';
@@ -88,8 +88,8 @@ describe('forecast task', () => {
     const { ctx, tables } = fakeCtx({ market: [market(), market({ conditionId: '0xb' })] }, { '0xa': wiggle(NOW, 600), '0xb': wiggle(NOW, 600) });
     const r = await run(ctx);
     expect(f).toHaveBeenCalledTimes(1);
-    expect(r.result).toMatchObject({ written: 2, sampled: 8, gateBand: NAIVE });
-    expect(new Set(tables.pathBand!.map(b => `${b.horizonMin}:${b.model}`))).toEqual(new Set([`30:${NAIVE}`, `120:${NAIVE}`, `30:${MODEL}`, `120:${MODEL}`]));
+    expect(r.result).toMatchObject({ written: 2, sampled: 12, gateBand: NAIVE });
+    expect(new Set(tables.pathBand!.map(b => `${b.horizonMin}:${b.model}`))).toEqual(new Set([NAIVE, ADAPTIVE_BAND, MODEL].flatMap(m => [`30:${m}`, `120:${m}`])));
     for (const b of tables.pathBand!) expect(b.q10 <= b.q50 && b.q50 <= b.q90).toBe(true);
     // an unproven model draws the line, the random walk still sets the gate
     const p = tables.pathForecast![0];
@@ -155,11 +155,11 @@ describe('forecast task', () => {
     vi.stubGlobal('fetch', vi.fn(answer(0.07)));
     const bars = { '0xa': wiggle(NOW + 200 * MIN, 900) };
     const { ctx } = fakeCtx({ market: [market()] }, bars);
-    expect((await run(ctx)).result.sampled).toBe(4);
+    expect((await run(ctx)).result.sampled).toBe(6);
     vi.setSystemTime(NOW + 10 * MIN);
     expect((await run(ctx)).result.sampled).toBe(0);
     vi.setSystemTime(NOW + 120 * MIN);
-    expect((await run(ctx)).result.sampled).toBe(4);
+    expect((await run(ctx)).result.sampled).toBe(6);
   });
 
   it('writes the random walk when the service fails', async () => {
@@ -198,6 +198,94 @@ describe('forecast task', () => {
     expect((await run(bad.ctx)).result.gateBand).toBe(NAIVE);
     // the report says who sets the gate and why
     expect(bandReport(bad.ctx.conn, MODEL)).toMatchObject({ gateBand: NAIVE, models: [{ model: MODEL, n: 400, beats: false }] });
+  });
+});
+
+describe('the recalibrated walk', () => {
+  const scales = [{ key: `${ADAPTIVE_BAND}:30`, model: ADAPTIVE_BAND, horizonMin: 30, scale: 0.5 }, { key: `${ADAPTIVE_BAND}:120`, model: ADAPTIVE_BAND, horizonMin: 120, scale: 0.8 }];
+  const width = (b: Row) => logit(b.q90) - logit(b.q10);
+  const now = NOW / MIN;
+  /** 1,000 cases on 20 events over 10 days: one price in five leaves the narrow band, `both` of them the raw one too */
+  const record = (both: number) =>
+    Array.from({ length: 1000 }, (_, i) => {
+      const at = { conditionId: `0x${i % 40}`, madeAtMin: now - 1440 * (1 + (i % 10)) - i, horizonMin: 30, priceAtMade: 0.5, q50: 0.5, realized: outcome((i * 387) % 1000, both), scoredAt: tsFromMs(NOW) };
+      return [{ ...at, key: `n${i}`, model: NAIVE, q10: 0.4, q90: 0.6 }, { ...at, key: `a${i}`, model: ADAPTIVE_BAND, q10: 0.45, q90: 0.55 }];
+    }).flat();
+  const outcome = (u: number, both: number) => (u < 1000 * both ? 0.61 : u < 200 ? 0.56 : u < 900 ? 0.53 : 0.5);
+  const markets = () => [market(), ...Array.from({ length: 40 }, (_, i) => market({ conditionId: `0x${i}`, eventId: `e${i % 20}` }))];
+
+  it('is stored beside the raw one, drawn with the scale each horizon has learned', async () => {
+    config.modal.url = '';
+    const { ctx, tables } = fakeCtx({ market: [market()], bandScale: scales }, { '0xa': wiggle(NOW, 600) });
+    expect((await run(ctx)).result).toMatchObject({ sampled: 4, gateBand: NAIVE, adaptive: 'collecting' });
+    const of = (model: string, horizonMin: number) => tables.pathBand!.find(b => b.model === model && b.horizonMin === horizonMin)!;
+    expect(width(of(ADAPTIVE_BAND, 30)) / width(of(NAIVE, 30))).toBeCloseTo(0.5, 6);
+    expect(width(of(ADAPTIVE_BAND, 120)) / width(of(NAIVE, 120))).toBeCloseTo(0.8, 6);
+    expect(tables.pathForecast![0].model).toBe(NAIVE);
+  });
+
+  it('takes the gate only when the acceptance rule passes', async () => {
+    config.modal.url = '';
+    const gate = async (rows: Row[]) => {
+      const { ctx, tables } = fakeCtx({ market: markets(), bandScale: scales, pathBand: rows }, { '0xa': wiggle(NOW, 600) });
+      const { result } = await run(ctx);
+      const raw = tables.pathBand!.find(b => b.conditionId === '0xa' && b.model === NAIVE && b.horizonMin === 30)!;
+      return { result, model: tables.pathForecast![0].model, share: width({ q10: tables.pathForecast![0].q10[5], q90: tables.pathForecast![0].q90[5] }) / width(raw) };
+    };
+    const passed = await gate(record(0.12));
+    expect(passed.result).toMatchObject({ gateBand: ADAPTIVE_BAND, adaptive: 'passed' });
+    expect(passed.model).toBe(ADAPTIVE_BAND);
+    expect(passed.share).toBeCloseTo(0.5, 6);
+    // same coverage and a better loss, but it drops too many of the moves the raw band holds
+    const failed = await gate(record(0));
+    expect(failed.result.gateBand).toBe(NAIVE);
+    expect(failed.result.adaptive).toMatch(/^failed: covers 77\.8% .* raw band 100\.0%$/);
+    expect(failed.model).toBe(NAIVE);
+    expect(failed.share).toBeCloseTo(1, 6);
+  });
+});
+
+describe('the challenger', () => {
+  const RIVAL = 'amazon/chronos-3-base';
+  /** a service that knows both models, or an older one that ignores `model` */
+  const service = (knows: boolean) => vi.fn(async (_: unknown, init: { body: string }) => {
+    const res = await answer(0.02)(_, init);
+    const { model } = JSON.parse(init.body);
+    const { forecasts } = (await res.json()) as { forecasts: Row[] };
+    return new Response(JSON.stringify({ forecasts: forecasts.map(f => ({ ...f, model: knows && model ? model : MODEL })) }), { status: 200 });
+  });
+  afterEach(() => {
+    config.modal.challenger = '';
+  });
+
+  it('is off by default, and recorded without ever setting the gate when on', async () => {
+    expect(config.modal.challenger).toBe('');
+    config.modal.challenger = RIVAL;
+    const f = service(true);
+    vi.stubGlobal('fetch', f);
+    // a record in which the challenger has beaten the walk
+    const won = Array.from({ length: 400 }, (_, i) => {
+      const at = { conditionId: `0x${i % 10}`, madeAtMin: NOW / MIN - 1440 * (1 + (i % 8)) - i, horizonMin: 30, realized: 0.5, priceAtMade: 0.5, scoredAt: tsFromMs(NOW) };
+      return [{ ...at, key: `r${i}`, model: RIVAL, q10: 0.49, q50: 0.5, q90: 0.51 }, { ...at, key: `n${i}`, model: NAIVE, q10: 0.3, q50: 0.45, q90: 0.7 }];
+    }).flat();
+    const { ctx, tables } = fakeCtx({ market: [market()], pathBand: won }, { '0xa': wiggle(NOW, 600) });
+    expect((await run(ctx)).result.gateBand).toBe(NAIVE);
+    expect(bandReport(ctx.conn, MODEL).models.find(m => m.model === RIVAL)?.beats).toBe(true);
+    expect(tables.pathBand!.filter(b => b.model === RIVAL && b.realized === undefined).map(b => b.horizonMin)).toEqual([30, 120]);
+    expect(tables.pathForecast![0].model).toBe(`${MODEL}, band ${NAIVE}`);
+    // it is asked only when a new sample is due
+    vi.setSystemTime(NOW + 10 * MIN);
+    f.mockClear();
+    await run(ctx);
+    expect(f.mock.calls.map(c => JSON.parse(c[1].body).model)).toEqual([undefined]);
+  });
+
+  it('files nothing under its name when the service answers with another model', async () => {
+    config.modal.challenger = RIVAL;
+    vi.stubGlobal('fetch', service(false));
+    const { ctx, tables } = fakeCtx({ market: [market()] }, { '0xa': wiggle(NOW, 600) });
+    await run(ctx);
+    expect(new Set(tables.pathBand!.map(b => b.model))).toEqual(new Set([NAIVE, ADAPTIVE_BAND, MODEL]));
   });
 });
 

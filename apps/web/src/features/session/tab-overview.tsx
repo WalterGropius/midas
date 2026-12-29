@@ -1,13 +1,16 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTable } from 'spacetimedb/react';
 import { tables } from '@midas/stdb-bindings';
 import type { Decision } from '@midas/stdb-bindings/types';
 import { TimeChart } from '@/components/charts/time-chart';
+import { DecisionBadge } from '@/components/status';
 import { Card, Empty, Pill, Segmented, TableWrap } from '@/components/ui';
-import { cents, dateTime, fixed, int, pnlClass, points, relTime, signedUsd, truncate, tsMs, usd } from '@/lib/format';
+import { decisionList, decisionState, reasonLines, DECISION_STATES, type DecisionCase, type DecisionState } from '@/lib/decisions';
+import { cents, dateTime, duration, fixed, int, pnlClass, points, relTime, signedUsd, truncate, tsMs, usd } from '@/lib/format';
 import { useCutoff, useNow } from '@/lib/stdb';
+import { CatalystsCard } from './catalysts';
 import type { SessionCtx } from './context';
 
 const RANGES = { '24h': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000, all: null } as const;
@@ -22,6 +25,7 @@ export function OverviewTab({ ctx }: { ctx: SessionCtx }) {
         <OrdersCard ctx={ctx} />
         <DecisionsCard ctx={ctx} />
       </div>
+      <CatalystsCard ctx={ctx} />
     </div>
   );
 }
@@ -218,41 +222,34 @@ function OrdersCard({ ctx }: { ctx: SessionCtx }) {
   );
 }
 
+type DecisionFilter = 'all' | DecisionState;
+
 function DecisionsCard({ ctx }: { ctx: SessionCtx }) {
   const id = ctx.session.id;
   const q = useMemo(() => tables.decision.where(r => r.sessionId.eq(id)), [id]);
   const [rows, ready] = useTable(q);
-  const [filter, setFilter] = useState<'all' | 'approved' | 'rejected'>('all');
-  const shown = rows
-    .filter(d => filter === 'all' || d.verdict === filter)
-    .sort((a, b) => Number(b.createdAt.microsSinceUnixEpoch - a.createdAt.microsSinceUnixEpoch))
-    .slice(0, 40);
+  const [filter, setFilter] = useState<DecisionFilter>('all');
+  const cases = useMemo(() => decisionList(rows), [rows]);
+  const shown = cases.filter(c => filter === 'all' || c.state === filter).slice(0, 40);
+  // only a record that goes back to before the statuses has plain rejections
+  const states = DECISION_STATES.filter(s => s !== 'rejected' || cases.some(c => c.state === s));
   return (
     <Card
-      title={`Decisions · ${rows.length}`}
-      right={
-        <Segmented
-          label="Verdict"
-          options={[
-            { id: 'all', label: 'all' },
-            { id: 'approved', label: 'approved' },
-            { id: 'rejected', label: 'rejected' },
-          ]}
-          value={filter}
-          onChange={setFilter}
-        />
-      }
+      title={`Decisions · ${cases.length}`}
+      right={<Segmented<DecisionFilter> label="Status" options={(['all', ...states] as const).map(s => ({ id: s, label: s }))} value={filter} onChange={setFilter} />}
     >
       {!ready ? (
         <div className="text-xs text-muted">subscribing…</div>
-      ) : shown.length === 0 ? (
+      ) : cases.length === 0 ? (
         <Empty title="No decisions yet">
-          Every signal with enough edge becomes a decision: sized by Kelly, checked by the risk gates, then approved or rejected with reasons.
+          Every signal with enough edge becomes a decision: sized by Kelly, checked by the risk gates, then approved or refused with reasons.
         </Empty>
+      ) : shown.length === 0 ? (
+        <Empty title={`No decision ended as ${filter}`} />
       ) : (
         <ul className="max-h-[520px] divide-y divide-line overflow-y-auto">
-          {shown.map(d => (
-            <DecisionRow key={d.id.toString()} d={d} label={ctx.label(d.conditionId)} />
+          {shown.map(c => (
+            <DecisionRow key={c.attempts[0].ref} c={c} label={ctx.label(c.last.conditionId)} />
           ))}
         </ul>
       )}
@@ -260,61 +257,115 @@ function DecisionsCard({ ctx }: { ctx: SessionCtx }) {
   );
 }
 
-function DecisionRow({ d, label }: { d: Decision; label: string }) {
+const attemptName = (d: Decision) => (d.attempt === 0 ? 'first look' : `w${d.attempt}`);
+
+function DecisionRow({ c, label }: { c: DecisionCase; label: string }) {
   const [open, setOpen] = useState(false);
   const now = useNow(30_000);
-  const approved = d.verdict === 'approved';
+  const panel = useId();
+  const d = c.last;
   return (
     <li className="py-2 text-xs">
-      <button type="button" className="w-full text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+      <button type="button" className="w-full rounded text-left focus-visible:!-outline-offset-2" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? panel : undefined}>
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <DecisionBadge state={c.state} />
           <span className="font-mono uppercase text-ink">{d.action}</span>
-          {d.strategy && <Pill>{d.strategy}</Pill>}
-          <span className="num text-ink-2">edge {points(d.edge)}</span>
-          <span className="num text-ink-2">{usd(d.sizeUsd, 0)}</span>
-          <span className="num text-muted" title="independent confirmations">
-            ×{int(d.confirmations)} conf
-          </span>
-          <span className={approved ? 'text-ink' : 'text-muted'}>
-            <span aria-hidden>{approved ? '✓' : '✕'}</span> {d.verdict}
-          </span>
+          {d.strategy && d.strategy !== 'n/a' && <Pill>{d.strategy}</Pill>}
+          {d.action !== 'HOLD' && (
+            <>
+              <span className="num text-ink-2">edge {points(d.edge)}</span>
+              <span className="num text-ink-2">{usd(d.sizeUsd, 0)}</span>
+              <span className="num text-muted" title="independent confirmations">
+                ×{int(d.confirmations)} conf
+              </span>
+            </>
+          )}
           <span className="num ml-auto text-muted">{relTime(tsMs(d.createdAt), now)}</span>
-        </div>
-        <div className="mt-0.5 truncate text-muted" title={label}>
+        </span>
+        <span className="mt-0.5 block truncate text-muted" title={label}>
           {truncate(label, 110)}
-        </div>
+        </span>
+        {(d.codes.length > 0 || c.attempts.length > 1) && (
+          <span className="mt-0.5 flex flex-wrap gap-x-3 font-mono text-[11px] text-ink-2">
+            {c.attempts.length > 1 && <span>{c.attempts.map(a => `${a.attempt === 0 ? '' : `w${a.attempt} `}${decisionState(a)}`).join(' → ')}</span>}
+            {d.codes.length > 0 && <span className="break-all">{d.codes.join(', ')}</span>}
+          </span>
+        )}
       </button>
       {open && (
-        <div className="mt-2 space-y-1.5 rounded-md bg-bg p-2.5">
-          <div className="num grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] sm:grid-cols-4">
-            <span className="text-muted">
-              fair <span className="text-ink-2">{cents(d.fairProb)}</span>
-            </span>
-            <span className="text-muted">
-              market <span className="text-ink-2">{cents(d.marketPrice)}</span>
-            </span>
-            <span className="text-muted">
-              kelly <span className="text-ink-2">{fixed(d.kellyFraction, 3)}</span>
-            </span>
-            <span className="text-muted">
-              confidence <span className="text-ink-2">{fixed(d.confidence, 2)}</span>
-            </span>
-          </div>
-          {d.reasons.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-ink-2">
-              {d.reasons.map((r, i) => (
-                <li key={i}>{r}</li>
-              ))}
-            </ul>
-          ) : (
-            <div className="text-muted">No reasons recorded.</div>
-          )}
-          <div className="num text-[10.5px] text-muted">
-            {d.ref}
+        <div id={panel} className="mt-2 space-y-2.5 rounded-md bg-bg p-2.5">
+          <Facts
+            items={[
+              ['fair', cents(d.fairProb)],
+              ['market', cents(d.marketPrice)],
+              ['kelly', fixed(d.kellyFraction, 3)],
+              ['confidence', fixed(d.confidence, 2)],
+            ]}
+          />
+          <ol className="space-y-2.5">
+            {c.attempts.map(a => (
+              <Attempt key={a.ref} d={a} alone={c.attempts.length === 1} />
+            ))}
+          </ol>
+          <div className="num break-all text-[10.5px] text-muted">
+            {c.attempts[0].ref}
             {d.signalRef && ` · signal ${d.signalRef}`}
           </div>
         </div>
       )}
     </li>
+  );
+}
+
+/** One look at the trade: what was known then, and why it went the way it did. */
+function Attempt({ d, alone }: { d: Decision; alone: boolean }) {
+  return (
+    <li className={alone ? 'space-y-1.5' : 'space-y-1.5 border-l-2 border-line-strong pl-2.5'}>
+      {!alone && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-[11px] text-ink">{attemptName(d)}</span>
+          <DecisionBadge state={decisionState(d)} />
+          <span className="num text-[11px] text-muted">{dateTime(tsMs(d.createdAt))}</span>
+        </div>
+      )}
+      {d.status === '' ? (
+        <p className="text-muted">Made before the book, the ages and the codes were recorded.</p>
+      ) : (
+        <Facts
+          items={[
+            ['bid', d.bestBid > 0 ? cents(d.bestBid) : 'none'],
+            ['ask', d.bestAsk > 0 ? cents(d.bestAsk) : 'none'],
+            ['book age', d.bookAgeMs < 0 ? 'no book read' : duration(d.bookAgeMs)],
+            ['news age', duration(d.newsAgeMin * 60_000)],
+            ['confirmed by', d.confirmedBy.length ? d.confirmedBy.join(', ') : 'nothing'],
+          ]}
+        />
+      )}
+      {d.reasons.length > 0 ? (
+        <ul className="list-disc space-y-0.5 pl-4 text-ink-2">
+          {reasonLines(d).map((r, i) => (
+            <li key={i} className="break-words">
+              {r.code && <code className="mr-1.5 font-mono text-[11px] text-ink">{r.code}</code>}
+              {r.text}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="text-muted">No reasons recorded.</div>
+      )}
+    </li>
+  );
+}
+
+function Facts({ items }: { items: [string, string][] }) {
+  return (
+    <dl className="num flex flex-wrap gap-x-4 gap-y-0.5 text-[11px]">
+      {items.map(([name, value]) => (
+        <div key={name} className="flex gap-1.5">
+          <dt className="text-muted">{name}</dt>
+          <dd className="text-ink-2">{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

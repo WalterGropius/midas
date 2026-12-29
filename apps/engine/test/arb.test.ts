@@ -257,6 +257,17 @@ describe('basket execution', () => {
     spy.mockRestore();
   });
 
+  it('refuses a basket when one leg was priced two minutes ago', async () => {
+    const g = yesGroup();
+    const fresh = stubVenue(g).getBook;
+    const spy = vi.spyOn(polymarket, 'getBook').mockImplementation(async (m, o) => ({ ...(await fresh(m, o)), tsMs: Date.now() - (m.conditionId === '0x1' ? 120_000 : 0) }));
+    const { ctx, orders } = fakeCtx(paperSession());
+    const r = await executeBasket(ctx, 1n, { group: g, kind: 'yes' });
+    spy.mockRestore();
+    expect(r).toMatchObject({ verdict: 'rejected', reasons: ['stale price (120s old)'] });
+    expect(orders).toHaveLength(0);
+  });
+
   it('re-prices on fresh books: a basket that has closed is not bought', async () => {
     const g = yesGroup();
     // the scanner saw 0.95; by execution time the books have moved to 1.02
@@ -287,7 +298,7 @@ describe('reaction strategy', () => {
   it('charges the round trip: a move that only beats the entry fee is not an edge', () => {
     // +4 pts from 0.50 with a 5% fee: 3.5 pts over the ask, 1.25 in and 1.24 out → 1.0 pt net
     const thin = reaction.propose(input(0.04, 0.05))!;
-    expect(thin.reasons.join(' ')).toContain('planned exit');
+    expect(thin.reasons.map(r => r.text).join(' ')).toContain('planned exit');
     // the same move on a fee-free market keeps its edge
     expect(reaction.propose(input(0.04, 0))!.reasons).toHaveLength(0);
     // a big enough move clears both fees
@@ -306,19 +317,19 @@ describe('reaction strategy', () => {
 
   it('refuses a spread that is a large part of the predicted move', () => {
     const wide = reaction.propose({ ...input(0.04, 0), spread: 0.04 })!;
-    expect(wide.reasons.join(' ')).toContain('spread');
+    expect(wide.reasons.map(r => r.text).join(' ')).toContain('spread');
   });
 
   it('sees a move that happened before the article was published', () => {
     // the signal's reference price already contains the move; the hour before does not
-    const late = reaction.propose({ ...input(0.06, 0), preNewsMid: 0.45 })!;
-    expect(late.reasons.join(' ')).toContain('already priced');
-    expect(reaction.propose({ ...input(0.06, 0), preNewsMid: 0.5 })!.reasons).toHaveLength(0);
+    const late = reaction.propose({ ...input(0.06, 0), preNewsMids: [0.45] })!;
+    expect(late.reasons.map(r => r.text).join(' ')).toContain('already priced');
+    expect(reaction.propose({ ...input(0.06, 0), preNewsMids: [0.5] })!.reasons).toHaveLength(0);
   });
 
   it('goes stale quickly: RSS is late', () => {
     const old = reaction.propose({ ...input(0.06, 0), newsMs: Date.now() - 130 * 60_000 })!;
-    expect(old.reasons.join(' ')).toContain('stale');
+    expect(old.reasons.map(r => r.text).join(' ')).toContain('stale');
   });
 });
 

@@ -4,15 +4,16 @@
 // taker fee (shares × rate × p × (1 − p)) and fills resting maker orders from
 // the public trade tape, behind the size that was queued ahead of them. Live
 // mode records the order, sends it to the venue and books the venue's own trade
-// records (trade/reconcile.ts), now or whenever they arrive; it places no
-// resting orders unless the owner has switched them on.
+// records (trade/reconcile.ts), now or whenever they arrive; it places resting
+// orders only while trade/resting.ts finds nothing against them.
 // Positions, cash and PnL are kept in SpacetimeDB either way.
 import { printForOutcome } from '../market/tape';
-import { fillRestingBuy, initialQueueAhead, type BookLevel } from '@midas/core';
-import type { Market, Position, Session } from '@midas/stdb-bindings/types';
+import { fillRestingBuy, initialQueueAhead, type BookLevel, type ExitReason } from '@midas/core';
+import type { FillInput, Market, OrderInput, Position, Session } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
+import { input } from '../util/inputs';
 import { ref } from '../util/time';
 import { polymarket, venueFor, type OrderType } from '../venues';
 import { polymarketLive, type LiveAck } from '../venues/polymarket';
@@ -20,6 +21,8 @@ import { rowToVenueMarket } from '../market/hub';
 import { leaseProblem } from './lease';
 import { readiness } from './readiness';
 import { reconcilerFor } from './reconcile';
+import { reflexBlock } from './reflex-gate';
+import { restingBlock } from './resting';
 
 const log = logger('exec');
 
@@ -50,6 +53,11 @@ export interface OrderRequest {
   /** the outcome's own bids, so a resting BUY knows the queue it joins */
   bids?: BookLevel[];
   plan?: ExitPlan;
+  /** which path decided on an entry: 'reflex' (one headline) or 'signal' */
+  origin?: 'reflex' | 'signal';
+  /** the price it was decided against, for the journal; default: the best level of the book it was sized on */
+  refPrice?: number;
+  exitReason?: ExitReason;
   note: string;
 }
 
@@ -91,6 +99,9 @@ interface FillResult {
   error?: string;
 }
 
+/** For the journal only; nothing is priced from it. */
+const decidedAt = (req: OrderRequest) => req.refPrice ?? req.levels[0]?.price;
+
 function paperFill(req: OrderRequest): FillResult {
   if (req.postOnly) return { filled: 0, avgPrice: 0, fee: 0, status: 'open', externalId: '' };
   if (req.side === 'BUY') {
@@ -123,6 +134,9 @@ function paperFill(req: OrderRequest): FillResult {
   return { filled, avgPrice: filled > 0 ? proceeds / filled : 0, fee, status: filled >= req.size - 1e-6 ? 'filled' : filled > 0 ? 'partial' : 'cancelled', externalId: '' };
 }
 
+/** Would this order stay on the book if nothing matches it now? */
+const rests = (req: Pick<OrderRequest, 'postOnly' | 'orderType'>) => req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD';
+
 /** Shares of a position that live SELL orders may already have sold, but whose fills are not booked yet. */
 function sellsInFlight(ctx: EngineCtx, req: OrderRequest): number {
   let n = 0;
@@ -136,6 +150,9 @@ function sellsInFlight(ctx: EngineCtx, req: OrderRequest): number {
  * One order on Polymarket. The row is written before the order is sent, so a
  * crash or a lost answer leaves a trace that reconciliation can follow, and its
  * 'open' status keeps the cash reserved until the outcome is known.
+ *
+ * A resting order is always post-only, and carries its own end: should the
+ * engine die, the venue takes it down when it would have been pulled anyway.
  */
 async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResult> {
   const vm = rowToVenueMarket(req.market);
@@ -145,7 +162,7 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
   // the venue takes two decimals; rounding up would sell shares we do not have
   const size = Math.floor(wanted * 100 + 1e-6) / 100;
   if (!(size > 0)) return { ...nothing, status: 'rejected', error: req.side === 'SELL' ? 'nothing left to sell: earlier sells are still settling' : 'order too small' };
-  const row = {
+  const row = input<OrderInput>({
     ref: ref('ord'),
     sessionId: req.session.id,
     decisionRef: req.decisionRef,
@@ -167,9 +184,25 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     stopPrice: req.plan?.stopPrice ?? 0,
     timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
     queueAhead: 0,
-  };
+    origin: req.origin,
+    refPrice: decidedAt(req),
+    exitReason: req.exitReason,
+  });
+  const reconciler = reconcilerFor(ctx, polymarketLive);
   await ctx.conn.reducers.upsertOrders({ orders: [row] });
-  const ack: LiveAck = await polymarket.placeOrder({ market: vm, outcome: req.outcome, tokenId, side: req.side, price: req.limitPrice, size, orderType: req.orderType, postOnly: req.postOnly });
+  // our own bid must not catch our own exit, nor buy the position back after it;
+  // the row is there first, so a second exit does not sell the same shares meanwhile
+  if (req.side === 'SELL') await reconciler.pullBuys(row);
+  const resting = rests(req);
+  const ack: LiveAck = await polymarket.placeOrder({
+    market: vm,
+    outcome: req.outcome,
+    tokenId,
+    side: req.side,
+    price: req.limitPrice,
+    size,
+    ...(resting ? { orderType: 'GTD', postOnly: true, expiresAtMs: Date.now() + RESTING_MAX_AGE_MIN * 60_000 } : { orderType: req.orderType, postOnly: false }),
+  });
   const note = (ack.error ? `${req.note} | ${ack.error}` : req.note).slice(0, 500);
   if (!ack.ok) {
     const status = ack.unknown ? 'open' : 'rejected';
@@ -178,7 +211,8 @@ async function executeLive(ctx: EngineCtx, req: OrderRequest): Promise<FillResul
     return { ...nothing, status, error: ack.error };
   }
   await ctx.conn.reducers.upsertOrders({ orders: [{ ...row, externalId: ack.externalId, note }] });
-  const { order, booked } = await reconcilerFor(ctx, polymarketLive).follow(row.ref);
+  // a resting order has nothing to wait for: its fills come with later passes
+  const { order, booked } = await reconciler.follow(row.ref, resting ? [0] : undefined);
   return { filled: booked.shares, avgPrice: booked.shares > 0 ? booked.notional / booked.shares : 0, fee: booked.fee, status: order?.status ?? 'open', externalId: ack.externalId };
 }
 
@@ -226,10 +260,11 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
     if (lost) return rejected(lost);
   }
   if (live) {
-    const block = liveBlock(ctx, req.session, req.side);
+    const block = liveBlock(ctx, req.session, req.side) ?? (req.side === 'BUY' && req.origin === 'reflex' ? reflexBlock(ctx.conn) : undefined);
     if (block) return rejected(block);
-    if ((req.postOnly || req.orderType === 'GTC' || req.orderType === 'GTD') && !config.live.restingOrders) {
-      return rejected('live resting orders are off (only the owner may switch them on)');
+    if (rests(req)) {
+      const why = restingBlock(ctx, req.market.conditionId);
+      if (why) return rejected(why);
     }
     if (venueFor(req.market.conditionId).id === polymarket.id) return executeLive(ctx, req);
   }
@@ -238,7 +273,7 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
   const orderRef = ref('ord');
   await ctx.conn.reducers.upsertOrders({
     orders: [
-      {
+      input<OrderInput>({
         ref: orderRef,
         sessionId: req.session.id,
         decisionRef: req.decisionRef,
@@ -255,12 +290,15 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
         avgFillPrice: fill.avgPrice,
         feeUsd: fill.fee,
         note: (fill.error ? `${req.note} | ${fill.error}` : req.note).slice(0, 500),
-        strategy: resting ? (req.plan?.strategy ?? '') : '',
-        targetPrice: resting ? (req.plan?.targetPrice ?? 0) : 0,
-        stopPrice: resting ? (req.plan?.stopPrice ?? 0) : 0,
-        timeStopMicros: resting ? BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n : 0n,
+        strategy: req.plan?.strategy ?? '',
+        targetPrice: req.plan?.targetPrice ?? 0,
+        stopPrice: req.plan?.stopPrice ?? 0,
+        timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
         queueAhead: resting && req.side === 'BUY' ? initialQueueAhead(req.bids ?? [], req.limitPrice) : 0,
-      },
+        origin: req.origin,
+        refPrice: decidedAt(req),
+        exitReason: req.exitReason,
+      }),
     ],
   });
   if (fill.filled > 0) await book(ctx, req, fill);
@@ -272,9 +310,9 @@ export async function execute(ctx: EngineCtx, req0: OrderRequest): Promise<FillR
  * The arithmetic runs inside the `bookFill` reducer so concurrent workers
  * cannot overwrite each other's cash or share counts.
  */
-export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | 'market' | 'outcome' | 'side' | 'plan'>, fill: { filled: number; avgPrice: number; fee: number }) {
+export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | 'market' | 'outcome' | 'side' | 'plan' | 'origin'>, fill: { filled: number; avgPrice: number; fee: number }) {
   await ctx.conn.reducers.bookFill({
-    fill: {
+    fill: input<FillInput>({
       sessionId: req.session.id,
       conditionId: req.market.conditionId,
       outcome: req.outcome,
@@ -286,12 +324,13 @@ export async function book(ctx: EngineCtx, req: Pick<OrderRequest, 'session' | '
       targetPrice: req.plan?.targetPrice ?? 0,
       stopPrice: req.plan?.stopPrice ?? 0,
       timeStopMicros: BigInt(Math.round(req.plan?.timeStopMs ?? 0)) * 1000n,
-    },
+      origin: req.origin,
+    }),
   });
 }
 
-/** How long a paper resting order works before it is pulled. */
-const RESTING_MAX_AGE_MIN = 360;
+/** How long a resting order works before it is pulled, on paper and live. */
+export const RESTING_MAX_AGE_MIN = 360;
 
 /**
  * Paper resting orders. A bid fills from the trade tape — a taker selling at
@@ -342,7 +381,7 @@ export async function simulateRestingOrders(ctx: EngineCtx) {
     const plan = o.strategy ? { strategy: o.strategy, targetPrice: o.targetPrice, stopPrice: o.stopPrice, timeStopMs: Number(o.timeStopMicros / 1000n) } : undefined;
     try {
       // the reducer checks cash: an order the session can no longer pay for is pulled, not filled
-      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL', plan }, { filled: fill, avgPrice: o.price, fee: 0 });
+      await book(ctx, { session: s, market: m, outcome: o.outcome as 'YES' | 'NO', side: o.side as 'BUY' | 'SELL', plan, origin: (o.origin || undefined) as 'reflex' | 'signal' | undefined }, { filled: fill, avgPrice: o.price, fee: 0 });
     } catch (err) {
       await cancel(`fill refused: ${String(err).slice(0, 120)}`);
       continue;

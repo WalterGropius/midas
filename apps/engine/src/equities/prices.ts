@@ -4,14 +4,19 @@
 // that stopped updating is refused, and when no source can answer the result is
 // undefined together with what was tried.
 //
-// Sources, checked 2026-12-21:
+// Sources, checked 2026-12-21 and again 2026-12-29:
 // - Alpaca market data (free keys): `adjustment=all` returns bars adjusted for
-//   splits and dividends. The default, and the only source used unasked.
+//   splits and dividends. The default, and the only source used unasked. The
+//   free plan answers from the consolidated tape (`feed=sip`) when `end` is at
+//   least 15 minutes old; IEX alone carries a small part of the volume, which
+//   would shrink every size that is capped by it.
 // - Yahoo's chart endpoint answers without a key, but its robots.txt disallows
 //   automated access. Off unless the operator opts in (MIDAS_EQUITY_YAHOO).
 // - Not used: Stooq's CSV sits behind a browser check, stockanalysis.com's
 //   terms forbid automated access, Pyth's equity history needs a key since
-//   2026-08-26, Tiingo/FMP/EODHD need a key.
+//   2026-08-26, Tiingo/FMP/EODHD/Alpha Vantage/OHLC.io need a key, Cboe's
+//   delayed quotes turn automated clients away, and Stocklake's keyless tier
+//   excludes automated trading systems in its terms.
 import { config } from '../config';
 import { logger } from '../log';
 import { defaultFetch, fetchText, type FetchLike } from './http';
@@ -94,27 +99,41 @@ interface AlpacaPage {
   next_page_token?: string | null;
 }
 
+async function alpacaBars(feed: 'sip' | 'iex', ticker: string, { fromMs, toMs }: { fromMs: number; toMs: number }, fetchFn: FetchLike, timeoutMs?: number): Promise<PriceBar[]> {
+  const e = config.equities;
+  const out: PriceBar[] = [];
+  // the last quarter of an hour of the consolidated tape is not free; a plain date would include it
+  const end = Date.now() - toMs < DAY_MS ? new Date(toMs - 16 * 60_000).toISOString() : ymd(toMs);
+  let token = '';
+  for (let page = 0; page < 10; page++) {
+    const q = new URLSearchParams({ timeframe: '1Day', start: ymd(fromMs), end, limit: '1000', adjustment: 'all', feed });
+    if (token) q.set('page_token', token);
+    const { text } = await fetchText(fetchFn, `${e.alpacaDataUrl}/v2/stocks/${encodeURIComponent(ticker)}/bars?${q}`, {
+      headers: { 'APCA-API-KEY-ID': e.alpacaKeyId, 'APCA-API-SECRET-KEY': e.alpacaSecretKey },
+      timeoutMs,
+    });
+    const json = JSON.parse(text) as AlpacaPage;
+    for (const b of json.bars ?? []) out.push({ tMs: dayOf(String(b.t)), open: Number(b.o), high: Number(b.h), low: Number(b.l), close: Number(b.c), volume: Number(b.v ?? 0) });
+    token = json.next_page_token ?? '';
+    if (!token) return out;
+  }
+  // a truncated series would look complete to the caller
+  throw new Error('more pages than expected');
+}
+
 const alpaca: PriceSource = {
   id: 'alpaca',
   enabled: () => Boolean(config.equities.alpacaKeyId && config.equities.alpacaSecretKey),
-  async load(ticker, { fromMs, toMs }, fetchFn, timeoutMs) {
-    const e = config.equities;
-    const out: PriceBar[] = [];
-    let token = '';
-    for (let page = 0; page < 10; page++) {
-      const q = new URLSearchParams({ timeframe: '1Day', start: ymd(fromMs), end: ymd(toMs), limit: '1000', adjustment: 'all', feed: 'iex' });
-      if (token) q.set('page_token', token);
-      const { text } = await fetchText(fetchFn, `${e.alpacaDataUrl}/v2/stocks/${encodeURIComponent(ticker)}/bars?${q}`, {
-        headers: { 'APCA-API-KEY-ID': e.alpacaKeyId, 'APCA-API-SECRET-KEY': e.alpacaSecretKey },
-        timeoutMs,
-      });
-      const json = JSON.parse(text) as AlpacaPage;
-      for (const b of json.bars ?? []) out.push({ tMs: dayOf(String(b.t)), open: Number(b.o), high: Number(b.h), low: Number(b.l), close: Number(b.c), volume: Number(b.v ?? 0) });
-      token = json.next_page_token ?? '';
-      if (!token) return out;
+  async load(ticker, range, fetchFn, timeoutMs) {
+    try {
+      return await alpacaBars('sip', ticker, range, fetchFn, timeoutMs);
+    } catch (err) {
+      if ((err as { status?: number }).status !== 403) throw err;
+      // a plan without the consolidated tape: right prices, volume far too low, so sizes err on the small side
+      const bars = await alpacaBars('iex', ticker, range, fetchFn, timeoutMs);
+      log.warn('bars from IEX only: volume is a fraction of the market', { ticker });
+      return bars;
     }
-    // a truncated series would look complete to the caller
-    throw new Error('more pages than expected');
   },
 };
 

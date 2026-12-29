@@ -4,6 +4,7 @@
 //
 // The only judge is the resolution (never another model, never the price):
 // a sample's outcome is 1 when the favoured side turned out wrong.
+import type { CarryJudgement } from '@midas/core';
 import type { Market } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
@@ -30,13 +31,19 @@ export function favouredSide(m: Pick<Market, 'bestBid' | 'bestAsk' | 'lastPrice'
  * not "safe".
  */
 export async function carrySettledScore(ctx: EngineCtx, market: PricedMarket, headlines: readonly string[]): Promise<number | undefined> {
+  return (await judgeCarry(ctx, market, headlines))?.prob;
+}
+
+/** The same answer with who gave it: the built-in word list is good enough for a veto, not for calling a result verified. */
+export async function judgeCarry(ctx: EngineCtx, market: PricedMarket, headlines: readonly string[]): Promise<CarryJudgement | undefined> {
   const side = favouredSide(market);
   const recent = [...new Set(headlines.map(h => h.trim()).filter(Boolean))].slice(0, MAX_HEADLINES).map(h => h.slice(0, 300));
   if (!side || recent.length === 0) return undefined;
   const text = `MARKET: ${market.question}\nRULES: ${market.description.slice(0, 1200)}\nENDS: ${market.endDate}\nFAVOURED: ${side}\nHEADLINES (newest first):\n${recent.map(h => `- ${h}`).join('\n')}`;
   try {
     const fired = await ctx.reflexes.fire([CARRY_REFLEX], { text, features: { question: market.question, headlines: recent } }, `carry:${side}|${market.conditionId}`);
-    return fired[CARRY_REFLEX]?.prob;
+    const f = fired[CARRY_REFLEX];
+    return f && { prob: f.prob, provider: f.answer?.provider ?? 'none' };
   } catch (err) {
     log.warn('reflex failed', { conditionId: market.conditionId, err: String(err).slice(0, 160) });
     return undefined;

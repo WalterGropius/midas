@@ -34,6 +34,7 @@ import {
   type RewardQuote,
   type RiskLimits,
 } from '@midas/core';
+import type { DecisionInput, NewsItem } from '@midas/stdb-bindings/types';
 import { measuredCarryEdge } from '../backtest/carry';
 import { marketCategory } from '../backtest/history';
 import { latestRun } from '../backtest/store';
@@ -49,9 +50,11 @@ import { openByStrategy, restingBuys } from '../trade/decide';
 import { execute, openPosition, takerFee } from '../trade/executor';
 import { closePosition } from '../trade/portfolio';
 import { fetchJson } from '../util/async';
+import { input } from '../util/inputs';
 import { msFromTs } from '../util/time';
 import { fromGamma } from '../venues/polymarket';
 import { venueFor, type VenueMarket } from '../venues';
+import { recordCarryCandidates, type CarryPick } from './carry-shadow';
 
 const log = logger('structural');
 
@@ -87,7 +90,7 @@ function isSports(raw: Record<string, any>): boolean {
   return Boolean(raw.sportsMarketType || raw.gameStartTime || raw.gameId) || marketCategory(raw) === 'sports' || /sports/i.test(String(raw.feeType ?? raw.category ?? ''));
 }
 
-function isDisputed(raw: Record<string, any>): boolean {
+export function isDisputed(raw: Record<string, any>): boolean {
   return /disput|challeng/i.test(`${raw.umaResolutionStatus ?? ''} ${raw.umaResolutionStatuses ?? ''}`);
 }
 
@@ -246,6 +249,20 @@ export function carryIdea(s: Scanned, edge: number, edgeSource = 'assumed'): Car
   };
 }
 
+/**
+ * The favourites whose resolution can teach something about carry: in its price
+ * band and horizon, no sports, not already disputed. Whether their category has
+ * an edge does not matter here, because nothing is bought.
+ */
+export function carryPicks(scanned: Scanned[]): CarryPick[] {
+  const { minDays, maxDays } = DEFAULT_CARRY_LIMITS;
+  return scanned
+    .filter(s => !s.sports && !s.disputed && s.days >= minDays && s.days <= maxDays)
+    .map(s => carryIdea(s, 0))
+    .filter((c): c is CarryIdea => c !== undefined)
+    .map(({ market, outcome, days, category }) => ({ market, outcome, days, category }));
+}
+
 /** Dispute status and cluster of particular markets, open or closed. Missing = the venue did not say. */
 async function gammaFacts(conditionIds: string[]): Promise<Map<string, MarketFacts>> {
   const out = new Map<string, MarketFacts>();
@@ -280,6 +297,10 @@ const NEWS_WINDOW_MS = 72 * 3_600_000;
 
 /** Recent headlines about a market, newest first: linked to it by triage, or sharing two telling words with its question. */
 export function headlinesFor(ctx: EngineCtx, m: Pick<VenueMarket, 'conditionId' | 'question'>, nowMs = Date.now()): string[] {
+  return newsFor(ctx, m, nowMs).map(n => n.title);
+}
+
+function newsFor(ctx: EngineCtx, m: Pick<VenueMarket, 'conditionId' | 'question'>, nowMs = Date.now()): NewsItem[] {
   const words = (text: string) => new Set(tokens(text).filter(w => !/^[\d$%.]+$/.test(w) && !TOPIC_WORDS.has(w) && !/^(will|before|end|january|february|march|april|june|july|august|september|october|november|december)$/.test(w)));
   const subject = words(m.question);
   return [...ctx.conn.db.newsItem.iter()]
@@ -291,8 +312,7 @@ export function headlinesFor(ctx: EngineCtx, m: Pick<VenueMarket, 'conditionId' 
       for (const w of words(n.title)) if (subject.has(w)) shared++;
       return shared >= Math.min(2, Math.max(1, subject.size));
     })
-    .sort((a, b) => Number(b.publishedAt.microsSinceUnixEpoch - a.publishedAt.microsSinceUnixEpoch))
-    .map(n => n.title);
+    .sort((a, b) => Number(b.publishedAt.microsSinceUnixEpoch - a.publishedAt.microsSinceUnixEpoch));
 }
 
 /** Does fresh news say the result is contested? No answer is no veto, and the reasons say so. */
@@ -355,8 +375,8 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
     acct.exposureUsd += resting.usd;
     const risk = s.risk as RiskLimits;
     const budget = { strategy: CARRY, caps: s.strategyCaps, openByStrategy: openByStrategy(ctx, s.id) };
-    const blocked = preTradeReasons(acct, risk, { marketActive: m.active && !m.resolved, priceAgeSec: 0, spread: Math.max(0, best - bid), haltAll: haltAll(ctx.conn), sessionRunning: true, isNewPosition: true, budget });
-    if (blocked.length) return blocked.join('; ');
+    const blocked = preTradeReasons(acct, risk, { marketActive: m.active && !m.resolved, priceAgeSec: (Date.now() - book.tsMs) / 1000, spread: Math.max(0, best - bid), haltAll: haltAll(ctx.conn), sessionRunning: true, isNewPosition: true, budget });
+    if (blocked.length) return blocked.map(r => r.text).join('; ');
     const sizing = sizeCarry({ bankrollUsd: acct.equityUsd, openStakesUsd: held.map(p => p.costUsd), cashUsd: acct.cashUsd, maxLossPct: Math.min(0.01, risk.maxPositionPct), maxTotalPct: risk.maxGrossExposurePct });
     if (!(sizing.stakeUsd > 0)) return `sizing: ${sizing.reason}`;
     const stake = Math.min(sizing.stakeUsd, strategyRoom({ ...budget, bankrollUsd: acct.equityUsd }), maxStakeUsd(acct, risk).usd);
@@ -369,7 +389,7 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
     if (!(shares >= (book.minOrderSize ?? m.minOrderSize))) return 'size under the minimum order';
     const note = `carry ${(100 * fresh.yieldAnnual).toFixed(0)}%/yr over ${idea.days.toFixed(0)}d`;
     await ctx.conn.reducers.recordDecision({
-      decision: {
+      decision: input<DecisionInput>({
         ref: decisionRef,
         sessionId: s.id,
         conditionId: cid,
@@ -385,7 +405,10 @@ export async function tradeCarry(ctx: EngineCtx, sessionId: bigint, idea: CarryI
         confidence: 0,
         verdict: 'approved',
         reasons: [note, `edge ${(100 * idea.edge).toFixed(2)} points in ${idea.category}: ${idea.edgeSource}`, news.note, sizing.reason],
-      },
+        status: 'approved',
+        bestBid: idea.outcome === 'YES' ? bid : 1 - best,
+        bestAsk: idea.outcome === 'YES' ? best : 1 - bid,
+      }),
     });
     const fill = await execute(ctx, {
       session: s,
@@ -435,7 +458,7 @@ export async function exitCarry(ctx: EngineCtx, facts: ReadonlyMap<string, Marke
       }
       if (!why) continue;
       const before = p.shares;
-      await closePosition(ctx, s, p, why);
+      await closePosition(ctx, s, p, 'invalidated', why);
       // with nobody bidding, the next scan tries again
       if ((openPosition(ctx, s.id, p.conditionId, p.outcome)?.shares ?? 0) < before) exits++;
     } catch (err) {
@@ -543,5 +566,10 @@ export const scanStructural: Handler = async ctx => {
       }
     }
   }
-  return { result: { scanned: scanned.length, rewards: rewards.length, carries: carries.length, carryOk: carries.filter(c => c.ok).length, bought, exits } };
+  // last, because nothing waits for it: a measurement, never a trade
+  const recorded = await recordCarryCandidates(ctx, carryPicks(scanned), m => newsFor(ctx, m)).catch(err => {
+    log.warn('carry candidates were not recorded', { err: String(err) });
+    return 0;
+  });
+  return { result: { scanned: scanned.length, rewards: rewards.length, carries: carries.length, carryOk: carries.filter(c => c.ok).length, bought, exits, recorded } };
 };

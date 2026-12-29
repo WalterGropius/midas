@@ -1,0 +1,43 @@
+{
+ "recorded": "2026-12-29",
+ "markets": [
+  {
+   "id": "7850200",
+   "conditionId": "0x015268b5b3f3a2120170506f01b7101136000000000000000000000000000000",
+   "question": "East Carolina vs. South Carolina",
+   "slug": "cfb-ecar-sc-2026-12-29",
+   "startDate": "2026-12-15T23:00:40Z",
+   "endDate": "2026-12-29T19:00:00Z",
+   "gameStartTime": "2026-12-29 19:00:00+00",
+   "sportsMarketType": "moneyline",
+   "events": [
+    {
+     "id": "1568500",
+     "slug": "cfb-ecar-sc-2026-12-29",
+     "title": "East Carolina vs. South Carolina",
+     "startTime": "2026-12-29T19:00:00Z",
+     "eventDate": "2026-12-29"
+    }
+   ]
+  },
+  {
+   "id": "3215013",
+   "conditionId": "0x50642b28be893e8752649e9ae6d687558fc5dcfeeecd10713cf59ef6ea0edce4",
+   "question": "Will the Fed increase interest rates by 25 bps after the January 2027 meeting?",
+   "slug": "will-the-fed-increase-interest-rates-by-25-bps-after-the-january-2027-meeting-20260729233815506",
+   "startDate": "2026-07-30T00:49:40.350956Z",
+   "endDate": "2027-01-28T04:59:00Z",
+   "gameStartTime": null,
+   "sportsMarketType": null,
+   "events": [
+    {
+     "id": "770451",
+     "slug": "fed-decision-in-january-20260729233815502",
+     "title": "Fed Decision in January?",
+     "startTime": null,
+     "eventDate": null
+    }
+   ]
+  }
+ ]
+}

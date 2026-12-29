@@ -56,6 +56,15 @@ import spacetimedb, {
   TrialInput,
   housekeepingTimer,
   recordRows,
+  CatalystInput,
+  ConfirmWeightInput,
+  DecisionScoreInput,
+  FittedParamInput,
+  ShadowCandidateInput,
+  ShadowOutcomeInput,
+  ShadowSettlementInput,
+  ShadowSightingInput,
+  StrategyTrialInput,
 } from './schema';
 import { t, SenderError, type InferSchema, type ReducerCtx } from 'spacetimedb/server';
 import { ScheduleAt, Timestamp, type Identity, type Infer } from 'spacetimedb';
@@ -79,6 +88,15 @@ const CAPPABLE_STRATEGIES = ['reaction', 'value', 'arb', 'carry'];
 
 // prefix of the status reason the engine writes when it pauses on the daily-loss limit
 const DAILY_LOSS_REASON = 'daily loss limit';
+const DECISION_STATUSES = ['approved', 'skip', 'wait', 'blocked'];
+const CATALYST_KINDS = ['macro', 'sports', 'legal', 'election', 'earnings', 'other'];
+// The recalibrated band (path_band.model) and its learning rule: after each
+// score the log of the width moves by rate × (missed − nominal miss rate), the
+// adaptive conformal update of Gibbs & Candès (2021).
+const ADAPTIVE_BAND = 'walk-adaptive';
+// 0.005 replays better than 0.02 at the same coverage (docs/research/2026-12-29-bands.md)
+const ADAPTIVE_RATE = 0.005;
+const ADAPTIVE_MISS_RATE = 0.2;
 
 function utcDay(ctx: Ctx): number {
   return Number(ctx.timestamp.microsSinceUnixEpoch / (86_400n * MICROS_PER_SEC));
@@ -465,12 +483,17 @@ export const housekeeping = spacetimedb.reducer(
       for (const q of [...ctx.db.shadowQuote.iter()]) {
         // A quote that never filled has nothing left to say once its rewards are
         // in shadow_quote_day; fills are the evidence and stay for a quarter.
-        const keepDays = q.filledShares > 0 || q.status === 'open' ? 90n : 1n;
+        // A held bid is judged on its fill rate and at resolution, months later, so
+        // the 'premium…' policies keep every quote.
+        const keepDays = q.policy.startsWith('premium') ? 400n : q.filledShares > 0 || q.status === 'open' ? 90n : 1n;
         if (t0 - q.placedAt.microsSinceUnixEpoch > keepDays * day) ctx.db.shadowQuote.ref.delete(q.ref);
       }
       for (const b of [...ctx.db.pathBand.iter()]) {
         // as long as the price bars it is scored against
         if (t0 - b.createdAt.microsSinceUnixEpoch > 14n * day) ctx.db.pathBand.key.delete(b.key);
+      }
+      for (const c of [...ctx.db.catalyst.iter()]) {
+        if (t0 - c.startsAt.microsSinceUnixEpoch > 7n * day) ctx.db.catalyst.key.delete(c.key);
       }
     }
   }
@@ -824,6 +847,8 @@ export const insertNews = spacetimedb.reducer({ items: t.array(NewsInput) }, (ct
       entities: [],
       marketIds: [],
       triageNote: '',
+      eventMs: 0,
+      imageUrl: (n.imageUrl ?? '').slice(0, 1000),
     });
   }
 });
@@ -843,6 +868,7 @@ export const updateNewsTriage = spacetimedb.reducer({ updates: t.array(NewsTriag
       entities: u.entities.slice(0, 32),
       marketIds: u.marketIds.slice(0, 32),
       triageNote: u.triageNote.slice(0, 1000),
+      eventMs: u.eventMs !== undefined && Number.isFinite(u.eventMs) && u.eventMs > 0 ? u.eventMs : n.eventMs,
     });
   }
 });
@@ -864,6 +890,10 @@ export const insertSignal = spacetimedb.reducer(
       realizedLong: undefined,
       absError: undefined,
       status: 'open',
+      primarySource: signal.primarySource ?? false,
+      sourceCount: signal.sourceCount ?? 0,
+      evidenceSource: signal.evidenceSource ?? '',
+      costUsd: signal.costUsd ?? 0,
     });
     for (const f of forecasts) {
       ctx.db.agentForecast.insert({
@@ -873,6 +903,7 @@ export const insertSignal = spacetimedb.reducer(
         createdAt: ctx.timestamp,
         ...f,
         rationale: f.rationale.slice(0, 1500),
+        model: f.model ?? '',
         brier: undefined,
         reactionErr: undefined,
       });
@@ -927,11 +958,26 @@ export const insertPathForecast = spacetimedb.reducer({ forecast: PathForecastIn
 export const recordDecision = spacetimedb.reducer({ decision: DecisionInput }, (ctx, { decision }) => {
   requireEngine(ctx);
   if (ctx.db.decision.ref.find(decision.ref)) return;
+  const status = decision.status ?? '';
+  if (status && !DECISION_STATUSES.includes(status)) throw new SenderError(`bad decision status ${status}`);
+  if (status && (status === 'approved') !== (decision.verdict === 'approved')) throw new SenderError(`status ${status} contradicts verdict ${decision.verdict}`);
   ctx.db.decision.insert({
     id: 0n,
     ...decision,
     reasons: decision.reasons.slice(0, 24).map(r => r.slice(0, 300)),
     createdAt: ctx.timestamp,
+    status,
+    codes: (decision.codes ?? []).slice(0, 24),
+    bestBid: decision.bestBid ?? 0,
+    bestAsk: decision.bestAsk ?? 0,
+    bookAgeMs: decision.bookAgeMs ?? -1,
+    newsAgeMin: decision.newsAgeMin ?? 0,
+    attempt: decision.attempt ?? 0,
+    confirmedBy: decision.confirmedBy ?? [],
+    origin: decision.origin ?? '',
+    targetPrice: decision.targetPrice ?? 0,
+    stopPrice: decision.stopPrice ?? 0,
+    timeStopMicros: decision.timeStopMicros ?? 0n,
   });
 });
 
@@ -939,10 +985,11 @@ export const upsertOrders = spacetimedb.reducer({ orders: t.array(OrderInput) },
   requireEngine(ctx);
   for (const o of orders) {
     const existing = ctx.db.tradeOrder.ref.find(o.ref);
+    const journal = { refPrice: o.refPrice ?? existing?.refPrice ?? 0, exitReason: o.exitReason ?? existing?.exitReason ?? '', origin: o.origin ?? existing?.origin ?? '' };
     if (existing) {
-      ctx.db.tradeOrder.id.update({ ...existing, ...o, id: existing.id, createdAt: existing.createdAt, updatedAt: ctx.timestamp });
+      ctx.db.tradeOrder.id.update({ ...existing, ...o, ...journal, id: existing.id, createdAt: existing.createdAt, updatedAt: ctx.timestamp });
     } else {
-      ctx.db.tradeOrder.insert({ id: 0n, ...o, createdAt: ctx.timestamp, updatedAt: ctx.timestamp });
+      ctx.db.tradeOrder.insert({ id: 0n, ...o, ...journal, createdAt: ctx.timestamp, updatedAt: ctx.timestamp });
     }
   }
 });
@@ -985,6 +1032,8 @@ function applyFill(ctx: Ctx, f: Infer<typeof FillInput>): boolean {
         costUsd,
         markPrice: f.price,
         unrealizedPnlUsd: shares * (f.price - avgPrice),
+        // a position both paths paid for is evidence about neither
+        origin: f.origin === undefined || f.origin === pos.origin ? pos.origin : 'mixed',
         updatedAt: ctx.timestamp,
       });
     } else {
@@ -1004,6 +1053,8 @@ function applyFill(ctx: Ctx, f: Infer<typeof FillInput>): boolean {
         ...plan,
         openedAt: ctx.timestamp,
         updatedAt: ctx.timestamp,
+        eventId: ctx.db.market.conditionId.find(f.conditionId)?.eventId ?? '',
+        origin: f.origin ?? '',
       });
     }
   } else {
@@ -1073,7 +1124,7 @@ export const bookVenueFill = spacetimedb.reducer(
     if (o.mode !== 'live' || requireSession(ctx, o.sessionId).mode !== 'live') throw new SenderError('venue fills are booked in live mode only');
     // bookFill ignores a sale of nothing. Here the venue did sell something, so
     // writing the key would hide proceeds that were never booked.
-    if (!applyFill(ctx, f)) throw new SenderError(`no open position to sell for order ${orderRef}`);
+    if (!applyFill(ctx, { ...f, origin: o.origin || undefined })) throw new SenderError(`no open position to sell for order ${orderRef}`);
     ctx.db.venueFill.insert({ key, sessionId: o.sessionId, orderRef, tradeId, shares: f.shares, price: f.price, fee: f.fee, bookedAt: ctx.timestamp });
     const filledSize = o.filledSize + f.shares;
     ctx.db.tradeOrder.id.update({
@@ -1433,6 +1484,8 @@ export const addCalibrationSamples = spacetimedb.reducer(
         state: s.state.slice(0, 6000),
         createdAt: ctx.timestamp,
         resolvedAt: s.outcome === undefined ? undefined : ctx.timestamp,
+        // refId is '<ref>|<conditionId>' for everything that is about a market
+        eventId: ctx.db.market.conditionId.find(s.refId.slice(s.refId.indexOf('|') + 1))?.eventId ?? '',
       });
     }
   }
@@ -1572,7 +1625,21 @@ export const insertShadowQuotes = spacetimedb.reducer({ quotes: t.array(ShadowQu
       markoutFiveMin: undefined,
       markoutThirtyMin: undefined,
       updatedAt: ctx.timestamp,
+      eventId: q.eventId ?? ctx.db.market.conditionId.find(q.conditionId)?.eventId ?? '',
+      settledPnlUsd: undefined,
     });
+  }
+});
+
+/** Values filled BUY quotes at the market's payout, once. */
+export const settleShadowQuotes = spacetimedb.reducer({ settlements: t.array(ShadowSettlementInput) }, (ctx, { settlements }) => {
+  requireEngine(ctx);
+  for (const x of settlements) {
+    if (!(x.payout >= 0 && x.payout <= 1)) throw new SenderError(`shadow quote ${x.ref}: bad payout`);
+    const q = ctx.db.shadowQuote.ref.find(x.ref);
+    if (!q || q.settledPnlUsd !== undefined || !(q.filledShares > 0)) continue;
+    const perShare = q.side === 'BUY' ? x.payout - q.price : q.price - x.payout;
+    ctx.db.shadowQuote.ref.update({ ...q, status: q.status === 'open' ? 'cancelled' : q.status, settledPnlUsd: q.filledShares * perShare, updatedAt: ctx.timestamp });
   }
 });
 
@@ -1661,7 +1728,7 @@ export const recordBacktestRun = spacetimedb.reducer({ run: BacktestRunInput }, 
   requireJson('backtest params', run.params);
   requireJson('backtest detail', run.detail);
   if ([run.pnlUsd, run.pnlLowUsd ?? 0, run.pnlHighUsd ?? 0].some(x => !Number.isFinite(x))) throw new SenderError('backtest run: PnL must be finite');
-  ctx.db.backtestRun.insert({ ...run, createdAt: ctx.timestamp });
+  ctx.db.backtestRun.insert({ ...run, events: run.events ?? 0, createdAt: ctx.timestamp });
 });
 
 /** Stores forecast bands before the fact; a band that exists is left alone. */
@@ -1688,8 +1755,169 @@ export const scorePathBands = spacetimedb.reducer({ scores: t.array(PathBandScor
     if (!b || b.scoredAt !== undefined || b.madeAtMin + b.horizonMin > nowMin) continue;
     if (!(s.realized >= 0 && s.realized <= 1)) continue;
     ctx.db.pathBand.key.update({ ...b, realized: s.realized, scoredAt: ctx.timestamp });
+    if (b.model === ADAPTIVE_BAND) adaptBand(ctx, b.horizonMin, s.realized < b.q10 || s.realized > b.q90);
   }
 });
+
+/** One step of the adaptive width, in the same transaction that scores the band. */
+function adaptBand(ctx: Ctx, horizonMin: number, missed: boolean) {
+  const key = `${ADAPTIVE_BAND}:${horizonMin}`;
+  const old = ctx.db.bandScale.key.find(key);
+  const step = ADAPTIVE_RATE * ((missed ? 1 : 0) - ADAPTIVE_MISS_RATE);
+  const row = {
+    key,
+    model: ADAPTIVE_BAND,
+    horizonMin,
+    scale: clamp((old?.scale ?? 1) * Math.exp(step), 0.1, 3),
+    n: (old?.n ?? 0) + 1,
+    misses: (old?.misses ?? 0) + (missed ? 1 : 0),
+    updatedAt: ctx.timestamp,
+  };
+  if (old) ctx.db.bandScale.key.update(row);
+  else ctx.db.bandScale.insert(row);
+}
+
+/** What decisions would have returned; the first score of a decision stands. */
+export const recordDecisionScores = spacetimedb.reducer({ scores: t.array(DecisionScoreInput) }, (ctx, { scores }) => {
+  requireEngine(ctx);
+  for (const s of scores) {
+    if (ctx.db.decisionScore.decisionRef.find(s.decisionRef)) continue;
+    const d = ctx.db.decision.ref.find(s.decisionRef);
+    if (!d) throw new SenderError(`unknown decision ${s.decisionRef}`);
+    if (s.horizon !== 'time' && s.horizon !== 'resolution') throw new SenderError(`decision score: bad horizon ${s.horizon}`);
+    if (![s.entryPrice, s.exitPrice, s.feeUsdPerShare, s.returnPerUsd].every(Number.isFinite)) throw new SenderError('decision score: amounts must be finite');
+    ctx.db.decisionScore.insert({ ...s, sessionId: d.sessionId, scoredAt: ctx.timestamp });
+  }
+});
+
+export const upsertConfirmWeights = spacetimedb.reducer({ rows: t.array(ConfirmWeightInput) }, (ctx, { rows }) => {
+  requireEngine(ctx);
+  for (const r of rows) {
+    if (!r.name) throw new SenderError('confirm weight: name required');
+    if (![r.hitRate, r.low, r.high].every(x => x >= 0 && x <= 1)) throw new SenderError('confirm weight: rates must lie in 0..1');
+    requireJson('confirm weight pairs', r.pairs);
+    const row = { ...r, updatedAt: ctx.timestamp };
+    if (ctx.db.confirmWeight.name.find(r.name)) ctx.db.confirmWeight.name.update(row);
+    else ctx.db.confirmWeight.insert(row);
+  }
+});
+
+export const upsertCatalysts = spacetimedb.reducer({ rows: t.array(CatalystInput) }, (ctx, { rows }) => {
+  requireEngine(ctx);
+  for (const r of rows) {
+    if (!r.key || !r.source) throw new SenderError('catalyst: key and source required');
+    if (!CATALYST_KINDS.includes(r.kind)) throw new SenderError(`catalyst: bad kind ${r.kind}`);
+    const row = { ...r, title: r.title.slice(0, 300), conditionIds: r.conditionIds.slice(0, 500), retrievedAt: ctx.timestamp };
+    if (ctx.db.catalyst.key.find(r.key)) ctx.db.catalyst.key.update(row);
+    else ctx.db.catalyst.insert(row);
+  }
+});
+
+/** Writes candidates down at the moment they are found; a key that exists is left alone. */
+export const insertShadowCandidates = spacetimedb.reducer({ rows: t.array(ShadowCandidateInput) }, (ctx, { rows }) => {
+  requireEngine(ctx);
+  for (const r of rows) {
+    if (!r.key || !r.kind) throw new SenderError('shadow candidate: key and kind required');
+    if (![r.entryPrice, r.midPrice, r.feePerShare, r.edgeUsd].every(x => Number.isFinite(x) && x >= 0)) throw new SenderError(`shadow candidate ${r.key}: bad amounts`);
+    requireJson('shadow candidate detail', r.detail);
+    if (ctx.db.shadowCandidate.key.find(r.key)) continue;
+    ctx.db.shadowCandidate.insert({
+      ...r,
+      title: r.title.slice(0, 300),
+      status: 'open',
+      foundAt: ctx.timestamp,
+      lastSeenAt: ctx.timestamp,
+      seenCount: 1,
+      payout: undefined,
+      netPerShare: undefined,
+      disputed: undefined,
+      scoredAt: undefined,
+    });
+  }
+});
+
+/** A candidate was still there on a later scan, or has gone. */
+export const sightShadowCandidates = spacetimedb.reducer({ sightings: t.array(ShadowSightingInput) }, (ctx, { sightings }) => {
+  requireEngine(ctx);
+  for (const x of sightings) {
+    const c = ctx.db.shadowCandidate.key.find(x.key);
+    if (!c || c.status !== 'open') continue;
+    if (x.ended) ctx.db.shadowCandidate.key.update({ ...c, status: 'ended' });
+    else {
+      ctx.db.shadowCandidate.key.update({
+        ...c,
+        edgeUsd: Number.isFinite(x.edgeUsd) ? Math.max(c.edgeUsd, x.edgeUsd) : c.edgeUsd,
+        lastSeenAt: ctx.timestamp,
+        seenCount: c.seenCount + 1,
+      });
+    }
+  }
+});
+
+/** Scores candidates from the venue's payout, once. */
+export const scoreShadowCandidates = spacetimedb.reducer({ outcomes: t.array(ShadowOutcomeInput) }, (ctx, { outcomes }) => {
+  requireEngine(ctx);
+  for (const o of outcomes) {
+    if (!(o.payout >= 0 && o.payout <= 1)) throw new SenderError(`shadow candidate ${o.key}: bad payout`);
+    const c = ctx.db.shadowCandidate.key.find(o.key);
+    if (!c || c.status === 'scored') continue;
+    ctx.db.shadowCandidate.key.update({
+      ...c,
+      status: 'scored',
+      payout: o.payout,
+      netPerShare: o.payout - c.entryPrice - c.feePerShare,
+      disputed: o.disputed,
+      scoredAt: ctx.timestamp,
+    });
+  }
+});
+
+/** Adds to the trial ledger. A trial that was written is never revised, or the count could be gamed. */
+export const recordStrategyTrials = spacetimedb.reducer({ trials: t.array(StrategyTrialInput) }, (ctx, { trials }) => {
+  requireEngine(ctx);
+  for (const x of trials) {
+    if (!x.id || !x.family) throw new SenderError('strategy trial: id and family required');
+    if (![x.effect, x.low ?? 0, x.high ?? 0, x.pValue ?? 0].every(Number.isFinite)) throw new SenderError('strategy trial: numbers must be finite');
+    requireJson('strategy trial detail', x.detail);
+    if (ctx.db.strategyTrial.id.find(x.id)) continue;
+    ctx.db.strategyTrial.insert({ ...x, createdAt: ctx.timestamp });
+  }
+});
+
+export const upsertFittedParams = spacetimedb.reducer({ rows: t.array(FittedParamInput) }, (ctx, { rows }) => {
+  requireEngine(ctx);
+  for (const r of rows) {
+    if (!r.key || !r.kind) throw new SenderError('fitted param: key and kind required');
+    requireJson('fitted param value', r.value);
+    requireJson('fitted param detail', r.detail);
+    const row = { ...r, updatedAt: ctx.timestamp };
+    if (ctx.db.fittedParam.key.find(r.key)) ctx.db.fittedParam.key.update(row);
+    else ctx.db.fittedParam.insert(row);
+  }
+});
+
+/** Counts comparisons of the ledger with the venue; the day is the database's. */
+export const recordReconcileChecks = spacetimedb.reducer(
+  { sessionId: t.u64(), checks: t.u32(), mismatches: t.u32(), venueFills: t.u32() },
+  (ctx, { sessionId, checks, mismatches, venueFills }) => {
+    requireEngine(ctx);
+    if (requireSession(ctx, sessionId).mode !== 'live') throw new SenderError('only live sessions are reconciled');
+    if (mismatches > checks) throw new SenderError('more mismatches than checks');
+    const key = `${utcDay(ctx)}:${sessionId}`;
+    const old = ctx.db.reconcileDay.key.find(key);
+    const row = {
+      key,
+      sessionId,
+      utcDay: utcDay(ctx),
+      checks: (old?.checks ?? 0) + checks,
+      mismatches: (old?.mismatches ?? 0) + mismatches,
+      venueFills: (old?.venueFills ?? 0) + venueFills,
+      updatedAt: ctx.timestamp,
+    };
+    if (old) ctx.db.reconcileDay.key.update(row);
+    else ctx.db.reconcileDay.insert(row);
+  }
+);
 
 /** One row per feed. The failure count and streak are kept here so every worker agrees on them. */
 export const recordFeedPolls = spacetimedb.reducer({ polls: t.array(FeedPollInput) }, (ctx, { polls }) => {
@@ -1784,6 +2012,12 @@ export const restoreRecord = spacetimedb.reducer(
     shadowQuoteDay: t.array(recordRows.shadowQuoteDay),
     backtestRun: t.array(recordRows.backtestRun),
     pathBand: t.array(recordRows.pathBand),
+    bandScale: t.array(recordRows.bandScale),
+    decisionScore: t.array(recordRows.decisionScore),
+    shadowCandidate: t.array(recordRows.shadowCandidate),
+    strategyTrial: t.array(recordRows.strategyTrial),
+    fittedParam: t.array(recordRows.fittedParam),
+    reconcileDay: t.array(recordRows.reconcileDay),
   },
   (ctx, r) => {
     requireEngine(ctx);
@@ -1826,6 +2060,12 @@ export const restoreRecord = spacetimedb.reducer(
     for (const x of r.shadowQuoteDay) if (!db.shadowQuoteDay.key.find(x.key)) db.shadowQuoteDay.insert(x);
     for (const x of r.backtestRun) if (!db.backtestRun.id.find(x.id)) db.backtestRun.insert(x);
     for (const x of r.pathBand) if (!db.pathBand.key.find(x.key)) db.pathBand.insert(x);
+    for (const x of r.bandScale) if (!db.bandScale.key.find(x.key)) db.bandScale.insert(x);
+    for (const x of r.decisionScore) if (!db.decisionScore.decisionRef.find(x.decisionRef)) db.decisionScore.insert(x);
+    for (const x of r.shadowCandidate) if (!db.shadowCandidate.key.find(x.key)) db.shadowCandidate.insert(x);
+    for (const x of r.strategyTrial) if (!db.strategyTrial.id.find(x.id)) db.strategyTrial.insert(x);
+    for (const x of r.fittedParam) if (!db.fittedParam.key.find(x.key)) db.fittedParam.insert(x);
+    for (const x of r.reconcileDay) if (!db.reconcileDay.key.find(x.key)) db.reconcileDay.insert(x);
   }
 );
 

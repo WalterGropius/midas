@@ -14,6 +14,7 @@
     "backtest": "node --env-file-if-exists=../../.env --import tsx src/backtest/index.ts",
     "report": "node --env-file-if-exists=../../.env --import tsx src/report.ts",
     "equities:check": "node --env-file-if-exists=../../.env --import tsx src/equities/check.ts",
+    "keys:check": "node --env-file-if-exists=../../.env --import tsx src/keys-check.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "feeds:check": "node --env-file-if-exists=../../.env --import tsx src/feeds/check.ts",
     "test": "vitest run",

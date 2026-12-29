@@ -7,8 +7,8 @@
 //   3. Per relevant market: a swarm task, and — if the reflexes are confident
 //      and fast money is on the table — a reflex quick-trade decision that
 //      does not wait for the swarm.
-import { deltaFromShift, regexUrgency } from '@midas/core';
-import type { Market, NewsItem } from '@midas/stdb-bindings/types';
+import { deltaFromShift, parseEventTime, regexUrgency } from '@midas/core';
+import type { Market, NewsItem, NewsTriageInput, SignalInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
 import { embed, geminiAvailable, generateJson } from '../llm/gemini';
@@ -16,11 +16,14 @@ import { TRIAGE_SCHEMA, TRIAGE_SYSTEM, type TriageOut } from '../llm/prompts';
 import { logger } from '../log';
 import { keys } from '../memory/graph';
 import { task, UsageSum, type Handler, type TaskInput } from '../ledger/types';
+import { input } from '../util/inputs';
 import { ref, msFromTs } from '../util/time';
-import { recentHeadlines, sessionsForMarket } from './common';
+import { recentHeadlines, sessionsForMarket, untrusted } from './common';
 import { priceAtNews } from './swarm';
 import { strategyEnabled } from '../trade/account';
 import { byUnique } from '../util/rows';
+import { fetchImage } from '../s1/image';
+import { acceptsImages } from '../s1/systemone';
 
 const log = logger('triage');
 
@@ -49,9 +52,11 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
   const usage = new UsageSum();
 
   // ── 1. reflexes over every pair (the for-each loop System 1 is built for)
+  const image = news.imageUrl && acceptsImages() ? await fetchImage(news.imageUrl) : undefined;
+  const images = image ? [image] : undefined;
   const firings = await ctx.reflexes.fireMany(
     ['news.relevance', 'news.direction', 'news.urgency'],
-    markets.map(m => ({ state: pairState(news, m), refId: `news:${news.id}|${m.conditionId}` }))
+    markets.map(m => ({ state: { ...pairState(news, m), images }, refId: `news:${news.id}|${m.conditionId}` }))
   );
   const novelty = await ctx.reflexes
     .fire(
@@ -72,7 +77,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
   if (relevant.length === 0 || !isNovel) {
     await ctx.conn.reducers.updateNewsTriage({
       updates: [
-        {
+        input<NewsTriageInput>({
           newsId: news.id,
           status: 'irrelevant',
           urgency: news.urgency,
@@ -82,7 +87,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
           entities: [],
           marketIds: [],
           triageNote: isNovel ? 'no market relevant (System 1)' : 'not new information (System 1)',
-        },
+        }),
       ],
     });
     return { result: { relevant: 0, novel: isNovel } };
@@ -96,8 +101,8 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         route: 'triage',
         tier: 'flash',
         system: TRIAGE_SYSTEM,
-        prefix: `CANDIDATE MARKETS:\n${relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n')}`,
-        suffix: `NEWS ITEMS:\n[0] ${news.title}\n${news.summary.slice(0, 1200)}`,
+        prefix: `CANDIDATE MARKETS:\n${untrusted('markets', relevant.map(x => `- id=${x.m.conditionId} :: ${x.m.question}`).join('\n'))}`,
+        suffix: `NEWS ITEMS:\n[0] (published ${new Date(msFromTs(news.publishedAt)).toISOString()})\n${untrusted(news.source, `${news.title}\n${news.summary.slice(0, 1200)}`)}`,
         schema: TRIAGE_SCHEMA,
         thinking: 'low',
       });
@@ -106,6 +111,26 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
     } catch (err) {
       log.warn('extraction failed; continuing with reflexes only', { news: news.id, err: String(err) });
     }
+  }
+  if (extraction?.injectionSuspected === true) {
+    // nothing it says goes into memory, to the swarm, or to a reflex trade
+    await ctx.conn.reducers.updateNewsTriage({
+      updates: [
+        input<NewsTriageInput>({
+          newsId: news.id,
+          status: 'irrelevant',
+          urgency: 0,
+          sentiment: 0,
+          novelty: 0,
+          eventType: '',
+          entities: [],
+          marketIds: [],
+          triageNote: 'injection_suspected: the text tries to instruct an AI model',
+        }),
+      ],
+    });
+    ctx.activity({ sessionId: 0n, level: 'warn', kind: 'triage', message: `injection_suspected: news ${news.id} from ${news.source} was set aside`, refId: `news:${news.id}` });
+    return { result: { skipped: 'injection_suspected' }, usage: usage.get() };
   }
   const entities = (extraction?.entities ?? []).filter(e => e.name && e.name.length < 120).slice(0, 12);
   let embedding: number[] | undefined;
@@ -151,7 +176,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
   );
   await ctx.conn.reducers.updateNewsTriage({
     updates: [
-      {
+      input<NewsTriageInput>({
         newsId: news.id,
         status: 'escalated',
         urgency,
@@ -161,7 +186,8 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
         entities: entities.map(e => e.name),
         marketIds: relevant.map(x => x.m.conditionId),
         triageNote: extraction?.summary ?? '',
-      },
+        eventMs: parseEventTime(extraction?.eventTime ?? '', msFromTs(news.publishedAt)),
+      }),
     ],
   });
 
@@ -201,7 +227,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
       const shift = reflexDir * (0.3 + 0.4 * Math.max(0, ((urg?.prob ?? 0) - 0.66) / 0.34));
       const signalRef = ref('sig');
       await ctx.conn.reducers.insertSignal({
-        signal: {
+        signal: input<SignalInput>({
           ref: signalRef,
           newsId: news.id,
           conditionId: m.conditionId,
@@ -218,7 +244,7 @@ export const triage: Handler = async (ctx, _task, payload: { hash: string }) => 
           rationale: `System-1 reflex: ${reflexDir > 0 ? 'up' : 'down'} p=${Math.max(upP, downP).toFixed(2)}, urgency ${(urg?.prob ?? 0).toFixed(2)}`,
           analogCount: 0,
           analogMeanDelta: 0,
-        },
+        }),
         forecasts: [],
       });
       for (const s of sessionsForMarket(ctx, m.conditionId)) {

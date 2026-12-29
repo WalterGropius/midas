@@ -11,11 +11,14 @@ import {
   buildAdjacency,
   cosine,
   edgeKey,
+  EVIDENCE_RULES,
   hybridRetrieve,
+  isSpeculation,
   nodeKey,
   type Adjacency,
   type GEdge,
   type GNode,
+  type EvidenceRule,
   type ReactionPrior,
   type Retrieved,
 } from '@midas/core';
@@ -60,6 +63,13 @@ export interface MemoryContext {
   text: string;
   lessonKeys: string[];
 }
+
+export const evidenceRuleKey = (rule: EvidenceRule) => `evidence:rule:${rule}`;
+
+/** Newest entries of a market's running notes, and how much of a prompt they may take. */
+const NOTES_MAX = 10;
+const NOTES_CHARS = 1800;
+const NOTE_REL = 'note_on';
 
 export class GraphMemory {
   private adjCache?: { at: number; nodes: number; edges: number; adj: Adjacency };
@@ -128,7 +138,11 @@ export class GraphMemory {
     asOfMs?: number;
     k?: number;
     excludeKeys?: string[];
+    /** what to show; default: the rules the replays have kept so far */
+    rules?: readonly EvidenceRule[];
   }): MemoryContext {
+    const rules = opts.rules ?? this.keptRules();
+    const noSpeculation = rules.includes('speculation-filter');
     const adj = this.adjacency(opts.asOfMs);
     const seedIds: string[] = [];
     for (const key of [opts.marketKey, ...opts.entityKeys].slice(0, 5)) {
@@ -141,7 +155,7 @@ export class GraphMemory {
       k: (opts.k ?? 16) + exclude.size,
       queryEmbedding: opts.embedding,
       kinds: ['event', 'entity', 'lesson', 'market'],
-    }).filter(r => !exclude.has(r.node.key));
+    }).filter(r => !exclude.has(r.node.key) && !(noSpeculation && r.node.kind === 'event' && isSpeculation(r.node.label, this.node(r.node.key)?.summary)));
 
     const lessons: MemNode[] = [];
     for (const r of items) {
@@ -162,7 +176,54 @@ export class GraphMemory {
         `[analogs] ${prior.n} similar past events moved related markets by ${(prior.mean * 100).toFixed(1)} points on average (10–90%: ${(prior.q10 * 100).toFixed(1)} to ${(prior.q90 * 100).toFixed(1)}; effective n ${prior.effN.toFixed(1)})`
       );
     }
+    if (rules.includes('running-notes')) {
+      const notes = this.notes(opts.marketKey, { asOfMs: opts.asOfMs, exclude, noSpeculation });
+      if (notes.length) lines.push('RUNNING NOTES ON THIS MARKET, oldest first:', ...notes);
+    }
     return { items, lessons, prior, text: lines.join('\n'), lessonKeys: lessons.map(l => l.key) };
+  }
+
+  /** Evidence rules a replay on held-out markets has kept (learn/evidence-trial.ts). */
+  keptRules(): EvidenceRule[] {
+    return EVIDENCE_RULES.filter(r => this.conn.db.fittedParam.key.find(evidenceRuleKey(r))?.inUse);
+  }
+
+  /**
+   * A market's file: every headline triage linked to it and every note the
+   * supervisor left, dated, oldest first. Entries are only ever added, one node
+   * each, because an entry rewritten in place would show a replay what was
+   * learned later; one that was touched after `asOfMs` is left out for the same reason.
+   */
+  notes(marketKey: string, opts: { asOfMs?: number; exclude?: ReadonlySet<string>; noSpeculation?: boolean } = {}): string[] {
+    const market = this.node(marketKey);
+    if (!market) return [];
+    const asOf = opts.asOfMs ?? Infinity;
+    const entries: { atMs: number; text: string }[] = [];
+    for (const e of this.conn.db.memEdge.iter()) {
+      if (e.dst !== market.id || (e.rel !== 'about' && e.rel !== NOTE_REL) || e.invalidatedAt || msFromTs(e.createdAt) > asOf) continue;
+      const n = this.conn.db.memNode.id.find(e.src);
+      if (!n || n.status === 'retracted' || opts.exclude?.has(n.key) || msFromTs(n.updatedAt) > asOf) continue;
+      if (opts.noSpeculation && n.kind === 'event' && isSpeculation(n.label, n.summary)) continue;
+      const text = n.kind === 'note' || !n.summary ? n.summary || n.label : `${n.label} — ${n.summary}`;
+      entries.push({ atMs: msFromTs(n.createdAt), text: text.replace(/\s+/g, ' ').slice(0, 400) });
+    }
+    entries.sort((a, b) => b.atMs - a.atMs);
+    const out: string[] = [];
+    let used = 0;
+    for (const x of entries.slice(0, NOTES_MAX)) {
+      const line = `- ${new Date(x.atMs).toISOString().slice(0, 16).replace('T', ' ')} ${x.text}`;
+      if ((used += line.length) > NOTES_CHARS) break;
+      out.push(line);
+    }
+    return out.reverse();
+  }
+
+  /** Adds an entry to a market's running notes. `ref` names the signal it came from and must be new. */
+  async addNote(marketKey: string, ref: string, text: string, evidence: string) {
+    const key = `note:${ref}`;
+    // salience and weight 0: a note is read from its market's file and must not steer graph retrieval
+    await this.upsertNodes([{ key, kind: 'note', label: text.slice(0, 120), summary: text.slice(0, 600), salienceDelta: 0 }]);
+    await this.upsertEdges([{ srcKey: key, dstKey: marketKey, rel: NOTE_REL, weight: 0, evidence }]);
   }
 
   /**

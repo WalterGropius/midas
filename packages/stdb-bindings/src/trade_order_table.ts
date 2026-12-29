@@ -35,4 +35,7 @@ export default __t.row({
   queueAhead: __t.f64().name("queue_ahead"),
   createdAt: __t.timestamp().name("created_at"),
   updatedAt: __t.timestamp().name("updated_at"),
+  refPrice: __t.f64().name("ref_price"),
+  exitReason: __t.string().name("exit_reason"),
+  origin: __t.string(),
 });

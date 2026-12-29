@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RISK, PriceTape, type ResolvedMarket } from '@midas/core';
+import { DEFAULT_RISK, PriceTape, type PremiumMarket, type ResolvedMarket } from '@midas/core';
 import type { Market, Signal } from '@midas/stdb-bindings/types';
 import { measureCarry, measuredCarryEdge } from '../src/backtest/carry';
-import { marketCategory, sampleEvents, toResolved } from '../src/backtest/history';
+import { marketCategory, sampleEvents, toResolved, toUnsettled } from '../src/backtest/history';
 import { parseArgs } from '../src/backtest/index';
+import { measurePremium, premiumTable } from '../src/backtest/premium';
 import { decideAsOf, replayCase, replayTable, summarize, type ReplayCase, type ReplayOutcome } from '../src/backtest/replay';
-import { saveRun } from '../src/backtest/store';
+import { countRun, saveRun } from '../src/backtest/store';
 import type { Conn } from '../src/stdb';
 import { tsFromMs } from '../src/util/time';
 
@@ -90,16 +91,116 @@ describe('carry measurement', () => {
   });
 });
 
+describe('long-dated premium measurement', () => {
+  const FROM = Date.UTC(2024, 0, 1);
+  /** `yes` of every ten markets resolve YES at a constant 40¢ */
+  const sample = (yes: number, o: Partial<PremiumMarket> = {}): PremiumMarket[] =>
+    Array.from({ length: 300 }, (_, i) => {
+      const startMs = FROM + i * DAY;
+      return {
+        id: `m${i}`,
+        event: `e${i}`,
+        category: 'politics',
+        startMs,
+        endMs: startMs + 90 * DAY,
+        closedMs: startMs + 80 * DAY,
+        payoutYes: i % 10 < yes ? 1 : 0,
+        feeRate: 0,
+        sports: false,
+        volumeUsd: 20_000,
+        negRisk: false,
+        yesNo: true,
+        tape: new PriceTape([0.41, 0.42, 0.43, 0.41, 0.4, 0.4, 0.4].map((p, k) => ({ tMs: startMs + (k * DAY) / 2, p }))),
+        ...o,
+      };
+    });
+  const measure = (ms: PremiumMarket[], unsettled: PremiumMarket[] = []) => measurePremium(ms, { fromMs: FROM, toMs: FROM + 700 * DAY, unsettled, runs: 20 });
+
+  it('finds a premium that is there and none that is not', () => {
+    const rich = measure(sample(1));
+    expect(rich.net1c.mean).toBeCloseTo(0.4 - 0.1 - 0.01, 9);
+    expect(rich.verdict.replicated).toBe(true);
+    const fair = measure(sample(4));
+    expect(fair.net1c.mean).toBeCloseTo(-0.01, 9);
+    expect(fair.verdict.text).toContain('did not replicate');
+  });
+
+  it('counts unsettled markets as lost in the worst case only', () => {
+    const open = sample(10).slice(0, 100).map(m => ({ ...m, id: `u${m.id}`, event: `u${m.event}` }));
+    const d = measure(sample(1), open);
+    expect(d.net1c.n).toBe(300);
+    expect(d.secondary['unsettled markets as lost']).toMatchObject({ n: 400 });
+    expect(d.secondary['unsettled markets as lost'].mean).toBeLessThan(d.net1c.mean);
+  });
+
+  it('keeps the neg-risk control apart and splits it by what the group sums to', () => {
+    // three 40¢ outcomes of one event sum to 1.2
+    const group = sample(3, { negRisk: true }).slice(0, 3).map(m => ({ ...m, event: 'g' }));
+    const d = measure([...sample(1), ...group, ...sample(3, { negRisk: true }).slice(10, 11)]);
+    expect(d.net1c.n).toBe(300);
+    expect(d.negRiskByMidSum['Σ mids > 1.05'].n).toBe(3);
+    expect(d.negRiskByMidSum['Σ mids ≤ 1.05'].n).toBe(1);
+    expect(premiumTable({ ...d, universe: { seen: 0, eligible: 0, noHistory: 0, failed: 0, replayed: 0, dropped: d.dropped } })).toContain('neg-risk 4');
+  });
+
+  it('reads an undecided market as a full loss, and a decided one not at all', () => {
+    expect(toUnsettled(raw({ closed: false, outcomePrices: '["0.3","0.7"]' }), T0)).toMatchObject({ payoutYes: 1, closedMs: T0, yesNo: true, negRisk: false });
+    expect(toUnsettled(raw(), T0)).toBeUndefined();
+    expect(toResolved(raw({ outcomes: '["Up","Down"]' }))!.yesNo).toBe(false);
+  });
+});
+
 describe('a stored run', () => {
   it('fits the reducer: a new id each time, whole milliseconds, no interval rather than a made-up one', async () => {
     const calls: any[] = [];
     const conn = { reducers: { recordBacktestRun: async (a: any) => void calls.push(a.run) } } as unknown as Conn;
-    const run = { strategy: 'carry', params: { halfSpread: 0.005 }, fromMs: T0, toMs: T0 + DAY, trades: 0, markets: 0, pnlUsd: 0, pnlLowUsd: NaN, pnlHighUsd: Infinity, detail: { n: 0 } };
+    const run = { strategy: 'carry', params: { halfSpread: 0.005 }, fromMs: T0, toMs: T0 + DAY, trades: 0, markets: 0, events: 0, pnlUsd: 0, pnlLowUsd: NaN, pnlHighUsd: Infinity, detail: { n: 0 } };
     await saveRun(conn, run, new Date(T0));
     await saveRun(conn, run, new Date(T0 + 1));
     expect(new Set(calls.map(c => c.id)).size).toBe(2);
     expect(calls[0]).toMatchObject({ fromMs: BigInt(T0), toMs: BigInt(T0 + DAY), pnlLowUsd: undefined, pnlHighUsd: undefined });
     expect(JSON.parse(calls[0].detail)).toEqual({ n: 0 });
+  });
+});
+
+describe('a run in the trial ledger', () => {
+  /** A database that keeps what the reducer is given, and one old run stored before the ledger existed. */
+  function ledger() {
+    const rows: any[] = [];
+    const runs = [{ strategy: 'carry', createdAt: tsFromMs(T0) }, { strategy: 'value', createdAt: tsFromMs(T0) }];
+    const conn = {
+      db: { strategyTrial: { iter: () => rows.values() }, backtestRun: { iter: () => runs.values() } },
+      reducers: { recordStrategyTrials: async ({ trials }: any) => void rows.push(...trials.map((t: any) => ({ ...t, createdAt: tsFromMs(T0 + DAY + rows.length) }))) },
+    } as unknown as Conn;
+    return { conn, rows, runs };
+  }
+  // $3 a trade, interval from $0.40: passes when judged alone
+  const run = { strategy: 'carry', params: { halfSpread: 0.005 }, fromMs: T0, toMs: T0 + DAY, trades: 100, markets: 90, events: 80, pnlUsd: 300, pnlLowUsd: 40, pnlHighUsd: 560, detail: {} };
+
+  it('raises the bar with every run, a dry one and one from before the ledger included', async () => {
+    const { conn, rows, runs } = ledger();
+    const first = await countRun(conn, run, false, new Date(T0 + DAY));
+    // the run stored on day 0 was the first try, so this is the second
+    expect(first).toMatchObject({ passedRaw: true, passedDeflated: false, threshold: 0.05 / 6 });
+    // a run stored after it was counted is not counted twice
+    runs.push({ strategy: 'carry', createdAt: tsFromMs(T0 + 2 * DAY) });
+    expect((await countRun(conn, run, true, new Date(T0 + 2 * DAY))).threshold).toBeCloseTo(0.05 / 12, 12);
+    expect(rows[1]).toMatchObject({ family: 'backtest:carry', source: 'backtest', n: 100, clusters: 80, effect: 3, low: 0.4, high: 5.6, passedRaw: true, passedDeflated: false });
+    // the same evidence as a first try would have been enough
+    runs.length = 0;
+    rows.length = 0;
+    expect(await countRun(conn, run, false, new Date(T0 + DAY))).toMatchObject({ passedRaw: true, passedDeflated: true });
+    await countRun(conn, run, true, new Date(T0 + 2 * DAY));
+    expect(new Set(rows.map(r => r.id)).size).toBe(rows.length);
+    expect(JSON.parse(rows[0].detail)).toMatchObject({ prior: 0, batch: 1, about: { stored: false } });
+  });
+  it('judges a run without an interval as failed, and an equity run by its excess return', async () => {
+    const { conn, rows } = ledger();
+    await countRun(conn, { ...run, trades: 0, pnlUsd: 0, pnlLowUsd: undefined, pnlHighUsd: undefined }, true, new Date(T0 + DAY));
+    expect(rows[0]).toMatchObject({ effect: 0, pValue: 1, passedRaw: false, low: undefined });
+    // made money, lost to the benchmark
+    await countRun(conn, { ...run, claim: { effect: -0.01, low: -0.03, high: 0.01 } }, true, new Date(T0 + 2 * DAY));
+    expect(rows[1]).toMatchObject({ effect: -0.01, passedRaw: false });
   });
 });
 
@@ -150,14 +251,15 @@ describe('signal replay', () => {
   it('claims no edge from a few winning trades', () => {
     const win = (i: number): ReplayOutcome => ({
       kind: 'trade',
-      trade: { signalRef: `s${i}`, market: `m${i}`, event: `e${i}`, outcome: 'YES', entryMs: T0, entry: 0.5, exit: { tMs: T0 + DAY, price: 0.6, why: 'target' }, pnlUsd: 5 + i / 10 },
+      trade: { signalRef: `s${i}`, market: `m${i}`, event: `e${i}`, outcome: 'YES', entryMs: T0 + (i % 6) * DAY, entry: 0.5, exit: { tMs: T0 + DAY, price: 0.6, why: 'target' }, pnlUsd: 5 + i / 10 },
     });
     const wins = (n: number) => summarize('reaction', Array.from({ length: n }, (_, i) => win(i)), 0.005, 0, 1);
     const few = wins(3);
     expect(few.run).toMatchObject({ trades: 3, pnlLowUsd: undefined, pnlHighUsd: undefined });
-    expect(replayTable('reaction', few)).toContain('Too few events for an interval (3/20)');
+    expect(replayTable('reaction', few)).toContain('Too few events or days for an interval (3/20 events, 3/5 days)');
     const many = wins(20);
     expect(many.run.pnlLowUsd).toBeGreaterThan(0);
+    expect(many.run.events).toBe(20);
     expect(replayTable('reaction', many)).toContain('The interval lies above zero.');
   });
 });

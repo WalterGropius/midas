@@ -16,7 +16,16 @@
 // (modal/eval/PREREG-leads.md) found the model loses on its median, not its
 // width. The flag only changes which band is sampled and scored as the
 // candidate; it still has to beat the random walk in `path_band` to set the gate.
-import { bandRecord, compareBands, logit, overlayShock, randomWalkForecast, sigmoid, type BandComparison, type ScoredBand } from '@midas/core';
+//
+// A third band is always sampled: `walk-adaptive`, the same random walk with a
+// width per horizon that the scorePathBands reducer moves up after a miss and
+// down after a hit (table `band_scale`). It takes the gate over from the raw
+// walk only when `acceptBand` in @midas/core passes on the stored record.
+//
+// MIDAS_FORECAST_CHALLENGER names a second model (Chronos-3) whose bands are
+// recorded and compared too. It is asked once per sampling round and never
+// sets the gate.
+import { acceptBand, ADAPTIVE_BAND, bandRecord, compareBands, logit, overlayShock, randomWalkForecast, scaledWalk, scoredBands, sigmoid, WALK_BAND, type BandAcceptance, type BandComparison, type ScoredBand } from '@midas/core';
 import type { PathBandInput } from '@midas/stdb-bindings/types';
 import { config } from '../config';
 import type { EngineCtx } from '../ctx';
@@ -29,7 +38,7 @@ import type { Handler } from '../ledger/types';
 const log = logger('forecast');
 
 /** the baseline's own name in `path_band` and `path_forecast` */
-export const NAIVE = 'logit-random-walk';
+export const NAIVE = WALK_BAND;
 /** the hybrid's name in `path_band`: the model's width, the last price as its median */
 export const centredName = (model: string) => `${model}, centred`;
 /** markets per request; the service takes up to 1,024 and runs them through the GPU together */
@@ -127,39 +136,47 @@ export async function scoreBands(ctx: Pick<EngineCtx, 'conn' | 'hub'>, nowMs = D
 }
 
 export interface BandReport {
-  /** what the trade gate reads: the model's band, or the random walk's until the model beats it */
+  /** what the trade gate reads: the model's band once it beats the random walk, else the recalibrated walk once it is accepted, else the random walk */
   gateBand: string;
   naive: ReturnType<typeof bandRecord>;
   models: BandComparison[];
+  adaptive: BandAcceptance;
+}
+
+export function storedScores(conn: Conn): ScoredBand[] {
+  // one pass: a client-side index lookup is a full scan
+  const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId]));
+  return scoredBands(conn.db.pathBand.iter(), id => events.get(id));
 }
 
 /** How the stored bands have done, and which one the gate uses for `model`. */
 export function bandReport(conn: Conn, model?: string): BandReport {
-  const rows: ScoredBand[] = [];
-  for (const b of conn.db.pathBand.iter()) {
-    if (b.realized !== undefined) rows.push({ market: b.conditionId, madeAtMin: b.madeAtMin, horizonMin: b.horizonMin, model: b.model, q10: b.q10, q50: b.q50, q90: b.q90, realized: b.realized });
-  }
-  const models = [...new Set(rows.map(r => r.model))].filter(m => m !== NAIVE).map(m => compareBands(rows, m, NAIVE));
-  return { gateBand: model && models.find(m => m.model === model)?.beats ? model : NAIVE, naive: bandRecord(rows, NAIVE), models };
+  const rows = storedScores(conn);
+  const models = [...new Set(rows.map(r => r.model))].filter(m => m !== NAIVE && m !== ADAPTIVE_BAND).map(m => compareBands(rows, m, NAIVE));
+  const adaptive = acceptBand(rows, ADAPTIVE_BAND, NAIVE);
+  const gateBand = model && models.find(m => m.model === model)?.beats ? model : adaptive.accepted ? ADAPTIVE_BAND : NAIVE;
+  return { gateBand, naive: bandRecord(rows, NAIVE), models, adaptive };
 }
 
-async function askModel(series: Series[], horizon: number): Promise<Map<string, ModalForecast>> {
+/** Forecasts by market id; `model` names the challenger, without it the service's own TimesFM answers. */
+async function askModel(series: Series[], horizon: number, model?: string): Promise<Map<string, ModalForecast>> {
   const out = new Map<string, ModalForecast>();
-  if (!config.modal.url) return out;
+  if (!config.modal.url || series.length === 0) return out;
   try {
     for (let i = 0; i < series.length; i += BATCH) {
       const res = await fetchJson<{ forecasts: ModalForecast[] }>(`${config.modal.url.replace(/\/+$/, '')}/forecast`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${config.modal.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ series: series.slice(i, i + BATCH), horizon, quantiles: [0.1, 0.5, 0.9], space: 'logit' }),
+        body: JSON.stringify({ series: series.slice(i, i + BATCH), horizon, quantiles: [0.1, 0.5, 0.9], space: 'logit', model }),
         // the GPU container sleeps between calls; nothing waits for this task, so wait out a cold start
         timeoutMs: Math.max(config.modal.timeoutMs, 120_000),
       });
       // the service answers short series with its own random walk: that is not the model speaking
-      for (const f of res.forecasts ?? []) if (f.model !== NAIVE) out.set(f.id, f);
+      // and an older service that ignores `model` answers a challenger's request with TimesFM
+      for (const f of res.forecasts ?? []) if (f.model !== NAIVE && (!model || f.model === model)) out.set(f.id, f);
     }
   } catch (err) {
-    log.warn('TimesFM service failed; using local fallback', { err: String(err) });
+    log.warn(model ? 'challenger failed; its bands are missing this round' : 'TimesFM service failed; using local fallback', { model, err: String(err) });
   }
   return out;
 }
@@ -180,25 +197,30 @@ export const forecastPaths: Handler = async ctx => {
 
   // the moment the forecast speaks from is when its data ended, not when a cold model answered
   const madeAtMs = Date.now();
-  const byId = await askModel(series, horizon);
+  const madeAtMin = Math.floor(madeAtMs / 60_000);
+  const fullMin = Math.round((horizon * stepSec) / 60);
+  const lastSample = new Map<string, number>();
+  // other recorders (options-implied.ts) write bands on the same markets at their own horizon
+  for (const b of ctx.conn.db.pathBand.iter()) if (b.horizonMin === fullMin) lastSample.set(b.conditionId, Math.max(lastSample.get(b.conditionId) ?? 0, b.madeAtMin));
+  // a new sample starts when the previous one has run its course, so scored windows never overlap
+  const sampled = new Set(series.filter(s => madeAtMin - (lastSample.get(s.id) ?? 0) >= fullMin).map(s => s.id));
+  const challenger = config.modal.challenger;
+  const [byId, rivals] = await Promise.all([askModel(series, horizon), challenger ? askModel(series.filter(s => sampled.has(s.id)), horizon, challenger) : new Map<string, ModalForecast>()]);
   const model = [...byId.values()][0]?.model;
   const hybrid = config.modal.bandHybrid;
   const candidate = model && hybrid ? centredName(model) : model;
   const report = bandReport(ctx.conn, candidate);
-
-  const lastSample = new Map<string, number>();
-  for (const b of ctx.conn.db.pathBand.iter()) lastSample.set(b.conditionId, Math.max(lastSample.get(b.conditionId) ?? 0, b.madeAtMin));
-  const madeAtMin = Math.floor(madeAtMs / 60_000);
-  const fullMin = Math.round((horizon * stepSec) / 60);
+  const scales = [...ctx.conn.db.bandScale.iter()].filter(x => x.model === ADAPTIVE_BAND);
   const bands: PathBandInput[] = [];
 
   for (const s of series) {
     const f = byId.get(s.id);
+    const rival = rivals.get(s.id);
     const rw = randomWalkForecast(s.values, horizon);
+    const adaptive = scaledWalk(rw, stepSec / 60, scales);
     const last = s.values[s.values.length - 1];
     const own: Band | undefined = f && hybrid ? centredBand(f, last) : f;
-    // a new sample starts when the previous one has run its course, so scored windows never overlap
-    if (madeAtMin - (lastSample.get(s.id) ?? 0) >= fullMin) {
+    if (sampled.has(s.id)) {
       for (const step of sampleSteps(horizon)) {
         const horizonMin = Math.round((step * stepSec) / 60);
         const i = step - 1;
@@ -207,8 +229,10 @@ export const forecastPaths: Handler = async ctx => {
           if (horizonMin > 0 && [a, b, c].every(Number.isFinite)) bands.push({ conditionId: s.id, madeAtMin, horizonMin, model: name, q10: a, q50: b, q90: c, priceAtMade: last });
         };
         add(NAIVE, rw.q10[i], rw.point[i], rw.q90[i]);
+        add(ADAPTIVE_BAND, adaptive.q10[i], adaptive.point[i], adaptive.q90[i]);
         if (f) add(f.model, f.q10[i], (f.q50 ?? f.point)[i], f.q90[i]);
         if (f && own && hybrid) add(centredName(f.model), own.q10[i], last, own.q90[i]);
+        if (rival) add(rival.model, rival.q10[i], (rival.q50 ?? rival.point)[i], rival.q90[i]);
       }
     }
     let point = f?.point ?? rw.point;
@@ -226,7 +250,8 @@ export const forecastPaths: Handler = async ctx => {
     // would switch the noise gate off for exactly the markets nobody is trading, so it never
     // reaches the gate, whatever the model has earned elsewhere.
     const earned = f !== undefined && own !== undefined && report.gateBand === candidate && hasWidth(own);
-    const band: Band = earned ? own : rw;
+    const walk = report.adaptive.accepted ? adaptive : rw;
+    const band: Band = earned ? own : walk;
     await ctx.conn.reducers.insertPathForecast({
       forecast: {
         conditionId: s.id,
@@ -236,7 +261,7 @@ export const forecastPaths: Handler = async ctx => {
         point,
         q10: band.q10,
         q90: band.q90,
-        model: f && !earned ? `${f.model}, band ${NAIVE}` : f && hybrid ? `${f.model}, band centred` : (f?.model ?? NAIVE),
+        model: f && !earned ? `${f.model}, band ${walk.model}` : f && hybrid ? `${f.model}, band centred` : (f?.model ?? walk.model),
         newsAdjusted: adjusted,
       },
     });
@@ -245,6 +270,7 @@ export const forecastPaths: Handler = async ctx => {
   const live = bands.filter(b => (b.madeAtMin + b.horizonMin) * 60_000 > Date.now() + 60_000);
   if (live.length) await ctx.conn.reducers.insertPathBands({ bands: live });
 
+  log.info('recalibrated walk', { verdict: report.adaptive.verdict, n: report.adaptive.n, scales: scales.map(x => `${x.horizonMin} min × ${x.scale.toFixed(2)}`).join(', ') });
   const versus = report.models.find(m => m.model === candidate);
   if (versus) {
     log.info('bands', {
@@ -257,7 +283,7 @@ export const forecastPaths: Handler = async ctx => {
       beats: versus.beats,
     });
   }
-  return { result: { written: series.length, scored, sampled: live.length, model: model ?? NAIVE, gateBand: report.gateBand, bands: versus ?? report.naive } };
+  return { result: { written: series.length, scored, sampled: live.length, model: model ?? NAIVE, gateBand: report.gateBand, adaptive: report.adaptive.verdict, bands: versus ?? report.naive } };
 };
 
 /** every step of the band is wider than nothing */

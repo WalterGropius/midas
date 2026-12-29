@@ -1,118 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../src/config';
 import { execute } from '../src/trade/executor';
-import { Reconciler, type LiveVenue, type VenueOrderState, type VenuePosition, type VenueTrade } from '../src/trade/reconcile';
+import { Reconciler } from '../src/trade/reconcile';
 import { tsFromMs } from '../src/util/time';
 import { isRefusal, LazyClient, parseOrderState, parseTrade, polymarket, polymarketLive } from '../src/venues/polymarket';
-
-const T0 = Date.parse('2026-12-21T12:00:00Z');
-let now = T0;
-
-/** The tables and reducers involved, with the semantics of the module. */
-function world() {
-  const t = {
-    session: [{ id: 1n, name: 'live one', mode: 'live', status: 'running', statusReason: '', liveApproved: true, cashUsd: 100, bankrollUsd: 100 }] as any[],
-    market: [{ conditionId: '0xm', question: 'Will it?', slug: 'm', yesTokenId: 'Y', noTokenId: 'N', tickSize: 0.01, feeRate: 0.05, resolved: false, closed: false }] as any[],
-    tradeOrder: [] as any[],
-    venueFill: [] as any[],
-    position: [] as any[],
-    globalFlag: [] as any[],
-  };
-  const table = (rows: () => any[]) => ({
-    iter: () => rows()[Symbol.iterator](),
-    id: { find: (id: unknown) => rows().find(r => r.id === id) },
-    key: { find: (key: unknown) => rows().find(r => r.key === key) },
-    sessionId: { filter: (id: unknown) => rows().filter(r => r.sessionId === id) },
-  });
-  const reducers = {
-    upsertOrders: async ({ orders }: any) => {
-      for (const o of orders) {
-        const i = t.tradeOrder.findIndex(x => x.ref === o.ref);
-        if (i >= 0) t.tradeOrder[i] = { ...t.tradeOrder[i], ...o };
-        else t.tradeOrder.push({ ...o, createdAt: tsFromMs(now) });
-      }
-    },
-    bookVenueFill: async ({ key, orderRef, tradeId, fill: f }: any) => {
-      if (t.venueFill.some(x => x.key === key)) return;
-      const s = t.session.find(x => x.id === f.sessionId);
-      const p = t.position.find(x => !x.closed && x.sessionId === f.sessionId && x.outcome === f.outcome);
-      if (f.side === 'BUY') {
-        if (f.shares * f.price + f.fee > s.cashUsd) throw new Error('insufficient cash');
-        s.cashUsd -= f.shares * f.price + f.fee;
-        if (p) p.shares += f.shares;
-        else t.position.push({ sessionId: f.sessionId, conditionId: f.conditionId, outcome: f.outcome, shares: f.shares, closed: false, strategy: f.strategy });
-      } else if (p) {
-        s.cashUsd += f.shares * f.price - f.fee;
-        p.shares -= f.shares;
-        p.closed = p.shares <= 1e-6;
-      }
-      t.venueFill.push({ key, sessionId: f.sessionId, orderRef, tradeId, shares: f.shares, price: f.price, fee: f.fee, bookedAt: tsFromMs(now) });
-      const i = t.tradeOrder.findIndex(x => x.ref === orderRef);
-      t.tradeOrder[i] = { ...t.tradeOrder[i], filledSize: t.tradeOrder[i].filledSize + f.shares };
-    },
-    setSessionStatus: vi.fn(async ({ sessionId, status, reason }: any) => {
-      Object.assign(t.session.find(x => x.id === sessionId), { status, statusReason: reason });
-    }),
-    bookFill: vi.fn(async () => undefined),
-  };
-  const alerts: string[] = [];
-  const ctx = {
-    conn: {
-      db: Object.assign(Object.fromEntries(Object.keys(t).map(k => [k, table(() => (t as any)[k])])), { globalFlag: { key: { find: () => undefined } } }),
-      reducers,
-    },
-    hub: { market: (id: string) => t.market.find(m => m.conditionId === id) },
-    activity: () => undefined,
-    alerts: { send: async (_k: string, text: string) => void alerts.push(text) },
-  } as any;
-  return { t, ctx, reducers, alerts };
-}
-
-/** A venue that says what the test tells it to. */
-function fakeVenue() {
-  const v = {
-    list: [] as VenueTrade[],
-    states: new Map<string, VenueOrderState>(),
-    resting: [] as VenueOrderState[],
-    held: [] as VenuePosition[],
-    cancelled: [] as string[],
-    on: undefined as Parameters<LiveVenue['stream']>[0] | undefined,
-  };
-  const venue: LiveVenue = {
-    id: 'polymarket',
-    configured: () => true,
-    status: () => ({ state: 'ready', error: '', failures: 0 }),
-    trades: async after => v.list.filter(t => t.tMs >= after),
-    order: async id => v.states.get(id),
-    openOrders: async () => v.resting,
-    positions: async () => v.held,
-    cancel: async id => void v.cancelled.push(id),
-    stream: on => ((v.on = on), () => undefined),
-  };
-  return { v, venue };
-}
-
-const order = (o: Record<string, unknown> = {}) => ({
-  ref: 'ord_1', sessionId: 1n, decisionRef: 'd', conditionId: '0xm', tokenId: 'Y', outcome: 'YES', side: 'BUY', price: 0.5, size: 20, status: 'open', mode: 'live',
-  externalId: '0xo1', filledSize: 0, avgFillPrice: 0, feeUsd: 0, note: 'n', strategy: 'reaction', targetPrice: 0.7, stopPrice: 0.4, timeStopMicros: 0n, queueAhead: 0,
-  createdAt: tsFromMs(T0), ...o,
-});
-
-const trade = (id: string, shares: number, o: Partial<VenueTrade> & { price?: number; orderId?: string; maker?: boolean } = {}): VenueTrade => ({
-  id, tokenId: o.tokenId ?? 'Y', side: o.side ?? 'BUY', failed: o.failed ?? false, tMs: o.tMs ?? T0,
-  fills: [{ orderId: o.orderId ?? '0xo1', maker: o.maker ?? false, legs: [{ shares, price: o.price ?? 0.5 }] }],
-});
-
-const state = (matched: number, s: VenueOrderState['state'], o: Partial<VenueOrderState> = {}): VenueOrderState => ({ id: '0xo1', tokenId: 'Y', side: 'BUY', matched, state: s, ...o });
+import { clock, fakeVenue, order, state, T0, trade, world } from './helpers/live-world';
 
 const setup = (orders = [order()]) => {
   const w = world();
   w.t.tradeOrder.push(...orders);
   const f = fakeVenue();
-  return { ...w, ...f, rec: new Reconciler(w.ctx, f.venue, () => now) };
+  return { ...w, ...f, rec: new Reconciler(w.ctx, f.venue, () => clock.now) };
 };
 
-beforeEach(() => void (now = T0 + 1000));
+const liveConfig = { ...config.live };
+beforeEach(() => {
+  clock.now = T0 + 1000;
+  Object.assign(config.live, { enabled: true, privateKey: 'k', funder: '0xf', requireReadiness: false });
+});
+afterEach(() => void Object.assign(config.live, liveConfig));
 
 describe('live fill reconciliation', () => {
   it('books a fill once, however often and by whatever way it is reported', async () => {
@@ -163,7 +69,7 @@ describe('live fill reconciliation', () => {
     await rec.pass();
     expect(t.tradeOrder[0]).toMatchObject({ status: 'open', filledSize: 5 });
     expect(t.session[0].status).toBe('running');
-    now += 5 * 60_000;
+    clock.now += 5 * 60_000;
     await rec.pass();
     expect(t.session[0]).toMatchObject({ status: 'paused', statusReason: expect.stringMatching(/^reconcile: the venue matched 20 shares/) });
     expect(t.tradeOrder[0].status).toBe('open');
@@ -171,7 +77,7 @@ describe('live fill reconciliation', () => {
 
   it('books a fill that arrived while the engine was down', async () => {
     const { t, v, rec } = setup();
-    now = T0 + 9 * 3_600_000;
+    clock.now = T0 + 9 * 3_600_000;
     v.list = [trade('t1', 20, { tMs: T0 + 5000 })];
     v.states.set('0xo1', state(20, 'matched'));
     await rec.pass();
@@ -188,7 +94,7 @@ describe('live fill reconciliation', () => {
       v.states.set('0xnew', state(20, 'matched', { id: '0xnew' }));
       await rec.pass();
       expect(t.tradeOrder[0].externalId).toBe(''); // the answer may still be on its way
-      now += 3 * 60_000;
+      clock.now += 3 * 60_000;
       await rec.pass();
       await rec.pass();
       expect(t.tradeOrder[0]).toMatchObject({ externalId: '0xnew', status: 'filled' });
@@ -197,7 +103,7 @@ describe('live fill reconciliation', () => {
 
     it('is closed when the venue never saw it', async () => {
       const { t, rec } = lost();
-      now += 3 * 60_000;
+      clock.now += 3 * 60_000;
       await rec.pass();
       expect(t.tradeOrder[0].status).toBe('rejected');
       expect(t.session[0].status).toBe('running');
@@ -206,7 +112,7 @@ describe('live fill reconciliation', () => {
     it('pauses the session when more than one could be it', async () => {
       const { t, v, rec } = lost();
       v.list = [trade('t1', 5, { orderId: '0xa' }), trade('t2', 5, { orderId: '0xb' })];
-      now += 3 * 60_000;
+      clock.now += 3 * 60_000;
       await rec.pass();
       expect(t.session[0].status).toBe('paused');
       expect(t.venueFill).toHaveLength(0);
@@ -268,7 +174,8 @@ describe('live fill reconciliation', () => {
   it('pulls an order that still works for a session that may not trade', async () => {
     const { t, v, rec } = setup();
     v.states.set('0xo1', state(0, 'live'));
-    now += 2 * 60_000;
+    // an immediate order whose match the venue delays
+    clock.now += 10_000;
     await rec.pass();
     expect(v.cancelled).toEqual([]);
     t.session[0].status = 'stopped';
@@ -288,17 +195,17 @@ describe('live fill reconciliation', () => {
       const { t, rec, alerts, reducers } = holding(12);
       await rec.pass();
       expect(t.session[0].status).toBe('running');
-      now += 61_000;
+      clock.now += 61_000;
       await rec.pass();
       expect(t.session[0]).toMatchObject({ status: 'paused', statusReason: expect.stringMatching(/wallet holds 12\.00 .* ledger says 20\.00/) });
       expect(alerts).toHaveLength(1);
-      now += 61_000;
+      clock.now += 61_000;
       await rec.pass();
       expect(reducers.setSessionStatus).toHaveBeenCalledTimes(1);
       expect(alerts).toHaveLength(1);
       // resuming without fixing the difference does not help
       t.session[0].status = 'running';
-      now += 61_000;
+      clock.now += 61_000;
       await rec.pass();
       expect(t.session[0].status).toBe('paused');
     });
@@ -307,9 +214,9 @@ describe('live fill reconciliation', () => {
       const { t, v, rec } = holding(12);
       await rec.pass();
       v.held[0].shares = 19.95;
-      now += 61_000;
+      clock.now += 61_000;
       await rec.pass();
-      now += 61_000;
+      clock.now += 61_000;
       await rec.pass();
       expect(t.session[0].status).toBe('running');
     });
@@ -319,7 +226,7 @@ describe('live fill reconciliation', () => {
         const { t, v, rec } = holding(20);
         v.held = held;
         await rec.pass();
-        now += 61_000;
+        clock.now += 61_000;
         await rec.pass();
         expect(t.session[0].status).toBe('paused');
       }
@@ -332,7 +239,7 @@ describe('live fill reconciliation', () => {
       b.t.session[0].status = 'killed';
       for (const x of [a, b]) {
         await x.rec.pass();
-        now += 61_000;
+        clock.now += 61_000;
         await x.rec.pass();
       }
       expect(a.t.session[0].status).toBe('running');
@@ -350,18 +257,13 @@ describe('live fill reconciliation', () => {
 });
 
 describe('placing a live order', () => {
-  const live = { ...config.live };
-  afterEach(() => {
-    Object.assign(config.live, live);
-    vi.restoreAllMocks();
-  });
+  afterEach(() => void vi.restoreAllMocks());
 
   const place = (w: ReturnType<typeof world>, o: Record<string, unknown> = {}) =>
     execute(w.ctx, { session: w.t.session[0], market: w.t.market[0], outcome: 'YES', side: 'BUY', size: 20, limitPrice: 0.5, orderType: 'FAK', postOnly: false, decisionRef: 'd', levels: [], note: 'n', plan: { strategy: 'reaction', targetPrice: 0.7, stopPrice: 0.4, timeStopMs: 0 }, ...o } as any);
 
   const open = () => {
-    Object.assign(config.live, { enabled: true, privateKey: 'k', funder: '0xf', requireReadiness: false });
-    now = Date.now();
+    clock.now = Date.now();
     return world();
   };
 
@@ -389,7 +291,7 @@ describe('placing a live order', () => {
   it('does not sell the same shares twice while a sell is settling', async () => {
     const w = open();
     w.t.position.push({ sessionId: 1n, conditionId: '0xm', outcome: 'YES', shares: 20.456, closed: false });
-    w.t.tradeOrder.push(order({ side: 'SELL', size: 15, createdAt: tsFromMs(now) }));
+    w.t.tradeOrder.push(order({ side: 'SELL', size: 15, createdAt: tsFromMs(clock.now) }));
     const send = vi.spyOn(polymarket, 'placeOrder').mockResolvedValue({ ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error: 'no' });
     await place(w, { side: 'SELL', size: 20.456 });
     expect(send.mock.calls[0][0].size).toBe(5.45);
@@ -398,8 +300,23 @@ describe('placing a live order', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('does not sell twice either while our own bid is being taken down', async () => {
+    const w = open();
+    w.t.position.push({ sessionId: 1n, conditionId: '0xm', outcome: 'YES', shares: 10, closed: false });
+    w.t.tradeOrder.push(order({ createdAt: tsFromMs(clock.now) }));
+    let release = () => {};
+    vi.spyOn(polymarketLive, 'cancel').mockImplementation(() => new Promise<void>(r => (release = r)));
+    const send = vi.spyOn(polymarket, 'placeOrder').mockResolvedValue({ ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error: 'no' });
+    const first = place(w, { side: 'SELL', size: 10 });
+    await Promise.resolve();
+    expect(await place(w, { side: 'SELL', size: 10 })).toMatchObject({ error: expect.stringMatching(/still settling/) });
+    release();
+    await first;
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses resting orders unless the owner switched them on', async () => {
-    expect(live.restingOrders).toBe(false);
+    expect(liveConfig.restingOrders).toBe(false);
     const w = open();
     const send = vi.spyOn(polymarket, 'placeOrder');
     for (const o of [{ orderType: 'GTC' }, { orderType: 'GTD' }, { postOnly: true }]) expect(await place(w, o)).toMatchObject({ status: 'rejected', error: expect.stringMatching(/resting orders are off/) });

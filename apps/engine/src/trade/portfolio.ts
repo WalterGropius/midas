@@ -1,9 +1,11 @@
 // The portfolio loop: mark every session to market, enforce circuit breakers,
-// settle resolved markets, and run exits — target, stop, time stop, and the
-// System-1 `position.exit` reflex fanned out over every open position.
-import { circuitBreaker, type RiskLimits } from '@midas/core';
-import type { Position, Session } from '@midas/stdb-bindings/types';
+// settle resolved markets, and run exits — target, stop, time stop, value
+// positions the newer forecasts argue against, and the System-1
+// `position.exit` reflex fanned out over every open position.
+import { blendWithMarket, circuitBreaker, holdEdge, shouldInvalidate, type ExitReason, type RiskLimits } from '@midas/core';
+import type { Position, Session, Signal } from '@midas/stdb-bindings/types';
 import type { EngineCtx } from '../ctx';
+import { marketTrust } from '../learn/pooling';
 import { logger } from '../log';
 import { msFromTs, ref } from '../util/time';
 import { book, execute, simulateRestingOrders } from './executor';
@@ -25,7 +27,8 @@ function markFor(ctx: EngineCtx, p: Position): number | undefined {
   return p.outcome === 'YES' ? px.bid : 1 - px.ask;
 }
 
-export async function closePosition(ctx: EngineCtx, s: Session, p: Position, why: string) {
+/** Sells the whole position. `reason` and `mark` (the price that triggered it, when a price did) go into the journal. */
+export async function closePosition(ctx: EngineCtx, s: Session, p: Position, reason: ExitReason, why: string, mark?: number) {
   const m = ctx.hub.market(p.conditionId);
   if (!m) return;
   const bookRes = await ctx.hub.freshBook(p.conditionId, p.outcome as 'YES' | 'NO').catch(() => undefined);
@@ -45,6 +48,10 @@ export async function closePosition(ctx: EngineCtx, s: Session, p: Position, why
     postOnly: false,
     decisionRef: ref('exit'),
     levels: bids,
+    // for the journal: which strategy sold, and against which levels; a SELL changes no plan
+    plan: { strategy: p.strategy, targetPrice: p.targetPrice, stopPrice: p.stopPrice, timeStopMs: 0 },
+    refPrice: mark,
+    exitReason: reason,
     note: `exit: ${why}`,
   });
   const msg = `EXIT ${p.outcome} ${fill.filled.toFixed(1)}/${p.shares.toFixed(1)} @ ${fill.avgPrice.toFixed(3)} (${why}) — ${m.question.slice(0, 80)}`;
@@ -64,8 +71,35 @@ async function settle(ctx: EngineCtx, s: Session, p: Position, outcomeYes: numbe
   await ctx.alerts.send('trade', msg);
 }
 
+/**
+ * Do the forecasts made since a value position was opened say it should be
+ * sold? Each is read the way the value strategy reads one, against today's
+ * price. `signals` keeps each market's signals for one pass of the loop: a
+ * client-side index read scans the whole table.
+ */
+function thesisGone(ctx: EngineCtx, s: Session, p: Position, bid: number, signals: Map<string, Signal[]>): boolean {
+  const m = ctx.hub.market(p.conditionId);
+  const px = ctx.hub.price(p.conditionId);
+  if (!m || !px) return false;
+  let all = signals.get(p.conditionId);
+  if (!all) signals.set(p.conditionId, (all = [...ctx.conn.db.signal.conditionId.filter(p.conditionId)]));
+  const openedMs = msFromTs(p.openedAt);
+  const risk = s.risk as RiskLimits;
+  return shouldInvalidate(
+    all
+      // value is never traded on a bare reflex or on a forecast without confidence, so neither argues against it
+      .filter(x => x.layer !== 'reflex' && x.confidence > 0 && msFromTs(x.createdAt) > openedMs)
+      .map(x => ({
+        atMs: msFromTs(x.createdAt),
+        holdEdge: holdEdge({ outcome: p.outcome as 'YES' | 'NO', fairYes: blendWithMarket(x.probYes, px.mid, marketTrust(ctx, m, x.layer, risk.modelTrust)), bid, feeRate: m.feeRate }),
+      })),
+    risk.minEdge
+  );
+}
+
 export async function markAll(ctx: EngineCtx) {
   await simulateRestingOrders(ctx);
+  const signals = new Map<string, Signal[]>();
 
   for (const s0 of [...ctx.conn.db.session.iter()]) {
     if (s0.status === 'archived') continue;
@@ -80,16 +114,17 @@ export async function markAll(ctx: EngineCtx) {
         continue;
       }
       if (s.status === 'stopped' || s.status === 'killed') {
-        await closePosition(ctx, s, p, `session ${s.status}`);
+        await closePosition(ctx, s, p, 'manual', `session ${s.status}`, markFor(ctx, p));
         continue;
       }
       const mark = markFor(ctx, p);
       const nowMs = Date.now();
       // the clock needs no quote; price triggers need a real one
-      if (p.timeStopMicros > 0n && nowMs * 1000 >= Number(p.timeStopMicros)) await closePosition(ctx, s, p, 'time stop');
+      if (p.timeStopMicros > 0n && nowMs * 1000 >= Number(p.timeStopMicros)) await closePosition(ctx, s, p, 'time', 'time stop', mark);
       else if (mark === undefined) continue;
-      else if (p.targetPrice > 0 && mark >= p.targetPrice) await closePosition(ctx, s, p, `target ${p.targetPrice.toFixed(3)} hit`);
-      else if (p.stopPrice > 0 && mark <= p.stopPrice) await closePosition(ctx, s, p, `stop ${p.stopPrice.toFixed(3)} hit`);
+      else if (p.targetPrice > 0 && mark >= p.targetPrice) await closePosition(ctx, s, p, 'target', `target ${p.targetPrice.toFixed(3)} hit`, mark);
+      else if (p.stopPrice > 0 && mark <= p.stopPrice) await closePosition(ctx, s, p, 'stop', `stop ${p.stopPrice.toFixed(3)} hit`, mark);
+      else if (p.strategy === 'value' && thesisGone(ctx, s, p, mark, signals)) await closePosition(ctx, s, p, 'invalidated', 'thesis invalidated: newer forecasts put fair value under the bid', mark);
     }
 
     // 2. System-1 exit reflex over the remaining reaction positions (every 5 min each)
@@ -117,7 +152,7 @@ export async function markAll(ctx: EngineCtx) {
       );
       for (const [i, p] of due.entries()) {
         const f = firings[i]?.['position.exit'];
-        if (f?.fire) await closePosition(ctx, s, p, `exit reflex p=${f.prob.toFixed(2)}`);
+        if (f?.fire) await closePosition(ctx, s, p, 'reflex', `exit reflex p=${f.prob.toFixed(2)}`, markFor(ctx, p));
       }
     }
 

@@ -6,6 +6,8 @@
 // - Binary markets are `cpmm-1`: pool shares y (YES) and n (NO) with
 //   y^p · n^(1−p) constant, probability = p·n / ((1−p)·y + p·n). The "book" is
 //   that curve cut into one-cent steps, so paper fills pay the real slippage.
+// - `lastBetTime` is the last trade against the pool, not the time of the
+//   answer (2026-12-29: 22 h old on a quiet market, seconds on a busy one).
 // - Trades carry no fee. API limit: 500 requests a minute per IP.
 // - A resolved market reports YES, NO, MKT (pays `resolutionProbability`) or
 //   CANCEL (stakes returned: no outcome). `resolutionProbability` is present
@@ -143,7 +145,7 @@ export const manifold: Venue = {
   async getBook(market, outcome): Promise<Book> {
     // read the pool now: the cached price may be a minute old and orders are sized on this
     const m = await fetchJson<Raw>(url(`/market/${market.marketId}`));
-    return { ...manifoldBook(m, outcome), tsMs: Date.now(), tickSize: 0.01, minOrderSize: 1 };
+    return { ...manifoldBook(m, outcome), tsMs: Date.now(), venueTsMs: Number(m.lastBetTime) || undefined, tickSize: 0.01, minOrderSize: 1 };
   },
 
   async priceHistory(market, { minutes, fidelityMin }) {

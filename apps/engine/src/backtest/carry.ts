@@ -186,6 +186,7 @@ export async function runCarry(o: CarryOptions): Promise<{ run: BacktestRun; det
       toMs: o.toMs,
       trades: s.trades,
       markets: markets.length,
+      events: s.events,
       pnlUsd: STAKE_USD * s.trades * s.netPerStake,
       pnlLowUsd: s.trades ? STAKE_USD * s.trades * s.low : undefined,
       pnlHighUsd: s.trades ? STAKE_USD * s.trades * s.high : undefined,
@@ -225,7 +226,7 @@ export function carryTable(d: CarryDetail): string {
   const out: string[] = [];
   const u = d.universe;
   out.push(`CARRY — ${u.replayed} resolved markets replayed (${u.eligible} eligible of ${u.seen} listed; ${u.noHistory} without history, ${u.failed} failed)`);
-  out.push(`price paid = midpoint + ${(100 * d.assumptions.halfSpread).toFixed(2)}¢ (${d.assumptions.halfSpreadSource}); intervals are 95%, resampled by event`);
+  out.push(`price paid = midpoint + ${(100 * d.assumptions.halfSpread).toFixed(2)}¢ (${d.assumptions.halfSpreadSource}); intervals are 95%, the widest of resampling markets, events and entry days`);
   const head = `  ${'group'.padEnd(18)} ${'markets'.padStart(7)} ${'events'.padStart(6)} ${'losses'.padStart(6)} ${'paid'.padStart(7)} ${'won'.padStart(7)}  ${'edge, points'.padEnd(24)} ${'net of fee, % of stake'.padEnd(26)} held`;
   const line = (k: string, r: EdgeRow) =>
     `  ${k.padEnd(18)} ${String(r.n).padStart(7)} ${String(r.events).padStart(6)} ${String(r.losses).padStart(6)} ${(100 * r.meanAsk).toFixed(2).padStart(7)} ${(100 * r.winRate).toFixed(2).padStart(7)}  ${`${pts(r.edge)} [${pts(r.low)}, ${pts(r.high)}]`.padEnd(24)} ${`${pts(r.net)} [${pts(r.netLow)}, ${pts(r.netHigh)}]`.padEnd(26)} ${r.meanDaysHeld.toFixed(0)}d`;

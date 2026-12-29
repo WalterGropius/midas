@@ -1,5 +1,6 @@
 // Risk gates. Deterministic, boring, and always consulted before an order.
 // Risk of ruin ends the game; everything here exists to keep playing.
+import { reason, type Reason } from './reasons';
 
 /** A strategy's share of capital: at most `maxPct` of equity may be committed to it. */
 export interface StrategyCap {
@@ -134,18 +135,19 @@ export interface PreTradeCheck {
   budget?: { strategy: string; caps: readonly StrategyCap[] | undefined; openByStrategy: Readonly<Record<string, number>> };
 }
 
-export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: PreTradeCheck): string[] {
-  const reasons: string[] = [];
-  if (chk.haltAll) reasons.push('global halt is on');
-  if (!chk.sessionRunning) reasons.push('session not running');
-  if (!chk.marketActive) reasons.push('market not active');
-  if (chk.priceAgeSec > 90) reasons.push(`stale price (${Math.round(chk.priceAgeSec)}s old)`);
-  if (chk.spread > limits.maxSpread) reasons.push(`spread ${chk.spread.toFixed(3)} > ${limits.maxSpread}`);
-  if (chk.isNewPosition && acct.openPositions >= limits.maxOpenPositions) reasons.push('max open positions reached');
+export function preTradeReasons(acct: AccountState, limits: RiskLimits, chk: PreTradeCheck): Reason[] {
+  const reasons: Reason[] = [];
+  if (chk.haltAll) reasons.push(reason('halt', 'global halt is on'));
+  if (!chk.sessionRunning) reasons.push(reason('session_not_running', 'session not running'));
+  if (!chk.marketActive) reasons.push(reason('market_inactive', 'market not active'));
+  if (chk.priceAgeSec > 90) reasons.push(reason('stale_price', `stale price (${Math.round(chk.priceAgeSec)}s old)`));
+  if (chk.spread > limits.maxSpread) reasons.push(reason('spread_wide', `spread ${chk.spread.toFixed(3)} > ${limits.maxSpread}`));
+  if (chk.isNewPosition && acct.openPositions >= limits.maxOpenPositions) reasons.push(reason('max_positions', 'max open positions reached'));
   if (chk.budget && !(strategyRoom({ bankrollUsd: acct.equityUsd, ...chk.budget }) > 0)) {
-    reasons.push(`strategy budget: ${chk.budget.strategy} has used its share of capital ($${(chk.budget.openByStrategy[chk.budget.strategy] ?? 0).toFixed(0)} committed)`);
+    const used = (chk.budget.openByStrategy[chk.budget.strategy] ?? 0).toFixed(0);
+    reasons.push(reason('strategy_budget', `strategy budget: ${chk.budget.strategy} has used its share of capital ($${used} committed)`));
   }
   const breaker = circuitBreaker(acct, limits);
-  if (breaker !== 'none') reasons.push(`circuit breaker: ${breaker}`);
+  if (breaker !== 'none') reasons.push(reason('circuit_breaker', `circuit breaker: ${breaker}`));
   return reasons;
 }

@@ -1,14 +1,16 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useDeferredValue, useMemo } from 'react';
 import { useTable } from 'spacetimedb/react';
 import { tables } from '@midas/stdb-bindings';
 import type { FeedHealth } from '@midas/stdb-bindings/types';
 import { Empty } from '@/components/ui';
-import { cents, dateOnly, duration, int, pct, relTime, signedUsd, truncate, tsMs } from '@/lib/format';
+import { cents, dateOnly, duration, fixed, int, pct, relTime, signedPct, signedUsd, truncate, tsMs } from '@/lib/format';
 import { useNow } from '@/lib/stdb';
 import { backtestRows, bandRows } from './data';
-import { DataTable, RecordCard, Subscribing, Truncated } from './parts';
+import { DataTable, RecordCard, Subscribing, Truncated, Verdict } from './parts';
+import { adaptiveBand, SECTION_KIND, trialRows } from './sections';
+import { useEventIndex } from './use-event-index';
 
 const MAX_RUNS = 25;
 
@@ -16,7 +18,9 @@ export function EvidenceTab() {
   return (
     <div className="space-y-4">
       <Backtests />
+      <Trials />
       <Bands />
+      <AdaptiveBand />
       <Feeds />
     </div>
   );
@@ -43,6 +47,7 @@ function Backtests() {
               { head: 'Period', cell: r => `${dateOnly(Number(r.fromMs))} to ${dateOnly(Number(r.toMs))}` },
               { head: 'Trades', num: true, cell: r => int(r.trades) },
               { head: 'Markets', num: true, cell: r => int(r.markets) },
+              { head: 'Clusters', num: true, title: 'Events (months for equities) the interval was resampled over', cell: r => (r.events ? int(r.events) : '—') },
               { head: 'Est. PnL', num: true, cell: r => <span className="text-ink">{signedUsd(r.pnlUsd)}</span> },
               {
                 head: 'Interval',
@@ -54,6 +59,93 @@ function Backtests() {
           />
           <Truncated shown={MAX_RUNS} total={rows.length} what="runs" />
         </>
+      )}
+    </RecordCard>
+  );
+}
+
+function Trials() {
+  const [trials, ready] = useTable(tables.strategyTrial);
+  const rows = useMemo(() => trialRows(trials), [trials]);
+  return (
+    <RecordCard
+      title={`Strategy trials · ${trials.length}`}
+      kind={SECTION_KIND.trials}
+      basis="Every variant tried on past or held-out data, kept or not. Trying more variants makes a lucky pass likelier, so the bar rises with each try in a family. Only a pass that counts the tries counts."
+    >
+      {!ready ? (
+        <Subscribing />
+      ) : rows.length === 0 ? (
+        <Empty title="No trials recorded">Backtests, replays and fits are written down here as they are judged.</Empty>
+      ) : (
+        <DataTable
+          caption="Strategy trials by family"
+          rows={rows}
+          rowKey={r => r.family}
+          minWidth={820}
+          cols={[
+            { head: 'Family', cell: r => r.family },
+            { head: 'Tried', num: true, cell: r => int(r.trials) },
+            { head: 'Pass alone', num: true, title: 'Judged at 95% as if it were the only try', cell: r => int(r.passedRaw) },
+            { head: 'Pass, tries counted', num: true, cell: r => <span className="text-ink">{int(r.passedDeflated)}</span> },
+            {
+              head: 'Latest',
+              cell: r => (
+                <>
+                  {r.latest.variant}
+                  <span className="block text-[11px] text-muted">{r.latest.passedDeflated ? 'passes with the tries counted' : r.latest.passedRaw ? 'passes alone, fails with the tries counted' : 'fails'}</span>
+                </>
+              ),
+            },
+            { head: 'Its p', num: true, cell: r => (r.latest.pValue === undefined ? '—' : r.latest.pValue.toPrecision(2)) },
+            { head: 'Next needs p ≤', num: true, cell: r => r.nextThreshold.toPrecision(2) },
+          ]}
+        />
+      )}
+    </RecordCard>
+  );
+}
+
+function AdaptiveBand() {
+  const [bands, bandsReady] = useTable(tables.pathBand);
+  const [scales, scalesReady] = useTable(tables.bandScale);
+  const { eventOf, ready: eventsReady } = useEventIndex();
+  const deferred = useDeferredValue(bands);
+  const r = useMemo(() => adaptiveBand(deferred, scales, eventOf), [deferred, scales, eventOf]);
+  const change = (x: number) => (r && Number.isFinite(x) ? signedPct(x / r.naiveLoss) : undefined);
+  return (
+    <RecordCard
+      title="Recalibrated random-walk band against the raw one"
+      kind={SECTION_KIND.adaptiveBand}
+      basis="Both bands stored before the fact and scored on the same cases, last 14 days. The trade gate uses the recalibrated one only after it passes."
+    >
+      {!bandsReady || !scalesReady || !eventsReady ? (
+        <Subscribing />
+      ) : !r ? (
+        <Empty title="Nothing scored for both bands yet" />
+      ) : (
+        <div className="space-y-2.5">
+          <Verdict>{r.verdict}</Verdict>
+          <p className="text-xs text-ink-2">
+            {int(r.n)} cases on {int(r.markets)} markets, {int(r.events)} events, {int(r.days)} days. Pinball loss {change(r.diff) ?? '—'} against the raw band
+            {change(r.low) && change(r.high) ? `, 95% interval ${change(r.low)} to ${change(r.high)}` : ', no interval yet'}; minus is better.
+          </p>
+          <DataTable
+            caption="Coverage of the recalibrated and the raw band by horizon"
+            rows={r.horizons}
+            rowKey={h => String(h.horizonMin)}
+            minWidth={640}
+            cols={[
+              { head: 'Horizon', cell: h => `${h.horizonMin} min` },
+              { head: 'Inside', num: true, title: '80% is right', cell: h => <span className="text-ink">{pct(h.coverage)}</span> },
+              { head: 'Raw', num: true, cell: h => pct(h.naiveCoverage) },
+              { head: 'Inside, if it moved', num: true, title: 'Most prices do not move and sit inside any band', cell: h => (h.moved ? <span className="text-ink">{pct(h.movedCoverage)}</span> : '—') },
+              { head: 'Raw, if it moved', num: true, cell: h => (h.moved ? pct(h.naiveMovedCoverage) : '—') },
+              { head: 'Moved / cases', num: true, cell: h => `${int(h.moved)} / ${int(h.n)}` },
+              { head: 'Width now', num: true, title: 'Multiplies the raw band’s half-width', cell: h => `× ${fixed(r.scales.find(s => s.horizonMin === h.horizonMin)?.scale ?? 1, 2)}` },
+            ]}
+          />
+        </div>
       )}
     </RecordCard>
   );

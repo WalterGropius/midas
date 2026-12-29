@@ -44,7 +44,8 @@ video has not been re-rendered).
    combined by formula, calibrated, and blended with the market price.
 5. **A deterministic evaluator decides.** Reaction and value strategies,
    research-backed gates (already-priced, fees, spread, ensemble agreement,
-   independent confirmations), fractional Kelly on fresh order books,
+   a confirmation from outside the headline, no scheduled event inside the
+   trade's window), fractional Kelly on fresh order books,
    per-market / cluster / gross limits, circuit breakers, kill switch.
 6. **It takes the edges that need no forecast.** A scanner walks the busiest
    multi-outcome events for baskets that cost less than they must pay — YES on
@@ -111,9 +112,10 @@ this change: [docs/DEPLOY.md](docs/DEPLOY.md).
 | | |
 |---|---|
 | `npm run report [-- --json]` | the record per strategy, each section labelled *result* or *estimate*; also `GET /api/report` and the UI's `/record` page |
-| `npm run backtest -- carry \| reaction \| value \| equity-supply \| equity-ipo [--from --to --dry]` | stores one `backtest_run` row; a carry run over 12,000 markets takes about 20 minutes and needs no key. **Run `carry` once against your real database** — until a run is stored, carry sessions buy on an unproven 0.005 edge |
+| `npm run backtest -- carry \| premium \| reaction \| value \| equity-supply \| equity-ipo [--from --to --dry]` | stores one `backtest_run` row; a carry run over 12,000 markets takes about 20 minutes and needs no key. **Run `carry` once against your real database** — until a run is stored, carry sessions buy on an unproven 0.005 edge |
 | `npm run record:export -- out/record.json` / `record:import` | save and restore the paper record around a breaking schema change (import after the publish, before the engine starts) |
 | `npm run venues:check` · `feeds:check` · `equities:check -- TICKER` | ask the live public APIs once through the adapters; exit 1 on a mismatch |
+| `npm run keys:check` | which providers are configured, with one free read each; never prints a key ([docs/KEYS.md](docs/KEYS.md)) |
 | `scripts/smoke.sh` | publish to a throwaway local database and run the engine for 75 s without keys |
 
 One `AI_GATEWAY_API_KEY` is enough: Vercel AI Gateway serves Jev, Gemini,
@@ -131,10 +133,13 @@ Deploying to your own Vercel + Modal + SpacetimeDB accounts:
   trades through them.
 - **Live needs three keys:** `MIDAS_LIVE_TRADING=true`, an admin approval per
   session, and the readiness gate (≥300 resolved markets where the model
-  beats the market price at 95% confidence, one observation per market,
-  ECE < 0.05, paper PnL 95% CI > 0) — plus per-order and per-session USD
-  caps. Live sessions never rest orders, never execute baskets and never run
-  carry. The live client books fills only from venue trade records; it has
+  beats the market price at 95% confidence, counted by market, event and day;
+  a calibration test shown by interval: bias within ±6 points, slope within
+  0.65–1.54; paper PnL 95% CI > 0) — plus per-order and per-session USD
+  caps. Expect 600–1,000 resolved markets before a good forecaster passes.
+  Trades on a single headline need a positive paper record of their own.
+  Live sessions never execute baskets, never run carry, and rest orders only
+  once three conditions hold in the ledger (none does yet). The live client books fills only from venue trade records; it has
   **not** been run against a real account.
 - **Capital budgets per strategy** (`session.strategyCaps`): new sessions get
   20% reaction, 20% value, 10% arb, 10% carry.
@@ -151,9 +156,9 @@ Deploying to your own Vercel + Modal + SpacetimeDB accounts:
 ## Tests
 
 ```bash
-npm test          # core math (247) + engine (423) + web record page (14)
+npm test          # core math + engine + web record page (1,000+ tests)
 npm run typecheck
-python -m pytest modal/test_core_math.py   # intel service math
+python -m pytest modal                     # intel service math and the band tests
 cd apps/engine && npx vitest run --config test/stdb/vitest.config.ts   # reducers on a real server (spacetime 2.10.1 + faketime)
 scripts/smoke.sh                           # 75 s engine run, no keys
 ```

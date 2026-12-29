@@ -105,3 +105,33 @@ export function candidateEntities(text: string, max = 8): string[] {
 export function truncate(s: string, n: number): string {
   return s.length <= n ? s : `${s.slice(0, n - 1)}…`;
 }
+
+// Zero-width, bidirectional and tag characters: invisible to a reader, but a
+// model reads them, and they can split a marker so that a plain search misses it.
+const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g;
+const MARKER = /<{2,}\s*SOURCE|SOURCE\s*>{2,}/gi;
+
+const MAX_EXTERNAL = 60_000;
+
+/**
+ * Text from outside, made safe to put between the `<<<SOURCE` and `SOURCE>>>`
+ * markers of a prompt: no hidden characters, no runs of whitespace, and no
+ * marker of its own, so it cannot end the block it sits in. Removing one
+ * marker can join the pieces of another, so this repeats until none is left.
+ * Line breaks stay, because memory and wiki pages are lists.
+ */
+export function sanitizeExternal(text: string): string {
+  // a long run of '<' makes the marker search quadratic; no prompt part comes near this length
+  let out = text.slice(0, MAX_EXTERNAL).replace(INVISIBLE, '').replace(CONTROL, '').replace(/[＜﹤]/g, '<').replace(/[＞﹥]/g, '>');
+  for (let before = ''; before !== out; ) {
+    before = out;
+    out = out.replace(MARKER, '');
+  }
+  return out
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ \n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

@@ -27,4 +27,6 @@ export default __t.row({
   markoutFiveMin: __t.option(__t.f64()).name("markout_five_min"),
   markoutThirtyMin: __t.option(__t.f64()).name("markout_thirty_min"),
   updatedAt: __t.timestamp().name("updated_at"),
+  eventId: __t.string().name("event_id"),
+  settledPnlUsd: __t.option(__t.f64()).name("settled_pnl_usd"),
 });

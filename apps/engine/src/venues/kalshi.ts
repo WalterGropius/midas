@@ -6,7 +6,7 @@
 // - Prices are `*_dollars` strings and quantities `*_fp` strings; the integer
 //   cent fields are gone. An empty side quotes 0.0000 / 1.0000 with size 0.
 // - The book is `orderbook_fp: { yes_dollars, no_dollars }`: bids only, on both
-//   sides, ascending (best LAST).
+//   sides, ascending (best LAST). It carries no time of any kind (2026-12-29).
 // - `result` appears at `determined` but can still be disputed and amended;
 //   only `finalized` is ground truth. A `scalar` result pays
 //   `settlement_value_dollars` per YES contract.

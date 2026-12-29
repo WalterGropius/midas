@@ -5,6 +5,7 @@
 import { registerHooks } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { Identity, Timestamp } from 'spacetimedb';
+import { ADAPTIVE_RULE, adaptScale } from '@midas/core';
 
 // The module SDK is written for the database's JavaScript host: it imports
 // syscalls that exist only there and uses `using`, which Node 22 cannot parse.
@@ -128,7 +129,8 @@ for (const r of [
   'enqueueTasks', 'claimTasks', 'extendLeases', 'completeTask', 'failTask', 'cancelTasks', 'heartbeat', 'recordLlmUsage', 'logActivities',
   'addCalibrationSamples', 'resolveCalibrationSamples', 'upsertCalibrator', 'replaceOpportunities', 'upsertEquityLinks', 'insertEquitySignals',
   'scoreEquitySignals', 'upsertEquityOrders', 'insertShadowQuotes', 'updateShadowQuotes', 'scoreShadowQuotes', 'accrueShadowDays',
-  'recordBacktestRun', 'insertPathBands', 'scorePathBands', 'recordFeedPolls', 'restoreRecord', 'upsertReflexes', 'recordReflexStats',
+  'settleShadowQuotes', 'recordDecisionScores', 'upsertConfirmWeights', 'upsertCatalysts', 'insertShadowCandidates', 'sightShadowCandidates',
+  'scoreShadowCandidates', 'recordStrategyTrials', 'upsertFittedParams', 'recordReconcileChecks', 'recordBacktestRun', 'insertPathBands', 'scorePathBands', 'recordFeedPolls', 'restoreRecord', 'upsertReflexes', 'recordReflexStats',
 ]) MAY_CALL[r] = STAFF;
 // Called by the database itself; a client that tries is turned away by the host.
 const HOST_ONLY = ['init', 'onConnect', 'onDisconnect', 'housekeeping'];
@@ -263,5 +265,36 @@ describe('money switches', () => {
     w.as('owner', 'setSessionMode', { sessionId, mode: 'paper' });
     w.as('owner', 'setSessionMode', { sessionId, mode: 'live' });
     expect(w.session(sessionId)).toMatchObject({ mode: 'live', liveApproved: false, status: 'pending_approval' });
+  });
+});
+
+describe('the adaptive band width', () => {
+  it('settles where bands miss at the nominal rate, and moves on its own model only', () => {
+    const w = world();
+    const nowMin = Number(at.microsSinceUnixEpoch / 60_000_000n);
+    let n = 0;
+    // a band is due when its horizon has passed: write the row as an earlier call would have left it
+    const score = (model: string, missed: boolean) => {
+      const key = `0x${n++}:${model}`;
+      w.rowsOf('pathBand').push({ key, conditionId: '0x', madeAtMin: nowMin - 60, horizonMin: 30, model, q10: 0.4, q50: 0.5, q90: 0.6, priceAtMade: 0.5 });
+      w.as('engine', 'scorePathBands', { scores: [{ key, realized: missed ? 0.9 : 0.5 }] });
+      // a second score of the same band must not move the width again
+      w.as('engine', 'scorePathBands', { scores: [{ key, realized: 0.9 }] });
+    };
+    score('logit-random-walk', true);
+    expect(w.rowsOf('bandScale')).toHaveLength(0);
+    for (let i = 0; i < 100; i++) score('walk-adaptive', i % 5 === 0);
+    expect(w.rowsOf('bandScale')).toMatchObject([{ key: 'walk-adaptive:30', n: 100, misses: 20 }]);
+    expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(1, 9);
+    for (let i = 0; i < 50; i++) score('walk-adaptive', false);
+    expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(Math.exp(-0.005 * 0.2 * 50), 9);
+    // the offline replay and its measured numbers use the copy of this rule in core
+    let scale = w.rowsOf('bandScale')[0].scale as number;
+    for (const missed of [true, false, ...Array(500).fill(true)]) {
+      score('walk-adaptive', missed);
+      scale = adaptScale(scale, missed);
+      expect(w.rowsOf('bandScale')[0].scale).toBeCloseTo(scale, 9);
+    }
+    expect(scale).toBe(ADAPTIVE_RULE.max);
   });
 });

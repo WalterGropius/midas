@@ -4,16 +4,26 @@
 // Runs through Vercel AI Gateway when AI_GATEWAY_API_KEY is set, else
 // OpenRouter; both speak the OpenAI-compatible chat API with a JSON schema.
 import { config } from '../config';
+import { withTimeout } from '../util/async';
 import { compatJson, gatewayAvailable, gatewayTarget, type CompatTarget } from './gateway';
-import type { JsonResult } from './gemini';
+import { BudgetExceeded, type JsonResult } from './gemini';
+import { usage } from './usage';
 
-export function altModels(): string[] {
-  return config.gemini.altModels.filter(Boolean);
+/**
+ * The other-family model the i-th forecaster runs on, or undefined for Gemini.
+ * Models named in MIDAS_ALT_MODELS take every other seat. With none named, a
+ * gateway key is enough for one seat: the smallest swarm that is not one vendor.
+ * MIDAS_GEMINI_VIA=direct says the gateway is not for forecasts, so none then.
+ */
+export function altModelFor(i: number): string | undefined {
+  const named = config.gemini.altModels;
+  if (named[0]?.toLowerCase() === 'none') return undefined;
+  if (named.length > 0) return i % 2 === 1 && (gatewayAvailable() || config.s1.openRouterKey) ? named[Math.floor(i / 2) % named.length] : undefined;
+  return i === 1 && gatewayAvailable() && config.gemini.via !== 'direct' ? config.gemini.altDefault : undefined;
 }
 
-export function altAvailable(): boolean {
-  return (gatewayAvailable() || Boolean(config.s1.openRouterKey)) && altModels().length > 0;
-}
+/** Longer than this and the news is priced in; the seat goes back to Gemini. */
+const DEADLINE_MS = 30_000;
 
 function target(): CompatTarget {
   if (gatewayAvailable()) return gatewayTarget();
@@ -25,7 +35,7 @@ function target(): CompatTarget {
   };
 }
 
-export function generateJsonAlt<T>(call: {
+export async function generateJsonAlt<T>(call: {
   route: string;
   model: string;
   system: string;
@@ -34,5 +44,8 @@ export function generateJsonAlt<T>(call: {
   schema: Record<string, unknown>;
   sessionId?: bigint;
 }): Promise<JsonResult<T>> {
-  return compatJson<T>(target(), { ...call, timeoutMs: 60_000 });
+  if (usage.overGlobalBudget()) throw new BudgetExceeded('global daily LLM budget reached');
+  // the same low effort as the Flash members; only the default is known to accept it
+  const thinking = call.model === config.gemini.altDefault ? 'low' : undefined;
+  return withTimeout(compatJson<T>(target(), { ...call, thinking, timeoutMs: DEADLINE_MS }), DEADLINE_MS, `${call.route}/${call.model}`);
 }

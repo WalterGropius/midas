@@ -68,17 +68,25 @@ export const config = {
     embedDims: num('MIDAS_GEMINI_EMBED_DIMS', 768),
     // USD per 1M tokens (input, cached input, output) — keep in sync with Google's pricing page.
     price: {
-      // gemini-3.8-flash promo pricing until 2026-12-31 (then 1.50 / 0.15 / 7.50)
-      flash: [num('MIDAS_PRICE_FLASH_IN', 0.75), num('MIDAS_PRICE_FLASH_CACHED', 0.075), num('MIDAS_PRICE_FLASH_OUT', 3.75)],
+      // the list price from 2027-01-01; the promotion at half of it ends 2026-12-31,
+      // and a budget that counts too much for two days beats one that counts half after them
+      flash: [num('MIDAS_PRICE_FLASH_IN', 1.5), num('MIDAS_PRICE_FLASH_CACHED', 0.15), num('MIDAS_PRICE_FLASH_OUT', 7.5)],
       flashLite: [num('MIDAS_PRICE_LITE_IN', 0.3), num('MIDAS_PRICE_LITE_CACHED', 0.03), num('MIDAS_PRICE_LITE_OUT', 2.5)],
       pro: [num('MIDAS_PRICE_PRO_IN', 2), num('MIDAS_PRICE_PRO_CACHED', 0.2), num('MIDAS_PRICE_PRO_OUT', 12)],
       embed: [num('MIDAS_PRICE_EMBED_IN', 0.2), 0, 0],
     } as Record<string, [number, number, number]>,
+    // USD per Google search a grounded call runs
+    groundingQueryUsd: num('MIDAS_PRICE_GROUNDING_QUERY', 0.014),
     maxConcurrent: num('MIDAS_GEMINI_CONCURRENCY', 16),
     // other model families mixed into the swarm for independent errors
     // (AI Gateway ids like anthropic/claude-sonnet-5 when AI_GATEWAY_API_KEY
     // is set, else OpenRouter ids)
+    // unset with a gateway key = one member on altDefault; 'none' = Gemini only
     altModels: list('MIDAS_ALT_MODELS', []),
+    // Checked 2026-12-29: listed by the gateway with structured output and low
+    // reasoning effort at $1 / $5 per 1M tokens (gemini-3.8-flash: $1.50 / $7.50 from 2027-01-01),
+    // and level with it on Prophet Arena (86.32 ± 0.56 against 86.37 ± 0.51).
+    altDefault: 'openai/gpt-6.1-terra',
     globalDailyBudgetUsd: num('MIDAS_LLM_DAILY_BUDGET_USD', 25),
   },
 
@@ -126,6 +134,8 @@ export const config = {
     timeoutMs: num('MIDAS_MODAL_TIMEOUT_MS', 30_000),
     // candidate band = the model's width around the last price (modal/eval/PREREG-leads.md); the gate default is unchanged
     bandHybrid: bool('MIDAS_BAND_HYBRID', false),
+    // a second forecaster whose bands are recorded beside TimesFM's and never set the gate, e.g. amazon/chronos-3-base; '' = none
+    challenger: str('MIDAS_FORECAST_CHALLENGER'),
   },
 
   polymarket: {
@@ -150,8 +160,9 @@ export const config = {
     requireReadiness: bool('MIDAS_LIVE_REQUIRE_READINESS', true),
     maxOrderUsd: num('MIDAS_LIVE_MAX_ORDER_USD', 25),
     maxSessionBankrollUsd: num('MIDAS_LIVE_MAX_BANKROLL_USD', 500),
-    // OWNER ONLY, leave off: lets live orders rest on the book. Agents never turn this on.
-    // Every fill of a resting order is adverse until the shadow book says otherwise.
+    // OWNER ONLY, leave off: one of the things a live order needs to rest on the book. Agents
+    // never turn this on, and alone it does nothing: trade/resting.ts also wants its three
+    // conditions met (npm run report lists them).
     restingOrders: bool('MIDAS_LIVE_RESTING_ORDERS', false),
     // how often fills, open orders and positions are read back from the venue
     reconcileSec: num('MIDAS_LIVE_RECONCILE_SEC', 30),
@@ -171,6 +182,28 @@ export const config = {
     carryBuysPerScan: num('MIDAS_CARRY_BUYS_PER_SCAN', 3),
     // how much more often than its price a 95–99¢ favourite is assumed to win
     carryEdge: num('MIDAS_CARRY_EDGE', 0.005),
+  },
+
+  // One week of counting structural violations (intel/violations.ts). Read-only;
+  // it stops by itself and a longer window reopens it.
+  violations: {
+    // length of the window in days, from the first scan (0 = off)
+    days: num('MIDAS_VIOLATION_SCAN_DAYS', 7),
+  },
+
+  // Crypto threshold markets against listed options (intel/options-implied.ts).
+  // Read-only; it stops by itself once its verdict is in the trial ledger.
+  optionsImplied: {
+    enabled: bool('MIDAS_OPTIONS_IMPLIED', true),
+    deribitUrl: str('MIDAS_DERIBIT_URL', 'https://www.deribit.com/api/v2'),
+  },
+
+  // Forward record of the long-dated YES premium (intel/premium.ts). Shadow
+  // only: it writes down what NO cost and rests one hypothetical bid.
+  premium: {
+    everyMin: num('MIDAS_PREMIUM_EVERY_MIN', 30),
+    // new markets written down per scan, one book and one price history each (0 = off)
+    perScan: num('MIDAS_PREMIUM_PER_SCAN', 40),
   },
 
   // Equities research plane (equities/run.ts): supplier → customer links from
@@ -270,6 +303,8 @@ export const config = {
     dreamEveryMin: num('MIDAS_DREAM_EVERY_MIN', 60),
     evolveEveryMin: num('MIDAS_EVOLVE_EVERY_MIN', 90),
     coachEveryMin: num('MIDAS_COACH_EVERY_MIN', 60),
+    confirmWeightsEveryMin: num('MIDAS_CONFIRM_WEIGHTS_EVERY_MIN', 360),
+    decisionScoreEveryMin: num('MIDAS_DECISION_SCORE_EVERY_MIN', 30),
   },
 
   // the daily report sent to the alert channels
@@ -300,6 +335,14 @@ export const config = {
     warmCacheFirst: bool('MIDAS_SWARM_WARM_CACHE', true),
   },
 
+  // Search-source experiment (intel/evidence.ts): while it runs, a coin per market
+  // decides between Google grounding and the gateway's search tool.
+  evidence: {
+    // a name starts a new experiment; empty = off. A finished one never restarts under its old name.
+    experiment: str('MIDAS_EVIDENCE_EXPERIMENT'),
+    days: num('MIDAS_EVIDENCE_DAYS', 60),
+  },
+
   // Path-forecast bands as the trade gate reads them (intel/forecast.ts writes
   // one every MIDAS_FORECAST_EVERY_MIN; trade/decide.ts never waits for one).
   bands: {
@@ -317,6 +360,23 @@ export const config = {
     // how long the pulling policy stays out after news, and after a fast move
     newsPauseMin: num('MIDAS_SHADOW_NEWS_PAUSE_MIN', 30),
     movePauseMin: num('MIDAS_SHADOW_MOVE_PAUSE_MIN', 10),
+  },
+
+  // Order books at the moment of a decision (trade/decide.ts).
+  books: {
+    // a book read longer ago than this is not what the order would meet
+    maxAgeMs: num('MIDAS_MAX_BOOK_AGE_MS', 5000),
+  },
+
+  // Decisions that wait for a condition to pass are made again (core/recheck.ts).
+  rechecks: {
+    waitMax: num('MIDAS_WAIT_MAX_RECHECKS', 2),
+  },
+
+  // Calendar of scheduled decisive events (intel/catalysts.ts).
+  catalysts: {
+    // 0 = off: reaction trades are then not checked against known events
+    everyMin: num('MIDAS_CATALYSTS_EVERY_MIN', 360),
   },
 };
 

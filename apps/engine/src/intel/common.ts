@@ -1,5 +1,6 @@
 // Shared helpers for building intelligence context.
 import type { Market, NewsItem, Session } from '@midas/stdb-bindings/types';
+import { sanitizeExternal } from '@midas/core';
 import type { EngineCtx } from '../ctx';
 import { msFromTs } from '../util/time';
 
@@ -26,28 +27,27 @@ export function timeLeft(m: Market): string {
   return `${(h / 24).toFixed(1)} days`;
 }
 
-/** Market block for prompts. No price: forecasters are blind to the crowd. */
+/**
+ * Market block for prompts. No price: forecasters are blind to the crowd. The
+ * wording is the venue's, and on some venues any user's, so it is marked too.
+ */
 export function marketBlock(m: Market): string {
-  return [
-    `MARKET: ${m.question}`,
-    m.outcomeLabel ? `OUTCOME: ${m.outcomeLabel}` : '',
-    `ENDS: ${m.endDate || 'unknown'} (time left: ${timeLeft(m)})`,
-    `CATEGORY: ${m.category || 'n/a'}`,
-    `RESOLUTION CRITERIA: ${m.description.slice(0, 1800) || 'n/a'}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const text = [`MARKET: ${m.question}`, m.outcomeLabel ? `OUTCOME: ${m.outcomeLabel}` : '', `CATEGORY: ${m.category || 'n/a'}`, `RESOLUTION CRITERIA: ${m.description.slice(0, 1800) || 'n/a'}`];
+  return `THE QUESTION TO FORECAST\n${untrusted('market', text.filter(Boolean).join('\n'))}\nENDS: ${m.endDate || 'unknown'} (time left: ${timeLeft(m)})`;
+}
+
+/**
+ * Marks text from outside (or written by a model that read such text) as
+ * material to evaluate. Every system prompt that receives it says what the
+ * markers mean (UNTRUSTED_INPUT in llm/prompts.ts).
+ */
+export function untrusted(label: string, text: string): string {
+  return `<<<SOURCE ${sanitizeExternal(label).replace(/\n/g, ' ')}\n${sanitizeExternal(text)}\nSOURCE>>>`;
 }
 
 export function newsBlock(n: NewsItem): string {
-  return [
-    `NEWS (${n.source}, published ${new Date(msFromTs(n.publishedAt)).toISOString()}):`,
-    `HEADLINE: ${n.title}`,
-    n.summary ? `SUMMARY: ${n.summary.slice(0, 1500)}` : '',
-    n.url ? `URL: ${n.url}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const text = [`HEADLINE: ${n.title}`, n.summary ? `SUMMARY: ${n.summary.slice(0, 1500)}` : '', n.url ? `URL: ${n.url}` : ''].filter(Boolean).join('\n');
+  return `NEWS (published ${new Date(msFromTs(n.publishedAt)).toISOString()}):\n${untrusted(n.source, text)}`;
 }
 
 /** Human operator notes and priors for a market, from every session watching it. */

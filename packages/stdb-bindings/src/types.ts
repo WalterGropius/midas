@@ -68,6 +68,7 @@ export const AgentForecast = __t.object("AgentForecast", {
   latencyMs: __t.u32(),
   brier: __t.option(__t.f64()),
   reactionErr: __t.option(__t.f64()),
+  model: __t.string(),
 });
 export type AgentForecast = __Infer<typeof AgentForecast>;
 
@@ -79,6 +80,7 @@ export const AgentForecastInput = __t.object("AgentForecastInput", {
   confidence: __t.f64(),
   rationale: __t.string(),
   latencyMs: __t.u32(),
+  model: __t.option(__t.string()),
 });
 export type AgentForecastInput = __Infer<typeof AgentForecastInput>;
 
@@ -150,6 +152,7 @@ export const BacktestRun = __t.object("BacktestRun", {
   pnlHighUsd: __t.option(__t.f64()),
   detail: __t.string(),
   createdAt: __t.timestamp(),
+  events: __t.u32(),
 });
 export type BacktestRun = __Infer<typeof BacktestRun>;
 
@@ -165,8 +168,20 @@ export const BacktestRunInput = __t.object("BacktestRunInput", {
   pnlLowUsd: __t.option(__t.f64()),
   pnlHighUsd: __t.option(__t.f64()),
   detail: __t.string(),
+  events: __t.option(__t.u32()),
 });
 export type BacktestRunInput = __Infer<typeof BacktestRunInput>;
+
+export const BandScale = __t.object("BandScale", {
+  key: __t.string(),
+  model: __t.string(),
+  horizonMin: __t.u32(),
+  scale: __t.f64(),
+  n: __t.u32(),
+  misses: __t.u32(),
+  updatedAt: __t.timestamp(),
+});
+export type BandScale = __Infer<typeof BandScale>;
 
 export const CalibrationOutcomeInput = __t.object("CalibrationOutcomeInput", {
   sampleId: __t.u64(),
@@ -185,6 +200,7 @@ export const CalibrationSample = __t.object("CalibrationSample", {
   outcome: __t.option(__t.f64()),
   createdAt: __t.timestamp(),
   resolvedAt: __t.option(__t.timestamp()),
+  eventId: __t.string(),
 });
 export type CalibrationSample = __Infer<typeof CalibrationSample>;
 
@@ -224,6 +240,56 @@ export const CalibratorInput = __t.object("CalibratorInput", {
 });
 export type CalibratorInput = __Infer<typeof CalibratorInput>;
 
+export const Catalyst = __t.object("Catalyst", {
+  key: __t.string(),
+  title: __t.string(),
+  kind: __t.string(),
+  startsAt: __t.timestamp(),
+  eventId: __t.string(),
+  conditionIds: __t.array(__t.string()),
+  source: __t.string(),
+  sourceUrl: __t.string(),
+  retrievedAt: __t.timestamp(),
+});
+export type Catalyst = __Infer<typeof Catalyst>;
+
+export const CatalystInput = __t.object("CatalystInput", {
+  key: __t.string(),
+  title: __t.string(),
+  kind: __t.string(),
+  startsAt: __t.timestamp(),
+  eventId: __t.string(),
+  conditionIds: __t.array(__t.string()),
+  source: __t.string(),
+  sourceUrl: __t.string(),
+});
+export type CatalystInput = __Infer<typeof CatalystInput>;
+
+export const ConfirmWeight = __t.object("ConfirmWeight", {
+  name: __t.string(),
+  observations: __t.u32(),
+  markets: __t.u32(),
+  hitRate: __t.f64(),
+  low: __t.f64(),
+  high: __t.f64(),
+  inUse: __t.bool(),
+  pairs: __t.string(),
+  updatedAt: __t.timestamp(),
+});
+export type ConfirmWeight = __Infer<typeof ConfirmWeight>;
+
+export const ConfirmWeightInput = __t.object("ConfirmWeightInput", {
+  name: __t.string(),
+  observations: __t.u32(),
+  markets: __t.u32(),
+  hitRate: __t.f64(),
+  low: __t.f64(),
+  high: __t.f64(),
+  inUse: __t.bool(),
+  pairs: __t.string(),
+});
+export type ConfirmWeightInput = __Infer<typeof ConfirmWeightInput>;
+
 export const Decision = __t.object("Decision", {
   id: __t.u64(),
   ref: __t.string(),
@@ -242,6 +308,18 @@ export const Decision = __t.object("Decision", {
   confidence: __t.f64(),
   verdict: __t.string(),
   reasons: __t.array(__t.string()),
+  status: __t.string(),
+  codes: __t.array(__t.string()),
+  bestBid: __t.f64(),
+  bestAsk: __t.f64(),
+  bookAgeMs: __t.f64(),
+  newsAgeMin: __t.f64(),
+  attempt: __t.u32(),
+  confirmedBy: __t.array(__t.string()),
+  origin: __t.string(),
+  targetPrice: __t.f64(),
+  stopPrice: __t.f64(),
+  timeStopMicros: __t.i64(),
 });
 export type Decision = __Infer<typeof Decision>;
 
@@ -261,8 +339,44 @@ export const DecisionInput = __t.object("DecisionInput", {
   confidence: __t.f64(),
   verdict: __t.string(),
   reasons: __t.array(__t.string()),
+  status: __t.option(__t.string()),
+  codes: __t.option(__t.array(__t.string())),
+  bestBid: __t.option(__t.f64()),
+  bestAsk: __t.option(__t.f64()),
+  bookAgeMs: __t.option(__t.f64()),
+  newsAgeMin: __t.option(__t.f64()),
+  attempt: __t.option(__t.u32()),
+  confirmedBy: __t.option(__t.array(__t.string())),
+  origin: __t.option(__t.string()),
+  targetPrice: __t.option(__t.f64()),
+  stopPrice: __t.option(__t.f64()),
+  timeStopMicros: __t.option(__t.i64()),
 });
 export type DecisionInput = __Infer<typeof DecisionInput>;
+
+export const DecisionScore = __t.object("DecisionScore", {
+  decisionRef: __t.string(),
+  sessionId: __t.u64(),
+  horizon: __t.string(),
+  entryPrice: __t.f64(),
+  exitPrice: __t.f64(),
+  feeUsdPerShare: __t.f64(),
+  returnPerUsd: __t.f64(),
+  resolved: __t.bool(),
+  scoredAt: __t.timestamp(),
+});
+export type DecisionScore = __Infer<typeof DecisionScore>;
+
+export const DecisionScoreInput = __t.object("DecisionScoreInput", {
+  decisionRef: __t.string(),
+  horizon: __t.string(),
+  entryPrice: __t.f64(),
+  exitPrice: __t.f64(),
+  feeUsdPerShare: __t.f64(),
+  returnPerUsd: __t.f64(),
+  resolved: __t.bool(),
+});
+export type DecisionScoreInput = __Infer<typeof DecisionScoreInput>;
 
 export const EngineHeartbeat = __t.object("EngineHeartbeat", {
   workerId: __t.string(),
@@ -445,8 +559,36 @@ export const FillInput = __t.object("FillInput", {
   targetPrice: __t.f64(),
   stopPrice: __t.f64(),
   timeStopMicros: __t.i64(),
+  origin: __t.option(__t.string()),
 });
 export type FillInput = __Infer<typeof FillInput>;
+
+export const FittedParam = __t.object("FittedParam", {
+  key: __t.string(),
+  kind: __t.string(),
+  value: __t.string(),
+  n: __t.u32(),
+  clusters: __t.u32(),
+  low: __t.option(__t.f64()),
+  high: __t.option(__t.f64()),
+  inUse: __t.bool(),
+  detail: __t.string(),
+  updatedAt: __t.timestamp(),
+});
+export type FittedParam = __Infer<typeof FittedParam>;
+
+export const FittedParamInput = __t.object("FittedParamInput", {
+  key: __t.string(),
+  kind: __t.string(),
+  value: __t.string(),
+  n: __t.u32(),
+  clusters: __t.u32(),
+  low: __t.option(__t.f64()),
+  high: __t.option(__t.f64()),
+  inUse: __t.bool(),
+  detail: __t.string(),
+});
+export type FittedParamInput = __Infer<typeof FittedParamInput>;
 
 export const GlobalFlag = __t.object("GlobalFlag", {
   key: __t.string(),
@@ -635,6 +777,7 @@ export const NewsInput = __t.object("NewsInput", {
   url: __t.string(),
   publishedAt: __t.timestamp(),
   urgency: __t.f64(),
+  imageUrl: __t.option(__t.string()),
 });
 export type NewsInput = __Infer<typeof NewsInput>;
 
@@ -656,6 +799,8 @@ export const NewsItem = __t.object("NewsItem", {
   entities: __t.array(__t.string()),
   marketIds: __t.array(__t.string()),
   triageNote: __t.string(),
+  eventMs: __t.f64(),
+  imageUrl: __t.string(),
 });
 export type NewsItem = __Infer<typeof NewsItem>;
 
@@ -669,6 +814,7 @@ export const NewsTriageInput = __t.object("NewsTriageInput", {
   entities: __t.array(__t.string()),
   marketIds: __t.array(__t.string()),
   triageNote: __t.string(),
+  eventMs: __t.option(__t.f64()),
 });
 export type NewsTriageInput = __Infer<typeof NewsTriageInput>;
 
@@ -736,6 +882,9 @@ export const OrderInput = __t.object("OrderInput", {
   stopPrice: __t.f64(),
   timeStopMicros: __t.i64(),
   queueAhead: __t.f64(),
+  refPrice: __t.option(__t.f64()),
+  exitReason: __t.option(__t.string()),
+  origin: __t.option(__t.string()),
 });
 export type OrderInput = __Infer<typeof OrderInput>;
 
@@ -820,6 +969,8 @@ export const Position = __t.object("Position", {
   timeStopMicros: __t.i64(),
   openedAt: __t.timestamp(),
   updatedAt: __t.timestamp(),
+  eventId: __t.string(),
+  origin: __t.string(),
 });
 export type Position = __Infer<typeof Position>;
 
@@ -853,6 +1004,17 @@ export const PriceBarInput = __t.object("PriceBarInput", {
   ask: __t.f64(),
 });
 export type PriceBarInput = __Infer<typeof PriceBarInput>;
+
+export const ReconcileDay = __t.object("ReconcileDay", {
+  key: __t.string(),
+  sessionId: __t.u64(),
+  utcDay: __t.u32(),
+  checks: __t.u32(),
+  mismatches: __t.u32(),
+  venueFills: __t.u32(),
+  updatedAt: __t.timestamp(),
+});
+export type ReconcileDay = __Infer<typeof ReconcileDay>;
 
 export const Reflex = __t.object("Reflex", {
   key: __t.string(),
@@ -1020,6 +1182,46 @@ export const ShadowAccrualInput = __t.object("ShadowAccrualInput", {
 });
 export type ShadowAccrualInput = __Infer<typeof ShadowAccrualInput>;
 
+export const ShadowCandidate = __t.object("ShadowCandidate", {
+  key: __t.string(),
+  kind: __t.string(),
+  conditionId: __t.string(),
+  eventId: __t.string(),
+  grp: __t.string(),
+  outcome: __t.string(),
+  title: __t.string(),
+  entryPrice: __t.f64(),
+  midPrice: __t.f64(),
+  feePerShare: __t.f64(),
+  edgeUsd: __t.f64(),
+  detail: __t.string(),
+  status: __t.string(),
+  foundAt: __t.timestamp(),
+  lastSeenAt: __t.timestamp(),
+  seenCount: __t.u32(),
+  payout: __t.option(__t.f64()),
+  netPerShare: __t.option(__t.f64()),
+  disputed: __t.option(__t.bool()),
+  scoredAt: __t.option(__t.timestamp()),
+});
+export type ShadowCandidate = __Infer<typeof ShadowCandidate>;
+
+export const ShadowCandidateInput = __t.object("ShadowCandidateInput", {
+  key: __t.string(),
+  kind: __t.string(),
+  conditionId: __t.string(),
+  eventId: __t.string(),
+  grp: __t.string(),
+  outcome: __t.string(),
+  title: __t.string(),
+  entryPrice: __t.f64(),
+  midPrice: __t.f64(),
+  feePerShare: __t.f64(),
+  edgeUsd: __t.f64(),
+  detail: __t.string(),
+});
+export type ShadowCandidateInput = __Infer<typeof ShadowCandidateInput>;
+
 export const ShadowMarkoutInput = __t.object("ShadowMarkoutInput", {
   ref: __t.string(),
   markoutOneMin: __t.option(__t.f64()),
@@ -1027,6 +1229,13 @@ export const ShadowMarkoutInput = __t.object("ShadowMarkoutInput", {
   markoutThirtyMin: __t.option(__t.f64()),
 });
 export type ShadowMarkoutInput = __Infer<typeof ShadowMarkoutInput>;
+
+export const ShadowOutcomeInput = __t.object("ShadowOutcomeInput", {
+  key: __t.string(),
+  payout: __t.f64(),
+  disputed: __t.option(__t.bool()),
+});
+export type ShadowOutcomeInput = __Infer<typeof ShadowOutcomeInput>;
 
 export const ShadowQuote = __t.object("ShadowQuote", {
   ref: __t.string(),
@@ -1045,6 +1254,8 @@ export const ShadowQuote = __t.object("ShadowQuote", {
   markoutFiveMin: __t.option(__t.f64()),
   markoutThirtyMin: __t.option(__t.f64()),
   updatedAt: __t.timestamp(),
+  eventId: __t.string(),
+  settledPnlUsd: __t.option(__t.f64()),
 });
 export type ShadowQuote = __Infer<typeof ShadowQuote>;
 
@@ -1073,6 +1284,7 @@ export const ShadowQuoteInput = __t.object("ShadowQuoteInput", {
   price: __t.f64(),
   size: __t.f64(),
   queueAhead: __t.f64(),
+  eventId: __t.option(__t.string()),
 });
 export type ShadowQuoteInput = __Infer<typeof ShadowQuoteInput>;
 
@@ -1083,6 +1295,19 @@ export const ShadowQuoteUpdateInput = __t.object("ShadowQuoteUpdateInput", {
   cancel: __t.bool(),
 });
 export type ShadowQuoteUpdateInput = __Infer<typeof ShadowQuoteUpdateInput>;
+
+export const ShadowSettlementInput = __t.object("ShadowSettlementInput", {
+  ref: __t.string(),
+  payout: __t.f64(),
+});
+export type ShadowSettlementInput = __Infer<typeof ShadowSettlementInput>;
+
+export const ShadowSightingInput = __t.object("ShadowSightingInput", {
+  key: __t.string(),
+  edgeUsd: __t.f64(),
+  ended: __t.bool(),
+});
+export type ShadowSightingInput = __Infer<typeof ShadowSightingInput>;
 
 export const Signal = __t.object("Signal", {
   id: __t.u64(),
@@ -1108,6 +1333,10 @@ export const Signal = __t.object("Signal", {
   realizedLong: __t.option(__t.f64()),
   absError: __t.option(__t.f64()),
   status: __t.string(),
+  primarySource: __t.bool(),
+  sourceCount: __t.u32(),
+  evidenceSource: __t.string(),
+  costUsd: __t.f64(),
 });
 export type Signal = __Infer<typeof Signal>;
 
@@ -1128,6 +1357,10 @@ export const SignalInput = __t.object("SignalInput", {
   rationale: __t.string(),
   analogCount: __t.u32(),
   analogMeanDelta: __t.f64(),
+  primarySource: __t.option(__t.bool()),
+  sourceCount: __t.option(__t.u32()),
+  evidenceSource: __t.option(__t.string()),
+  costUsd: __t.option(__t.f64()),
 });
 export type SignalInput = __Infer<typeof SignalInput>;
 
@@ -1146,6 +1379,41 @@ export const StrategyCap = __t.object("StrategyCap", {
   maxPct: __t.f64(),
 });
 export type StrategyCap = __Infer<typeof StrategyCap>;
+
+export const StrategyTrial = __t.object("StrategyTrial", {
+  id: __t.string(),
+  family: __t.string(),
+  variant: __t.string(),
+  source: __t.string(),
+  n: __t.u32(),
+  clusters: __t.u32(),
+  effect: __t.f64(),
+  low: __t.option(__t.f64()),
+  high: __t.option(__t.f64()),
+  pValue: __t.option(__t.f64()),
+  passedRaw: __t.bool(),
+  passedDeflated: __t.bool(),
+  detail: __t.string(),
+  createdAt: __t.timestamp(),
+});
+export type StrategyTrial = __Infer<typeof StrategyTrial>;
+
+export const StrategyTrialInput = __t.object("StrategyTrialInput", {
+  id: __t.string(),
+  family: __t.string(),
+  variant: __t.string(),
+  source: __t.string(),
+  n: __t.u32(),
+  clusters: __t.u32(),
+  effect: __t.f64(),
+  low: __t.option(__t.f64()),
+  high: __t.option(__t.f64()),
+  pValue: __t.option(__t.f64()),
+  passedRaw: __t.bool(),
+  passedDeflated: __t.bool(),
+  detail: __t.string(),
+});
+export type StrategyTrialInput = __Infer<typeof StrategyTrialInput>;
 
 export const TaskInput = __t.object("TaskInput", {
   kind: __t.string(),
@@ -1193,6 +1461,9 @@ export const TradeOrder = __t.object("TradeOrder", {
   queueAhead: __t.f64(),
   createdAt: __t.timestamp(),
   updatedAt: __t.timestamp(),
+  refPrice: __t.f64(),
+  exitReason: __t.string(),
+  origin: __t.string(),
 });
 export type TradeOrder = __Infer<typeof TradeOrder>;
 

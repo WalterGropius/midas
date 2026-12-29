@@ -207,7 +207,7 @@ describe('risk', () => {
       haltAll: false,
       sessionRunning: true,
       isNewPosition: true,
-    });
+    }).map(x => x.text);
     expect(r.some(x => x.includes('stale'))).toBe(true);
     expect(r.some(x => x.includes('spread'))).toBe(true);
   });

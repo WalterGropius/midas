@@ -5,9 +5,11 @@
 // The live gate itself is never repeated: it is @midas/core's evaluateReadiness,
 // the function the engine calls.
 import {
+  calibrationChecks,
   DEFAULT_READINESS_RULES,
   evaluateReadiness,
   strategyRoom,
+  utcDay,
   type ForecastObs,
   type ReadinessReport,
   type ReadinessRules,
@@ -16,10 +18,10 @@ import {
 import type {
   BacktestRun,
   CalibrationSample,
-  Decision,
   EquityLink,
   EquityOrder,
   EquitySignal,
+  Market,
   Opportunity,
   PathBand,
   Position,
@@ -68,11 +70,22 @@ export const GATE_MARKET = 'market:resolution';
 /** Only trades that act on a forecast say anything about the forecasts. */
 const FORECAST_STRATEGIES = new Set(['reaction', 'value']);
 
-export function forecastObservations(samples: Rows<CalibrationSample>): ForecastObs[] {
-  const byRef = new Map<string, { model?: number; market?: number; y: number }>();
+/** The event behind a market, for rows written before they carried it themselves. */
+export type EventOf = (conditionId: string) => string | undefined;
+const unknownEvent: EventOf = () => undefined;
+
+export function eventIndex(markets: Rows<Pick<Market, 'conditionId' | 'eventId'>>): EventOf {
+  const m = new Map(markets.map(x => [x.conditionId, x.eventId]));
+  return id => m.get(id);
+}
+
+const dayOf = (t: { microsSinceUnixEpoch: bigint }) => utcDay(Number(micros(t) / 1000n));
+
+export function forecastObservations(samples: Rows<CalibrationSample>, eventOf: EventOf = unknownEvent): ForecastObs[] {
+  const byRef = new Map<string, { model?: number; market?: number; y: number; event: string; day: number }>();
   for (const s of samples) {
     if (s.outcome === undefined || (s.component !== GATE_MODEL && s.component !== GATE_MARKET)) continue;
-    const e = byRef.get(s.refId) ?? { y: s.outcome };
+    const e = byRef.get(s.refId) ?? { y: s.outcome, event: s.eventId, day: dayOf(s.createdAt) };
     if (s.component === GATE_MODEL) e.model = s.prob;
     else e.market = s.prob;
     e.y = s.outcome;
@@ -82,7 +95,8 @@ export function forecastObservations(samples: Rows<CalibrationSample>): Forecast
   for (const [refId, e] of byRef) {
     if (e.model === undefined || e.market === undefined) continue;
     // refId is '<signalRef>|<conditionId>'
-    out.push({ market: refId.slice(refId.indexOf('|') + 1), model: e.model, benchmark: e.market, y: e.y });
+    const market = refId.slice(refId.indexOf('|') + 1);
+    out.push({ market, event: e.event || eventOf(market), day: e.day, model: e.model, benchmark: e.market, y: e.y });
   }
   return out;
 }
@@ -90,8 +104,10 @@ export function forecastObservations(samples: Rows<CalibrationSample>): Forecast
 /** Unrealized PnL of an open position; its cost already holds the entry fees. */
 const atMark = (p: Position) => p.shares * p.markPrice - p.costUsd;
 
-const tradeObs = (p: Position): TradeObs => ({
+const tradeObs = (p: Position, eventOf: EventOf = unknownEvent): TradeObs => ({
   market: p.conditionId,
+  event: p.eventId || eventOf(p.conditionId),
+  day: dayOf(p.openedAt),
   pnlUsd: p.closed ? p.realizedPnlUsd : p.realizedPnlUsd + atMark(p),
   closed: p.closed,
 });
@@ -125,6 +141,16 @@ export interface GateRule {
 
 const usd = (x: number) => `${x < 0 ? '−' : ''}$${Math.abs(x).toFixed(2)}`;
 
+const CALIBRATION_LABELS = {
+  bias: 'Calibration: YES happens as often as forecast',
+  slope: 'Calibration: 80% means 80%, not 65%',
+  error: 'Calibration error left after sampling noise',
+} as const;
+const CALIBRATION_NOTES = {
+  bias: 'mean of outcome minus forecast, with its 90% interval',
+  slope: 'slope of outcome on forecast in log-odds, with its 90% interval; below 1 is overconfident',
+} as const;
+
 /** One row per rule of evaluateReadiness, in its order. */
 export function gateRules(r: ReadinessReport, rules: ReadinessRules = DEFAULT_READINESS_RULES): GateRule[] {
   const judged = (ok: boolean, measured: boolean) => (!measured ? 'none' : ok ? 'met' : 'unmet');
@@ -143,8 +169,21 @@ export function gateRules(r: ReadinessReport, rules: ReadinessRules = DEFAULT_RE
   const beats = r.brierModel < r.brierMarket;
   // with no trades at all, open or closed, both bounds are exactly 0
   const anyTrades = r.tradedMarkets > 0 || r.pnlLowWithOpen !== 0;
+  // markets of one event or one day are not independent, so both are counted
+  const spread = (id: string, label: string, events: number, days: number): GateRule => ({
+    id,
+    label,
+    state: events >= rules.minEvents && days >= rules.minDays ? 'met' : 'unmet',
+    value: `${events} events, ${days} days`,
+    threshold: `at least ${rules.minEvents} events, ${rules.minDays} days`,
+    progress: Math.min(1, events / rules.minEvents, days / rules.minDays),
+  });
+  const forecastClusters = `resampled over ${r.resolved} markets, ${r.forecastEvents} events and ${r.forecastDays} days; the widest counts`;
+  const tradeClusters = `resampled over ${r.tradedMarkets} markets, ${r.tradedEvents} events and ${r.tradedDays} days; the lowest counts`;
+  const also = (a: string | undefined, b: string) => (a ? `${a}; ${b}` : b);
   return [
     count('resolved', 'Resolved markets with a forecast', r.resolved, rules.minResolved, `${r.forecastRows} forecasts, one observation per market`),
+    spread('forecast-spread', 'Events and days behind those forecasts', r.forecastEvents, r.forecastDays),
     {
       id: 'brier',
       label: 'Forecast error (Brier) below the market price’s',
@@ -160,27 +199,31 @@ export function gateRules(r: ReadinessReport, rules: ReadinessRules = DEFAULT_RE
       state: judged(beats && r.brierDiffHigh < 0, forecasts),
       value: forecasts ? `${r.brierDiffHigh < 0 ? '−' : '+'}${Math.abs(r.brierDiffHigh).toFixed(4)}` : '—',
       threshold: '95% bound of the difference below 0',
-      note: fewForecasts,
+      note: forecasts ? also(fewForecasts, forecastClusters) : undefined,
       provisional: !!fewForecasts,
     },
-    {
-      id: 'ece',
-      label: 'Calibration error (ECE)',
-      state: judged(r.ece <= rules.maxEce, forecasts),
-      value: forecasts ? r.ece.toFixed(3) : '—',
-      threshold: `at most ${rules.maxEce}`,
-      note: fewForecasts,
-      provisional: !!fewForecasts,
-    },
+    ...calibrationChecks(r.calibration, rules.calibration).map(
+      (c): GateRule => ({
+        id: `calibration-${c.id}`,
+        label: CALIBRATION_LABELS[c.id],
+        // too little data for an interval is a refusal, not a pass
+        state: judged(c.ok, forecasts),
+        value: forecasts ? c.value : '—',
+        threshold: c.threshold,
+        note: also(fewForecasts, c.id === 'error' ? `for information, without the noise correction: ECE ${forecasts ? r.ece.toFixed(3) : '—'}` : CALIBRATION_NOTES[c.id]),
+        provisional: !!fewForecasts,
+      })
+    ),
     count('trades', 'Closed paper trades', r.tradeCount, rules.minTrades, 'reaction and value only'),
     count('traded', 'Markets behind those trades', r.tradedMarkets, rules.minTradedMarkets),
+    spread('trade-spread', 'Events and days behind those trades', r.tradedEvents, r.tradedDays),
     {
       id: 'pnl',
       label: 'Paper PnL per market, closed trades',
       state: judged(r.pnlLow > 0, r.tradedMarkets > 0),
       value: r.tradedMarkets > 0 ? usd(r.pnlLow) : '—',
       threshold: '5% bound of the mean above $0',
-      note: r.tradedMarkets > 0 ? fewTrades : undefined,
+      note: r.tradedMarkets > 0 ? also(fewTrades, tradeClusters) : undefined,
       provisional: !!fewTrades,
     },
     {
@@ -195,9 +238,9 @@ export function gateRules(r: ReadinessReport, rules: ReadinessRules = DEFAULT_RE
   ];
 }
 
-export function liveGate(samples: Rows<CalibrationSample>, positions: Rows<Position>): Gate {
+export function liveGate(samples: Rows<CalibrationSample>, positions: Rows<Position>, eventOf: EventOf = unknownEvent): Gate {
   const mine = gatePositions(positions);
-  const report = evaluateReadiness(forecastObservations(samples), mine.map(tradeObs));
+  const report = evaluateReadiness(forecastObservations(samples, eventOf), mine.map(p => tradeObs(p, eventOf)));
   return {
     report,
     rules: gateRules(report),
@@ -221,17 +264,20 @@ export interface StrategyRow {
   markets: number;
   /**
    * 5% bound of the mean PnL per market with open positions marked, from the
-   * gate's own bootstrap. Absent below the gate's minimum of traded markets:
-   * resampling three markets gives a narrow and meaningless interval.
+   * gate's own bootstrap. Absent below the gate's minimum of markets, events
+   * and days: resampling three of them gives a narrow and meaningless interval.
    */
   pnlLowPerMarket?: number;
 }
 
-export function strategyRows(positions: Rows<Position>): StrategyRow[] {
+export function strategyRows(positions: Rows<Position>, eventOf: EventOf = unknownEvent): StrategyRow[] {
   return groupBy(positions, p => `${p.mode}\n${p.strategy}`).map(([, ps]) => {
     const closed = ps.filter(p => p.closed);
     const open = ps.filter(p => !p.closed);
     const markets = new Set(ps.map(p => p.conditionId)).size;
+    const obs = ps.map(p => tradeObs(p, eventOf));
+    const { minTradedMarkets, minEvents, minDays } = DEFAULT_READINESS_RULES;
+    const enough = markets >= minTradedMarkets && new Set(obs.map(o => o.event || o.market)).size >= minEvents && new Set(obs.map(o => o.day)).size >= minDays;
     return {
       mode: ps[0].mode,
       strategy: ps[0].strategy,
@@ -242,7 +288,7 @@ export function strategyRows(positions: Rows<Position>): StrategyRow[] {
       open: open.length,
       unrealizedUsd: sum(open.map(atMark)),
       markets,
-      pnlLowPerMarket: markets >= DEFAULT_READINESS_RULES.minTradedMarkets ? evaluateReadiness([], ps.map(tradeObs)).pnlLowWithOpen : undefined,
+      pnlLowPerMarket: enough ? evaluateReadiness([], obs).pnlLowWithOpen : undefined,
     };
   });
 }
@@ -298,36 +344,9 @@ export function budgetRows(sessions: Rows<Session>, positions: Rows<Position>, o
   return out;
 }
 
-export interface VerdictRow {
-  strategy: string;
-  approved: number;
-  rejected: number;
-}
-
-export interface DecisionSummary {
-  byStrategy: VerdictRow[];
-  /** why decisions were rejected, most frequent first; one decision may list several */
-  reasons: { reason: string; decisions: number }[];
-  rejected: number;
-}
-
 /** Reasons are sentences with numbers in them; the same gate must count as one. */
 export function reasonKey(reason: string): string {
   return reason.replace(/[-−+±]?\$?\d+(?:[.,]\d+)*/g, '#').trim();
-}
-
-export function decisionSummary(decisions: Rows<Decision>): DecisionSummary {
-  const counts = new Map<string, number>();
-  const rejected = decisions.filter(d => d.verdict !== 'approved');
-  for (const d of rejected) for (const k of new Set(d.reasons.map(reasonKey))) counts.set(k, (counts.get(k) ?? 0) + 1);
-  return {
-    byStrategy: groupBy(decisions, d => d.strategy).map(([strategy, ds]) => {
-      const approved = ds.filter(d => d.verdict === 'approved').length;
-      return { strategy, approved, rejected: ds.length - approved };
-    }),
-    reasons: [...counts].map(([reason, n]) => ({ reason, decisions: n })).sort((a, b) => b.decisions - a.decisions || (a.reason < b.reason ? -1 : 1)),
-    rejected: rejected.length,
-  };
 }
 
 // ──────────────────────── opportunities: estimates ────────────────────────

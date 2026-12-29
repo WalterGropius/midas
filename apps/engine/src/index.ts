@@ -12,18 +12,27 @@ import { Alerts } from './connectors/alerts';
 import { startHttp } from './connectors/http';
 import { startTelegram } from './connectors/telegram';
 import { scanArb } from './intel/arb';
+import { scanCatalysts } from './intel/catalysts';
 import { deliberate } from './intel/deliberate';
 import { forecastPaths } from './intel/forecast';
+import { premiumBids, premiumScan } from './intel/premium';
 import { scanStructural } from './intel/structural';
+import { scanOptionsImplied } from './intel/options-implied';
+import { scanViolations } from './intel/violations';
 import { ShadowBook } from './intel/shadowbook';
+import { scoreCandidates } from './intel/shadow-candidates';
 import { equityLinks, equityOrders, equityScan, equityScore } from './equities/run';
 import { Ingest } from './intel/ingest';
 import { swarm } from './intel/swarm';
 import { triage } from './intel/triage';
 import { calibrateAll } from './learn/calibrate';
+import { learnConfirmWeights } from './learn/confirm-weights';
+import { fitPool } from './learn/pooling';
 import { feedMonitor } from './feeds/health';
+import { evidenceTrial } from './learn/evidence-trial';
 import { coachReflexes, evolveAgents } from './learn/evolve';
 import { reflect } from './learn/reflect';
+import { scoreDecisions } from './learn/decision-score';
 import { scoreReactions, scoreResolutions } from './learn/score';
 import { schedule } from './ledger/scheduler';
 import type { Handler } from './ledger/types';
@@ -55,8 +64,15 @@ const HANDLERS: Record<string, Handler> = {
   decide,
   reflect,
   calibrate: calibrateAll,
+  'pool-fit': fitPool,
   forecast: forecastPaths,
   structural: scanStructural,
+  catalysts: scanCatalysts,
+  violations: scanViolations,
+  'options-implied': scanOptionsImplied,
+  'shadow-score': scoreCandidates,
+  'premium-scan': premiumScan,
+  'premium-bids': premiumBids,
   'equity-links': equityLinks,
   'equity-scan': equityScan,
   'equity-score': equityScore,
@@ -64,9 +80,12 @@ const HANDLERS: Record<string, Handler> = {
   wiki: compileWiki,
   dream,
   evolve: evolveAgents,
+  'evidence-trial': evidenceTrial,
   coach: coachReflexes,
+  'decision-score': scoreDecisions,
   arb: scanArb,
   digest,
+  'confirm-weights': learnConfirmWeights,
 };
 
 async function main() {

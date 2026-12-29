@@ -9,9 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_INTEL, DEFAULT_RISK, type RiskLimits } from '@midas/core';
 import { DbConnection } from '@midas/stdb-bindings';
+import type { OrderInput, SignalInput } from '@midas/stdb-bindings/types';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Reconciler, type LiveVenue, type VenueTrade } from '../../src/trade/reconcile';
 import { sleep } from '../../src/util/async';
+import { input } from '../../src/util/inputs';
 
 const REPO = path.resolve(import.meta.dirname, '../../../..');
 const PORT = Number(process.env.MIDAS_TEST_STDB_PORT ?? 3177) + 1;
@@ -53,7 +55,7 @@ beforeAll(async () => {
     const { decide } = await import('../../src/trade/decide');
     const { bindSessionLeases } = await import('../../src/trade/lease');
     bindSessionLeases(c.conn);
-    const book = { bids: [{ price: 0.29, size: 1e5 }], asks: [{ price: 0.31, size: 1e5 }], tsMs: 0, minOrderSize: 1 };
+    const book = { bids: [{ price: 0.29, size: 1e5 }], asks: [{ price: 0.31, size: 1e5 }], minOrderSize: 1 };
     const hub = {
       market: (id: string) => c.conn.db.market.conditionId.find(id),
       price: () => ({ mid: 0.3, bid: 0.29, ask: 0.31, tsMs: Date.now() }),
@@ -61,7 +63,8 @@ beforeAll(async () => {
       bars1m: () => [],
       freshBook: async (_id: string, o: string) => {
         await sleep(5 + 20 * Math.random());
-        return o === 'YES' ? book : { ...book, bids: [{ price: 0.69, size: 1e5 }], asks: [{ price: 0.71, size: 1e5 }] };
+        const tsMs = Date.now();
+        return o === 'YES' ? { ...book, tsMs } : { ...book, tsMs, bids: [{ price: 0.69, size: 1e5 }], asks: [{ price: 0.71, size: 1e5 }] };
       },
     };
     engines.push({ conn: c.conn, decide, ctx: { conn: c.conn, hub, alerts: { send: async () => undefined }, activity: () => undefined } });
@@ -106,10 +109,10 @@ describe('session lease across processes', () => {
       markets: [marketRow(id)],
     });
     await conn.reducers.insertSignal({
-      signal: {
+      signal: input<SignalInput>({
         ref: `sig:${id}`, newsId: 0n, conditionId: `0x${id}`, layer: 'reflex', expectedDelta: 0.25, deltaQ10: 0.1, deltaQ90: 0.4, halfLifeMin: 60,
         probYes: 0.55, probMarket: 0.3, confidence: 0.9, disagreement: 0, nAgents: 1, rationale: '', analogCount: 0, analogMeanDelta: 0,
-      },
+      }),
       forecasts: [],
     });
     return `sig:${id}`;
@@ -149,7 +152,7 @@ describe('venue fills reported to two processes', () => {
     await conn.reducers.upsertMarkets({ markets: [marketRow('live')] });
     const N = 10;
     await conn.reducers.upsertOrders({
-      orders: Array.from({ length: N }, (_, i) => ({
+      orders: Array.from({ length: N }, (_, i) => input<OrderInput>({
         ref: `live${i}`, sessionId: id, decisionRef: 'd', conditionId: '0xlive', tokenId: 'ylive', outcome: 'YES', side: 'BUY', price: 0.5, size: 20, status: 'open', mode: 'live',
         externalId: `0xo${i}`, filledSize: 0, avgFillPrice: 0, feeUsd: 0, note: '', strategy: 'value', targetPrice: 0, stopPrice: 0, timeStopMicros: 0n, queueAhead: 0,
       })),
@@ -180,5 +183,9 @@ describe('venue fills reported to two processes', () => {
     const held = [...conn.db.position.iter()].filter(p => p.sessionId === id);
     expect(held).toHaveLength(1);
     expect(held[0].shares).toBeCloseTo(20 * N, 6);
+    // both engines leave their comparisons in the record, and found nothing wrong
+    await vi.waitFor(() => expect([...conn.db.reconcileDay.iter()].filter(r => r.sessionId === id)).toMatchObject([{ mismatches: 0, checks: expect.any(Number) }]));
+    // each engine writes its share when its own pass ends
+    await vi.waitFor(() => expect([...conn.db.reconcileDay.iter()].find(r => r.sessionId === id)!.checks).toBeGreaterThanOrEqual(N));
   });
 });

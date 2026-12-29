@@ -118,7 +118,7 @@ function levels(raw: { price: string; size: string }[] | undefined): BookLevel[]
 interface ClobV2 {
   createOrDeriveApiKey(): Promise<{ key: string; secret: string; passphrase: string }>;
   createAndPostOrder(
-    order: { tokenID: string; price: number; size: number; side: string },
+    order: { tokenID: string; price: number; size: number; side: string; expiration?: number },
     options: { tickSize: string; negRisk?: boolean },
     orderType?: string,
     postOnly?: boolean
@@ -258,20 +258,30 @@ const positive = (v: unknown) => {
 /**
  * One venue trade as fills per order, from a user-channel message or a
  * /data/trades row (same fields). A trade has one taker order and any number of
- * maker orders; which of them are ours is for the ledger to say.
+ * maker orders; which of them are ours is for the ledger to say. With `wallet`,
+ * maker fills also say whether that address placed them.
  */
-export function parseTrade(raw: Record<string, any>): VenueTrade | undefined {
+export function parseTrade(raw: Record<string, any>, wallet?: string): VenueTrade | undefined {
   const size = positive(raw.size);
   const price = positive(raw.price);
   if (!raw.id || !size || !price || price >= 1) return undefined;
-  const legs: { orderId: string; shares: number; price: number; tokenId: string }[] = [];
+  const takerSide: 'BUY' | 'SELL' = String(raw.side ?? '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+  const legs: { orderId: string; shares: number; price: number; tokenId: string; own?: boolean }[] = [];
   for (const m of Array.isArray(raw.maker_orders) ? raw.maker_orders : []) {
     const shares = positive(m.matched_amount);
     const p = positive(m.price);
     if (!m.order_id || !shares || !p || p >= 1) return undefined;
-    legs.push({ orderId: String(m.order_id), shares, price: p, tokenId: String(m.asset_id) });
+    legs.push({ orderId: String(m.order_id), shares, price: p, tokenId: String(m.asset_id), own: wallet === undefined ? undefined : String(m.maker_address ?? '').toLowerCase() === wallet.toLowerCase() });
   }
-  const fills: VenueFill[] = legs.map(l => ({ orderId: l.orderId, maker: true, legs: [{ shares: l.shares, price: l.price }] }));
+  const fills: VenueFill[] = legs.map(l => ({
+    orderId: l.orderId,
+    maker: true,
+    tokenId: l.tokenId,
+    // against the same token a maker is on the other side; against the other token both buy or both sell
+    side: l.tokenId === String(raw.asset_id) ? (takerSide === 'BUY' ? 'SELL' : 'BUY') : takerSide,
+    own: l.own,
+    legs: [{ shares: l.shares, price: l.price }],
+  }));
   if (raw.taker_order_id) {
     // The taker pays each maker's price; a maker of the other outcome is
     // matched by minting or merging, at the complement of its price.
@@ -283,7 +293,7 @@ export function parseTrade(raw: Record<string, any>): VenueTrade | undefined {
   return {
     id: String(raw.id),
     tokenId: String(raw.asset_id ?? ''),
-    side: String(raw.side ?? '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+    side: takerSide,
     // RETRYING is still on its way; only FAILED means it will never settle
     failed: /FAILED$/.test(String(raw.status ?? '').toUpperCase()),
     tMs: t > 1e12 ? t : t * 1000,
@@ -383,7 +393,7 @@ export const polymarketLive: LiveVenue = {
       const rows = await client.getTrades({ maker_address: wallet, after: String(Math.floor(afterMs / 1000)) });
       const out: VenueTrade[] = [];
       for (const r of rows) {
-        const t = parseTrade(r);
+        const t = parseTrade(r, wallet);
         if (t) out.push(t);
         // never booked, so it surfaces as an order or position that does not add up
         else log.error('unreadable venue trade', { id: String(r?.id ?? '?') });
@@ -440,6 +450,14 @@ export function roundToTick(price: number, tick: number, side: 'BUY' | 'SELL'): 
   return Math.min(1 - tick, Math.max(tick, Number((steps * tick).toFixed(6))));
 }
 
+/**
+ * The venue pulls a GTD order one minute before its stated expiration and
+ * refuses one less than three minutes ahead (docs, read 2026-12-29).
+ */
+export function gtdExpiration(expiresAtMs: number, nowMs = Date.now()): number {
+  return Math.max(Math.ceil(expiresAtMs / 1000) + 60, Math.ceil(nowMs / 1000) + 190);
+}
+
 interface PriceHistoryPage {
   data?: { timestamp?: number; price?: number | string }[];
   pagination?: { has_more?: boolean; next_cursor?: string | null };
@@ -493,7 +511,7 @@ export const polymarket: Venue = {
     const tokenId = outcome === 'YES' ? market.yesTokenId : market.noTokenId;
     const raw = await retry(
       () =>
-        fetchJson<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[]; tick_size?: string; min_order_size?: string }>(
+        fetchJson<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[]; timestamp?: string; tick_size?: string; min_order_size?: string }>(
           `${config.polymarket.clobUrl}/book?token_id=${tokenId}`,
           { timeoutMs: 8000 }
         ),
@@ -504,6 +522,10 @@ export const polymarket: Venue = {
       bids: levels(raw.bids).sort((a, b) => b.price - a.price),
       asks: levels(raw.asks).sort((a, b) => a.price - b.price),
       tsMs: Date.now(),
+      // Time of the last change to this book, in ms, not of the answer. Measured
+      // 2026-12-29 on 320 tokens: in 640 pairs of polls it changed exactly when
+      // `hash` did, and the oldest was 1,171 s.
+      venueTsMs: n(raw.timestamp) || undefined,
       tickSize: raw.tick_size ? Number(raw.tick_size) : market.tickSize,
       minOrderSize: raw.min_order_size ? Number(raw.min_order_size) : market.minOrderSize,
     };
@@ -560,6 +582,7 @@ export const polymarket: Venue = {
   async placeOrder(o: VenueOrder): Promise<LiveAck> {
     const rejected = (error: string): LiveAck => ({ ok: false, externalId: '', status: 'rejected', filledSize: 0, avgPrice: 0, error });
     if (!this.canTrade()) return rejected('live trading not configured');
+    if (o.orderType === 'GTD' && o.expiresAtMs === undefined) return rejected('a GTD order needs an end');
     let c: ClobV2;
     try {
       c = (await session.get()).client;
@@ -578,7 +601,12 @@ export const polymarket: Venue = {
               opts,
               o.orderType
             )
-          : await c.createAndPostOrder({ tokenID: o.tokenId, price, size: Number(o.size.toFixed(2)), side: o.side }, opts, o.orderType, o.postOnly ?? false);
+          : await c.createAndPostOrder(
+              { tokenID: o.tokenId, price, size: Number(o.size.toFixed(2)), side: o.side, ...(o.orderType === 'GTD' ? { expiration: gtdExpiration(o.expiresAtMs!) } : {}) },
+              opts,
+              o.orderType,
+              o.postOnly ?? false
+            );
       if (r?.success === false) return rejected(r.errorMsg || 'refused by the venue');
       if (!r?.orderID) return { ...rejected('the venue sent no order id'), status: 'open', unknown: true };
       return { ok: true, externalId: r.orderID, status: 'open', filledSize: 0, avgPrice: 0, error: r.errorMsg || undefined };

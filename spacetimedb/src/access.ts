@@ -6,7 +6,8 @@
 //
 //   owner's rows      session, session_lease, session_market, seed_file, decision,
 //                     trade_order, venue_fill, position, equity_point, activity,
-//                     agent_task, mem_node, mem_edge → the owner, admins and the engine
+//                     agent_task, mem_node, mem_edge, decision_score,
+//                     reconcile_day → the owner, admins and the engine
 //   deployment's rows the same tables at sessionId 0, engine_heartbeat,
 //                     equity_order → anyone with a role
 //   operator          your own row; operator_list shows an admin all of them
@@ -46,6 +47,8 @@ export const activityRows = bySession('activity');
 export const agentTaskRows = bySession('agent_task');
 export const memNodeRows = bySession('mem_node');
 export const memEdgeRows = bySession('mem_edge');
+export const decisionScoreRows = bySession('decision_score');
+export const reconcileDayRows = bySession('reconcile_day');
 export const engineHeartbeatRows = bySession('engine_heartbeat');
 export const equityOrderRows = bySession('equity_order');
 

@@ -90,6 +90,16 @@ describe('ingest', () => {
     expect(t.tasks.size).toBe(0);
   });
 
+  it('stores a story dated in the future as published now, and drops one past the age limit', async () => {
+    const t = setup([]);
+    const before = Date.now();
+    expect(await t.ingest.accept([{ ...FED, publishedMs: before + 86_400_000 }, item('Senate passes the budget bill', { publishedMs: before - 86_400_000 })])).toBe(1);
+    const [stored] = [...t.news.values()];
+    const at = Number(stored.publishedAt.microsSinceUnixEpoch / 1000n);
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(Date.now());
+  });
+
   it('passes on one copy when two outlets push the same story at once', async () => {
     const t = setup([]);
     const copy = { ...FED, url: 'https://y.test/other' };

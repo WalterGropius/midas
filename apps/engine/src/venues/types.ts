@@ -41,7 +41,10 @@ export interface Book {
   bids: BookLevel[];
   /** best (lowest) first */
   asks: BookLevel[];
+  /** when we read it */
   tsMs: number;
+  /** when the venue last changed it, if it says. A quiet book is old and right, so nothing is refused on this. */
+  venueTsMs?: number;
   tickSize?: number;
   minOrderSize?: number;
 }
@@ -57,6 +60,8 @@ export interface VenueOrder {
   size: number;
   orderType: OrderType;
   postOnly?: boolean;
+  /** GTD only: when the venue should take the order down */
+  expiresAtMs?: number;
 }
 
 export interface OrderAck {

@@ -54,6 +54,7 @@ import type { EngineCtx } from '../ctx';
 import { logger } from '../log';
 import { PrintTape, streamTokens } from '../market/tape';
 import type { Conn } from '../stdb';
+import { input } from '../util/inputs';
 import { msFromTs } from '../util/time';
 import { venueFor, type VenueMarket } from '../venues';
 import { PolymarketStream } from '../venues/polymarket-stream';
@@ -258,6 +259,8 @@ export class ShadowBook {
     const quotes = new Map<string, ShadowQuote[]>();
     for (const q of conn.db.shadowQuote.iter()) {
       if (q.status !== 'open' && q.filledShares === 0) continue;
+      // held bids (intel/premium.ts) are not this book's to cancel or requote
+      if (!QUOTE_POLICIES.some(p => p.id === q.policy)) continue;
       const k = `${q.policy}:${q.conditionId}`;
       quotes.set(k, [...(quotes.get(k) ?? []), q]);
     }
@@ -379,7 +382,7 @@ export class ShadowBook {
         }
         for (const w of wanted) {
           const bids = w.token === 'YES' ? book!.bids : book!.asks.map(l => ({ price: 1 - l.price, size: l.size }));
-          placed.push({ ref: `${policy.id}:${id}:${w.token}:${sampleMin}`, policy: policy.id, conditionId: id, outcome: w.token, side: 'BUY', price: w.price, size: w.size, queueAhead: initialQueueAhead(bids, w.price) });
+          placed.push(input<ShadowQuoteInput>({ ref: `${policy.id}:${id}:${w.token}:${sampleMin}`, policy: policy.id, conditionId: id, outcome: w.token, side: 'BUY', price: w.price, size: w.size, queueAhead: initialQueueAhead(bids, w.price) }));
         }
 
         if (!rested.length && !row && pos.net === 0 && pos.realizedUsd === 0) continue;

@@ -90,7 +90,7 @@ events**. Candidates re-priced on books fetched at that moment.
 | Structure | n | Executable after taker fees |
 |---|---|---|
 | Neg-risk events | 1,426 (214 exhaustive) | YES baskets: **3**, worth **$2.06 in total** at full depth (edges 0.1–0.8¢). NO baskets: **0**. |
-| Ladders outside neg-risk (same question, different threshold or deadline) | 329 ladders, 1,067 ordered pairs | **0 violations.** 3 pairs within 1¢ of one, 12 within 2¢. |
+| Ladders outside neg-risk (same question, different threshold or deadline) | 329 ladders, 1,067 ordered pairs | **0 violations.** 3 pairs within 1¢ of one, 12 within 2¢. *(Correction 2026-12-29: the script skipped every threshold ladder, so this covers deadline ladders only.)* |
 
 Median exhaustive neg-risk event: asks sum to 1.104, bids to 0.904 — ten cents
 from an arbitrage on either side, not one.

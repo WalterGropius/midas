@@ -42,6 +42,46 @@ export function randomWalkForecast(closes: number[], horizon: number): PathForec
   return { point, q10, q90, model: 'logit-random-walk' };
 }
 
+/** The recalibrated walk's name in `path_band` and `band_scale`. */
+/** the raw random walk's own band, as `path_band` names it */
+export const WALK_BAND = 'logit-random-walk';
+export const ADAPTIVE_BAND = 'walk-adaptive';
+
+/** One step of adaptive conformal calibration (Gibbs & Candès 2021): `rate`, the share of misses aimed for, and the clamp. */
+export interface AdaptiveRule {
+  rate: number;
+  missRate: number;
+  min: number;
+  max: number;
+}
+
+/** The rule the `scorePathBands` reducer applies; it holds its own copy, and access.test.ts compares the two. */
+export const ADAPTIVE_RULE: AdaptiveRule = { rate: 0.005, missRate: 0.2, min: 0.1, max: 3 };
+
+/** The width multiplier after one scored band: up after a miss, down by less after a hit. */
+export function adaptScale(scale: number, missed: boolean, rule: AdaptiveRule = ADAPTIVE_RULE): number {
+  return Math.min(rule.max, Math.max(rule.min, scale * Math.exp(rule.rate * ((missed ? 1 : 0) - rule.missRate))));
+}
+
+/**
+ * A walk with its log-odds half-width multiplied by a scale per horizon.
+ * Scales are learned at the horizons that are scored; between two of them the
+ * scale is interpolated, outside them the nearest one holds.
+ */
+export function scaledWalk(walk: PathForecast, stepMin: number, scales: { horizonMin: number; scale: number }[]): PathForecast {
+  const known = [...scales].sort((a, b) => a.horizonMin - b.horizonMin);
+  const at = (min: number) => {
+    const next = known.findIndex(k => k.horizonMin >= min);
+    if (known.length === 0) return 1;
+    if (next === 0) return known[0].scale;
+    if (next < 0) return known[known.length - 1].scale;
+    const [a, b] = [known[next - 1], known[next]];
+    return a.scale + ((b.scale - a.scale) * (min - a.horizonMin)) / (b.horizonMin - a.horizonMin);
+  };
+  const widen = (q: number[]) => q.map((x, i) => sigmoid(logit(walk.point[i]) + at((i + 1) * stepMin) * (logit(x) - logit(walk.point[i]))));
+  return { point: walk.point, q10: widen(walk.q10), q90: widen(walk.q90), model: ADAPTIVE_BAND };
+}
+
 /** Linear-interpolated quantile of an ascending array. */
 function quantileSorted(xs: number[], q: number): number {
   const pos = (xs.length - 1) * q;

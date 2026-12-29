@@ -2,9 +2,11 @@
 // Real orders stay refused until the paper track record shows the system
 // beats the market price on resolved questions, is calibrated, and made money
 // after fees with a bootstrap interval above zero. The statistics (one
-// observation per market, whole-market resampling) live in @midas/core.
-import { DEFAULT_READINESS_RULES, evaluateReadiness, type ForecastObs, type ReadinessReport, type TradeObs } from '@midas/core';
+// observation per market, resampling whole markets, events and days) live in
+// @midas/core.
+import { DEFAULT_READINESS_RULES, evaluateReadiness, utcDay, type ForecastObs, type ReadinessReport, type TradeObs } from '@midas/core';
 import type { Conn } from '../stdb';
+import { msFromTs } from '../util/time';
 import { ARB } from './account';
 
 export type Readiness = ReadinessReport;
@@ -25,11 +27,14 @@ const marketOf = (refId: string) => refId.slice(refId.indexOf('|') + 1);
 
 export function readiness(conn: Conn): Readiness {
   if (cache && Date.now() - cache.at < 5 * 60_000) return cache.r;
-  const byRef = new Map<string, { model?: number; market?: number; y?: number }>();
+  // rows written before they carried an event take it from the market
+  const events = new Map([...conn.db.market.iter()].map(m => [m.conditionId, m.eventId]));
+  const eventOf = (stamped: string, conditionId: string) => stamped || events.get(conditionId);
+  const byRef = new Map<string, { model?: number; market?: number; y?: number; event: string; day: number }>();
   for (const s of conn.db.calibrationSample.iter()) {
     if (s.outcome === undefined) continue;
     if (s.component !== READINESS_MODEL && s.component !== READINESS_MARKET) continue;
-    const e = byRef.get(s.refId) ?? {};
+    const e = byRef.get(s.refId) ?? { event: s.eventId, day: utcDay(msFromTs(s.createdAt)) };
     if (s.component === READINESS_MODEL) e.model = s.prob;
     else e.market = s.prob;
     e.y = s.outcome;
@@ -38,7 +43,8 @@ export function readiness(conn: Conn): Readiness {
   const forecasts: ForecastObs[] = [];
   for (const [refId, e] of byRef) {
     if (e.model === undefined || e.market === undefined || e.y === undefined) continue;
-    forecasts.push({ market: marketOf(refId), model: e.model, benchmark: e.market, y: e.y });
+    const market = marketOf(refId);
+    forecasts.push({ market, event: eventOf(e.event, market), day: e.day, model: e.model, benchmark: e.market, y: e.y });
   }
 
   // Paper positions opened by the forecast strategies. Basket legs, market
@@ -48,7 +54,13 @@ export function readiness(conn: Conn): Readiness {
   const trades: TradeObs[] = [];
   for (const p of conn.db.position.iter()) {
     if (p.mode !== 'paper' || p.strategy === ARB || !FORECAST_STRATEGIES.has(p.strategy)) continue;
-    trades.push({ market: p.conditionId, pnlUsd: p.closed ? p.realizedPnlUsd : p.realizedPnlUsd + (p.shares * p.markPrice - p.costUsd), closed: p.closed });
+    trades.push({
+      market: p.conditionId,
+      event: eventOf(p.eventId, p.conditionId),
+      day: utcDay(msFromTs(p.openedAt)),
+      pnlUsd: p.closed ? p.realizedPnlUsd : p.realizedPnlUsd + (p.shares * p.markPrice - p.costUsd),
+      closed: p.closed,
+    });
   }
   const r = evaluateReadiness(forecasts, trades, READINESS_RULES);
   cache = { at: Date.now(), r };

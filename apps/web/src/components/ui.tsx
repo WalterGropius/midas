@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
 export function cx(...xs: (string | false | null | undefined)[]): string {
   return xs.filter(Boolean).join(' ');
@@ -116,11 +116,15 @@ export function Tabs<T extends string>({
   value: T;
   onChange: (t: T) => void;
 }) {
+  const active = useRef<HTMLButtonElement>(null);
+  // on a phone the row is wider than the screen, and a link can open its last tab
+  useEffect(() => active.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [value]);
   return (
     <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line">
       {tabs.map(t => (
         <button
           key={t.id}
+          ref={t.id === value ? active : undefined}
           role="tab"
           type="button"
           aria-selected={t.id === value}
@@ -150,7 +154,7 @@ export function Segmented<T extends string>({
   label?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line bg-bg p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap rounded-md border border-line bg-bg p-0.5">
       {options.map(o => (
         <button
           key={o.id}

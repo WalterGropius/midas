@@ -28,4 +28,6 @@ export default __t.row({
   entities: __t.array(__t.string()),
   marketIds: __t.array(__t.string()).name("market_ids"),
   triageNote: __t.string().name("triage_note"),
+  eventMs: __t.f64().name("event_ms"),
+  imageUrl: __t.string().name("image_url"),
 });

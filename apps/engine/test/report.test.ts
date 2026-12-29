@@ -21,6 +21,7 @@ function fakeConn(tables: Record<string, any[]> = {}): Conn {
     get: (_t, name: string) => ({
       iter: () => (tables[name] ?? []).values(),
       key: { find: (k: string) => (tables[name] ?? []).find(r => r.key === k) },
+      id: { find: (k: unknown) => (tables[name] ?? []).find(r => r.id === k) },
     }),
   });
   return { db } as unknown as Conn;
@@ -78,7 +79,7 @@ describe('results', () => {
   it('puts reaction trades in buckets by news age at the decision', () => {
     const news = (id: bigint, publishedMinAgo: number) => ({ id, publishedAt: at(publishedMinAgo) });
     const signal = (ref: string, newsId: bigint) => ({ ref, newsId });
-    const decision = (signalRef: string, conditionId: string, minAgo: number, o = {}) => ({ sessionId: 1n, conditionId, action: 'BUY_YES', strategy: 'reaction', verdict: 'approved', signalRef, createdAt: at(minAgo), ...o });
+    const decision = (signalRef: string, conditionId: string, minAgo: number, o = {}) => ({ ref: `${signalRef}|${conditionId}|${minAgo}`, sessionId: 1n, conditionId, action: 'BUY_YES', strategy: 'reaction', verdict: 'approved', signalRef, createdAt: at(minAgo), ...o });
     const reaction = (conditionId: string, realizedPnlUsd: number, o = {}) => position({ strategy: 'reaction', conditionId, realizedPnlUsd, openedAt: at(100), ...o });
     const d = buildReportData(fakeConn({
       newsItem: [news(1n, 101.5), news(2n, 121), news(3n, 90)],
@@ -105,6 +106,18 @@ describe('results', () => {
     expect(d.bands!.rows).toHaveLength(1);
     expect(d.bands!.rows[0]).toMatchObject({ model: 'timesfm', scored: 3, markets: 2, waiting: 1 });
     expect(d.bands!.rows[0].coverage).toBeCloseTo(2 / 3, 9);
+  });
+
+  it('says why the recalibrated band does not set the gate yet', () => {
+    const band = (o: Record<string, unknown>) => ({ model: 'logit-random-walk', horizonMin: 30, conditionId: '0xa', madeAtMin: 1000, q10: 0.4, q50: 0.5, q90: 0.6, priceAtMade: 0.5, realized: 0.58, ...o });
+    const both = (o: Record<string, unknown>) => [band(o), band({ ...o, model: 'walk-adaptive', q10: 0.45, q90: 0.55 })];
+    const d = buildReportData(fakeConn({
+      market: [{ conditionId: '0xa', eventId: 'e' }, { conditionId: '0xb', eventId: 'e' }],
+      bandScale: [{ model: 'walk-adaptive', horizonMin: 30, scale: 0.5, n: 2 }],
+      pathBand: [...both({}), ...both({ conditionId: '0xb', realized: 0.5 })],
+    }), NOW);
+    expect(d.extra.adaptiveBand).toMatchObject({ kind: 'result', rows: [{ verdict: 'collecting', n: 2, markets: 2, events: 1, coverage: 0.5, naiveCoverage: 1, horizons: [{ horizonMin: 30, moved: 1, movedCoverage: 0, naiveMovedCoverage: 1 }] }] });
+    expect(renderReport(d)).toMatch(/Recalibrated random-walk band[^]*collecting[^]*30 min {2}inside 50\.0% \(raw 100\.0%\)[^]*width now × 0\.50/);
   });
 
   it('does not show an untested reflex as a perfect one', () => {
@@ -169,6 +182,13 @@ describe('estimates', () => {
   it('shows the latest backtest with its interval, and says when there is none', () => {
     expect(renderReport(buildReportData(fakeConn(tables), NOW))).toMatch(/carry +PnL +\$5\.00 \(interval -\$2\.00 to \$12\.00\)/);
     expect(renderReport(buildReportData(fakeConn({ backtestRun: [tables.backtestRun[0]] }), NOW))).toContain('no interval computed');
+  });
+
+  it('counts every trial of a family and shows both verdicts', () => {
+    const trial = (family: string, i: number, passedRaw: boolean, passedDeflated: boolean) => ({ family, variant: `v${i}`, effect: 1, pValue: 0.01, passedRaw, passedDeflated, createdAt: at(100 - i) });
+    const text = renderReport(buildReportData(fakeConn({ strategyTrial: [trial('backtest:carry', 1, true, true), trial('backtest:carry', 2, false, false), trial('backtest:carry', 3, true, false)] }), NOW));
+    expect(text).toMatch(/STRATEGY TRIALS .*\[estimate\]/);
+    expect(text).toMatch(/backtest:carry +3 tried  passed alone 2, deflated 1  latest: alone pass, deflated fail \(p=0\.010\)  next must reach p ≤ 0\.0025/);
   });
 
   it('are labelled, and change no result', () => {
